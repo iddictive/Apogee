@@ -193,6 +193,32 @@ html, body {
   box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
 }
 
+.warhead-pills {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 3px;
+}
+
+.wh-btn {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.wh-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
+.wh-btn.active {
+  background: var(--accent-soft);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+}
+
 .icon-btn.primary {
   background: rgba(56, 189, 248, 0.2);
   color: #e0f2fe;
