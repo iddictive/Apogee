@@ -11,6 +11,37 @@ export const Type = Object.freeze({
   Zircon: 7,
 });
 
+export const WarheadKind = Object.freeze({
+  Conventional: 0,
+  Nuclear: 1,
+  Cluster: 2,
+  Tandem: 3,
+});
+
+export const clusterAirDrag = 0.72;
+export const nuclearRadius = 220;
+export const nuclearPressureLife = 8.0;
+
+export function dragTravelTime(drag, elapsed) {
+  return -Math.expm1(-drag * elapsed) / drag;
+}
+
+export function nuclearYieldForTier(tier) {
+  const t = clamp(Math.round(tier), 1, 10);
+  const cubeScale = Math.cbrt(t);
+  return {
+    tier: t,
+    radius: nuclearRadius * cubeScale,
+    fireRadius: 200 * cubeScale,
+    effectRadius: 600 * Math.pow(t, 0.45),
+    visibleRadius: 2500 * Math.pow(t, 0.35),
+  };
+}
+
+export function nuclearPressureFront(yieldObj, age) {
+  return yieldObj.visibleRadius * clamp(age / nuclearPressureLife, 0, 1);
+}
+
 export const TYPE_META = [
   { id: Type.Kinzhal, name: 'Kinzhal', role: 'Ballistic / Aeroballistic', color: '#38bdf8' },
   { id: Type.Kalibr, name: 'Kalibr', role: 'VLS Cruise (Eject -> Pivot -> Skim)', color: '#34d399' },

@@ -3,6 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   Type,
   TYPE_META,
+  WarheadKind,
+  clusterAirDrag,
+  dragTravelTime,
+  nuclearYieldForTier,
+  nuclearPressureFront,
   isAirDefense,
   defaultVariation,
   profile,
@@ -33,6 +38,8 @@ const state = {
   arcPattern: 0,
   salvoCount: 3,
   timeScale: 1.0,
+  warhead: WarheadKind.Conventional,
+  nuclearTier: 1,
   camMode: 'overview',
   paused: false,
   wireframe: false,
@@ -141,6 +148,22 @@ const airburstSphere = new THREE.Mesh(
 );
 scene.add(airburstSphere);
 
+const nuclearFireball = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 24, 18),
+  new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0 })
+);
+scene.add(nuclearFireball);
+
+const nuclearWaveRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.92, 1.0, 64),
+  new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false })
+);
+nuclearWaveRing.rotation.x = -Math.PI / 2;
+scene.add(nuclearWaveRing);
+
+const clusterGroup = new THREE.Group();
+scene.add(clusterGroup);
+
 const salvoGroup = new THREE.Group();
 scene.add(salvoGroup);
 
@@ -236,9 +259,13 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
 
 function rebuildScenario() {
   salvoGroup.clear();
+  clusterGroup.clear();
   inspectGroup.clear();
   state.missiles = [];
   state.elapsed = 0;
+  nuclearFireball.material.opacity = 0;
+  nuclearWaveRing.material.opacity = 0;
+  impactPulse.material.opacity = 0;
 
   const start = getStart();
   const target = getTarget();
@@ -372,7 +399,33 @@ function rebuildScenario() {
     );
     salvoGroup.add(trailLine);
 
-    state.missiles.push({ airDef: false, variation, dur, mesh, flame, trailLine, trailPts: [] });
+    // Precompute cluster submunitions for lead missile when Cluster warhead is active
+    const submunitions = [];
+    if (state.warhead === WarheadKind.Cluster && i === 0) {
+      const splitT = 0.72;
+      const splitSec = splitT * dur;
+      const pSplit = position(state.type, start, target, splitT, dur, variation);
+      const pSplitPrev = position(state.type, start, target, splitT - 0.01, dur, variation);
+      const baseVel = {
+        x: (pSplit.x - pSplitPrev.x) / (0.01 * dur),
+        y: (pSplit.y - pSplitPrev.y) / (0.01 * dur),
+        z: (pSplit.z - pSplitPrev.z) / (0.01 * dur),
+      };
+      for (let k = 0; k < 8; ++k) {
+        const ang = (Math.PI * 2 * k) / 8;
+        const spread = 65 + (k % 2) * 45;
+        const vel = { x: baseVel.x + Math.cos(ang) * spread, y: baseVel.y - 15, z: baseVel.z + Math.sin(ang) * spread };
+        const subMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(2.2, state.range / 1100), 8, 8),
+          new THREE.MeshBasicMaterial({ color: 0xfb923c })
+        );
+        subMesh.visible = false;
+        clusterGroup.add(subMesh);
+        submunitions.push({ splitSec, pSplit, vel, mesh: subMesh });
+      }
+    }
+
+    state.missiles.push({ airDef: false, variation, dur, mesh, flame, trailLine, trailPts: [], submunitions });
   }
   state.flightDuration = maxDur;
 
@@ -390,7 +443,13 @@ function applyCameraMode() {
   ringsGroup.visible = !inspect;
   impactPulse.visible = !inspect && !airDef;
   airburstSphere.visible = !inspect && airDef;
+  nuclearFireball.visible = !inspect && !airDef && state.warhead === WarheadKind.Nuclear;
+  nuclearWaveRing.visible = !inspect && !airDef && state.warhead === WarheadKind.Nuclear;
+  clusterGroup.visible = !inspect && !airDef && state.warhead === WarheadKind.Cluster;
   inspectGroup.visible = inspect;
+
+  document.getElementById('warhead-group').hidden = airDef;
+  document.getElementById('nuclear-tier-row').hidden = airDef || state.warhead !== WarheadKind.Nuclear;
 
   document.getElementById('flight-controls').hidden = inspect;
   document.getElementById('inspect-controls').hidden = !inspect;
@@ -565,6 +624,16 @@ bindSlider('ctrl-arc', 'val-arc', 'arcScale', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-pattern', 'val-pattern', 'arcPattern', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-salvo', 'val-salvo', 'salvoCount', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-timescale', 'val-timescale', 'timeScale', (v) => `${v.toFixed(2)}×`, false);
+bindSlider('ctrl-tier', 'val-tier', 'nuclearTier', (v) => `${Math.round(v)}×`);
+
+document.querySelectorAll('.wh-btn').forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll('.wh-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.warhead = parseInt(btn.dataset.wh, 10);
+    rebuildScenario();
+  };
+});
 
 document.getElementById('btn-collapse').onclick = (e) => {
   const inspector = document.getElementById('inspector');
@@ -795,11 +864,47 @@ function animate(now) {
       drawCharts(t);
 
       if (state.elapsed >= m.dur) {
-        const pulseAge = Math.min(1, (state.elapsed - m.dur) / 1.0);
-        impactPulse.scale.setScalar(1 + pulseAge * 18);
-        impactPulse.material.opacity = (1 - pulseAge) * 0.75;
+        const age = state.elapsed - m.dur;
+        if (state.warhead === WarheadKind.Nuclear) {
+          const yld = nuclearYieldForTier(state.nuclearTier);
+          const fireFrac = Math.min(1, age / 1.2);
+          nuclearFireball.position.set(target.x, Math.max(0, target.y) + yld.radius * 0.25 * fireFrac, target.z);
+          nuclearFireball.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * Math.sin(fireFrac * Math.PI * 0.5))));
+          nuclearFireball.material.opacity = Math.max(0, 1 - age / 2.2) * 0.75;
+
+          const front = nuclearPressureFront(yld, age * 2.5);
+          nuclearWaveRing.position.set(target.x, Math.max(0.6, target.y + 0.6), target.z);
+          nuclearWaveRing.scale.setScalar(Math.max(1, front));
+          nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
+          impactPulse.material.opacity = 0;
+        } else {
+          const pulseScale = state.warhead === WarheadKind.Tandem && age > 0.18 ? 26 : 18;
+          const pulseAge = Math.min(1, age / 1.0);
+          impactPulse.scale.setScalar(1 + pulseAge * pulseScale);
+          impactPulse.material.opacity = (1 - pulseAge) * 0.8;
+          nuclearFireball.material.opacity = 0;
+          nuclearWaveRing.material.opacity = 0;
+        }
       } else {
         impactPulse.material.opacity = 0;
+        nuclearFireball.material.opacity = 0;
+        nuclearWaveRing.material.opacity = 0;
+      }
+
+      if (m.submunitions && m.submunitions.length) {
+        m.submunitions.forEach((subm) => {
+          const subAge = state.elapsed - subm.splitSec;
+          if (subAge <= 0) {
+            subm.mesh.visible = false;
+            return;
+          }
+          const tr = dragTravelTime(clusterAirDrag, subAge);
+          const px = subm.pSplit.x + subm.vel.x * tr;
+          const py = subm.pSplit.y + subm.vel.y * tr - 9.81 * (subAge - tr) / clusterAirDrag;
+          const pz = subm.pSplit.z + subm.vel.z * tr;
+          subm.mesh.visible = py > target.y;
+          subm.mesh.position.set(px, Math.max(target.y, py), pz);
+        });
       }
 
       if (state.camMode === 'follow' && active) {
