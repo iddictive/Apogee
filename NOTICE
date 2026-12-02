@@ -1,0 +1,30 @@
+Apogee
+Copyright 2026–2027 Mikhail Drozdov (iddictive)
+Required Notice: Copyright 2026–2027 Mikhail Drozdov (iddictive) (https://github.com/iddictive/Apogee)
+
+Dual Licensing:
+  - Non-commercial use: PolyForm Noncommercial License 1.0.0 (see LICENSE).
+  - Commercial / monetized / business use: Paid Commercial License required
+    (see COMMERCIAL_LICENSE.md; contact md@iddictive.us or https://t.me/iddictive).
+
+This product includes missile flight-profile, trajectory, air-intercept,
+evasion, and procedural 3D geometry code originally developed for
+Corsairs Remaster (https://github.com/iddictive/Corsairs-Remaster).
+
+If you use this library or its 3D missile models in a game, simulator,
+or interactive application, please include an attribution in your
+in-game credits or About/Third-Party Notices screen:
+
+  "Missile flight & trajectory module by iddictive (Corsairs Remaster)
+   https://github.com/iddictive/Apogee"
+
+Third-Party Demo Assets (governed by their own licenses and excluded from any
+Apogee commercial license grant):
+
+- `demo/assets/models/warship-cruiser.glb`:
+  "Admiral Gorshkov-class frigate" by 42manako
+  https://sketchfab.com/3d-models/admiral-gorshkov-class-frigate-ce703cd12a544ae581d53af40a61e433
+  Licensed under CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+
+- Three.js r188 (MIT License, Copyright 2010-2026 Three.js Authors) vendored in
+  `demo/vendor/` for offline zero-CDN execution.

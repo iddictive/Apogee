@@ -1,0 +1,106 @@
+#include <ballistic_missiles/missiles.hpp>
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace bm = ballistic_missiles;
+
+static bool isFinite(bm::Vec3 v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+int main()
+{
+    const bm::Type allTypes[] = {
+        bm::Type::Kinzhal,
+        bm::Type::Kalibr,
+        bm::Type::Shtorm,
+        bm::Type::Oreshnik,
+        bm::Type::Patriot,
+        bm::Type::Pantsir,
+        bm::Type::Zircon,
+    };
+
+    const bm::Vec3 start{0.f, 10.f, 0.f};
+    const bm::Vec3 target{1200.f, 4.f, 3200.f};
+    bm::FlightVariation var{};
+    var.approachSeed = 0xCAFEBABEu;
+
+    for (bm::Type type : allTypes) {
+        const float dur = bm::duration(type, start, target, var);
+        assert(std::isfinite(dur) && dur >= bm::profile(type).minDuration);
+
+        float prevProg = -1.f;
+        for (int step = 0; step <= 40; ++step) {
+            const float t = float(step) / 40.f;
+            const float prog = bm::trajectoryProgress(type, t, dur, var);
+            assert(std::isfinite(prog) && prog >= 0.f && prog <= 1.0001f);
+            assert(prog + 1e-6f >= prevProg);
+            prevProg = prog;
+
+            const bm::Vec3 p = bm::position(type, start, target, t, dur, var);
+            assert(isFinite(p));
+        }
+
+        const bm::Vec3 p0 = bm::position(type, start, target, 0.f, dur, var);
+        const bm::Vec3 p1 = bm::position(type, start, target, 1.f, dur, var);
+        assert(bm::magnitude(p0 - start) < 1e-2f);
+        assert(bm::magnitude(p1 - target) < 1e-1f);
+
+        std::size_t tris = 0;
+        bm::geometry(type, [&](bm::Vertex a, bm::Vertex b, bm::Vertex c) {
+            assert(isFinite(a.position) && isFinite(b.position) && isFinite(c.position));
+            ++tris;
+        });
+        assert(tris >= 100);
+    }
+
+    // Oreshnik must achieve steep terminal descent
+    {
+        const float dur = bm::duration(bm::Type::Oreshnik, start, target, var);
+        const bm::Vec3 pPre = bm::position(bm::Type::Oreshnik, start, target, 0.98f, dur, var);
+        const bm::Vec3 pEnd = bm::position(bm::Type::Oreshnik, start, target, 1.00f, dur, var);
+        const bm::Vec3 delta = pEnd - pPre;
+        const float horiz = std::hypot(delta.x, delta.z);
+        assert(-delta.y > 0.5f * horiz);
+    }
+
+    // Evasion selector
+    {
+        bm::evasion::State state;
+        bm::evasion::Input in;
+        in.time = 1.0;
+        in.position = {0.f, 100.f, 0.f};
+        in.velocity = {0.f, 0.f, 1000.f};
+        in.acceleration = 250.f;
+        in.waterClearance = 100.f;
+        in.waterReserve = 10.f;
+        in.missileSeed = 42;
+
+        const bm::evasion::Threat threats[] = {
+            {{1, 1, 1, false, false}, {5.f, 100.f, 200.f}, {0.f, 0.f, -800.f}, 25.f}
+        };
+        const auto res = bm::evasion::select(state, in, threats);
+        assert(res.observed == 1);
+    }
+
+    // Air intercept
+    {
+        bm::intercept::Interceptor sam{
+            {1, 1, 0, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+            20.0
+        };
+        std::vector<bm::intercept::Body> missiles = {
+            {2, 2, 0, 2.0, 5.0, {{0.0, 2.0, {-100.0, 100.0, 0.0}, {100.0, 100.0, 0.0}}}}
+        };
+        const auto res = bm::intercept::find({sam}, missiles, [](int64_t a, int64_t b) { return a != b; });
+        assert(res.contact.has_value());
+        assert(res.contact->time > 0.85 && res.contact->time < 1.0);
+    }
+
+    std::printf("All ballistic_missiles tests passed.\n");
+    return 0;
+}
