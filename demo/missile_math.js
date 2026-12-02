@@ -32,6 +32,23 @@ export function mul(a, s) { return { x: a.x * s, y: a.y * s, z: a.z * s }; }
 export function mag(v) { return Math.hypot(v.x, v.y, v.z); }
 export function clamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
 
+export function guide(desiredPoint, dt, speed, pos, vel, acceleration = 1800) {
+  if (!Number.isFinite(dt) || dt <= 0 || !Number.isFinite(speed) || speed <= 0) return { pos, vel };
+  const correction = sub(desiredPoint, pos);
+  const length = mag(correction);
+  if (!Number.isFinite(length) || !Number.isFinite(acceleration) || acceleration <= 0) return { pos, vel };
+  const desiredSpeed = Math.min(speed, Math.sqrt(2 * acceleration * length) * 0.8, length / 0.2);
+  const desired = length > 0.00001 ? mul(correction, desiredSpeed / length) : v3(0, 0, 0);
+  const change = sub(desired, vel);
+  const changeLength = mag(change);
+  let nextVel = vel;
+  if (Number.isFinite(changeLength) && changeLength > 0.001) {
+    nextVel = add(vel, mul(change, Math.min(changeLength, acceleration * dt) / changeLength));
+  }
+  const nextPos = add(pos, mul(nextVel, dt));
+  return { pos: nextPos, vel: nextVel };
+}
+
 export function defaultVariation() {
   return {
     speedScale: 1,

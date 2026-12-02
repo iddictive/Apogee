@@ -102,21 +102,25 @@
       </div>
 
       <div id="inspect-controls" class="controls-stack" hidden>
-        <div class="group-label">Procedural Mesh</div>
-        <div class="spec-grid">
-          <div class="spec-item"><span>Triangles</span><strong id="spec-tris">128</strong></div>
-          <div class="spec-item"><span>Length</span><strong id="spec-len">10.3 u</strong></div>
-          <div class="spec-item"><span>Body Radius</span><strong id="spec-body">0.72 u</strong></div>
-          <div class="spec-item"><span>Fin Span</span><strong id="spec-span">1.25 u</strong></div>
+        <div class="control-group">
+          <div class="group-label">Procedural Mesh</div>
+          <div class="spec-grid">
+            <div class="spec-item"><span>Triangles</span><strong id="spec-tris">128</strong></div>
+            <div class="spec-item"><span>Length</span><strong id="spec-len">10.3 u</strong></div>
+            <div class="spec-item"><span>Body Radius</span><strong id="spec-body">0.72 u</strong></div>
+            <div class="spec-item"><span>Fin Span</span><strong id="spec-span">1.25 u</strong></div>
+          </div>
+          <div class="toggles-group">
+            <label class="toggle-row">
+              <span>Wireframe Overlay</span>
+              <input id="ctrl-wireframe" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>Auto-Rotate</span>
+              <input id="ctrl-autorotate" type="checkbox" checked />
+            </label>
+          </div>
         </div>
-        <label class="toggle-row">
-          <span>Wireframe Overlay</span>
-          <input id="ctrl-wireframe" type="checkbox" />
-        </label>
-        <label class="toggle-row">
-          <span>Auto-Rotate</span>
-          <input id="ctrl-autorotate" type="checkbox" checked />
-        </label>
       </div>
     </aside>
 
