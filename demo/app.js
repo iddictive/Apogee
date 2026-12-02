@@ -47,13 +47,13 @@ const container = document.getElementById('viewport');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(container.clientWidth, container.clientHeight);
-renderer.setClearColor(0x090e1a, 1);
+renderer.setClearColor(0x162235, 1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = 1.3;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x090e1a, 9000, 26000);
+scene.fog = new THREE.Fog(0x162235, 10000, 28000);
 
 const camera = new THREE.PerspectiveCamera(46, container.clientWidth / container.clientHeight, 4, 32000);
 camera.position.set(1700, 920, 1950);
@@ -62,27 +62,27 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 
-scene.add(new THREE.HemisphereLight(0xbae6fd, 0x0f172a, 0.9));
-const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.4);
+scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.35));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
 keyLight.position.set(1400, 2600, 900);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.6);
+const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.95);
 rimLight.position.set(-1200, 600, -1400);
 scene.add(rimLight);
 
-// Flat non-Z-fighting sea plane (depthWrite: false eliminates floor flicker)
+// Flat non-Z-fighting sea plane (brighter tactical slate-blue so missiles pop)
 const seaGeo = new THREE.PlaneGeometry(40000, 40000);
 seaGeo.rotateX(-Math.PI / 2);
 const seaMesh = new THREE.Mesh(
   seaGeo,
-  new THREE.MeshBasicMaterial({ color: 0x0b1220, depthWrite: false, dithering: true })
+  new THREE.MeshBasicMaterial({ color: 0x1a2b44, depthWrite: false, dithering: true })
 );
 seaMesh.renderOrder = -2;
 scene.add(seaMesh);
 
-const grid = new THREE.GridHelper(20000, 20, 0x1e293b, 0x111c30);
+const grid = new THREE.GridHelper(20000, 20, 0x335078, 0x223756);
 grid.material.transparent = true;
-grid.material.opacity = 0.55;
+grid.material.opacity = 0.65;
 grid.material.depthWrite = false;
 grid.renderOrder = -1;
 scene.add(grid);
@@ -91,7 +91,7 @@ const ringsGroup = new THREE.Group();
 [1000, 3000, 5000].forEach((r) => {
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(r - 3, r + 3, 96),
-    new THREE.MeshBasicMaterial({ color: 0x1e3a5f, side: THREE.DoubleSide, transparent: true, opacity: 0.4, depthWrite: false })
+    new THREE.MeshBasicMaterial({ color: 0x4776ad, side: THREE.DoubleSide, transparent: true, opacity: 0.5, depthWrite: false })
   );
   ring.rotation.x = -Math.PI / 2;
   ring.renderOrder = 0;
@@ -506,6 +506,12 @@ bindSlider('ctrl-arc', 'val-arc', 'arcScale', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-pattern', 'val-pattern', 'arcPattern', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-salvo', 'val-salvo', 'salvoCount', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-timescale', 'val-timescale', 'timeScale', (v) => `${v.toFixed(2)}×`, false);
+
+document.getElementById('btn-collapse').onclick = (e) => {
+  const inspector = document.getElementById('inspector');
+  const collapsed = inspector.classList.toggle('collapsed');
+  e.target.textContent = collapsed ? '+' : '−';
+};
 
 document.getElementById('btn-reset').onclick = () => {
   state.range = 3500;
