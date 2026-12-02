@@ -653,22 +653,28 @@ export function buildGeometryBuffers(type) {
   const heavy = type === Type.Shtorm;
   const ballistic = type === Type.Oreshnik;
   const waverider = type === Type.Zircon;
+  const pantsir = type === Type.Pantsir;
+  const patriot = type === Type.Patriot;
   const z = ballistic ? [tailTip(type), -4.5, 5, 9, 12.5, noseTip(type)]
           : waverider ? [tailTip(type), -3.7, -0.2, 2.9, 4.9, noseTip(type)]
           : heavy     ? [tailTip(type), -5.2, -0.5, 3, 5.2, noseTip(type)]
           : cruise    ? [tailTip(type), -3.4, -0.4, 2.2, 4, noseTip(type)]
+          : pantsir   ? [tailTip(type), -1.0, -0.45, 1.8, 2.85, noseTip(type)]
+          : patriot   ? [tailTip(type), -3.1, -0.2, 2.4, 3.8, noseTip(type)]
                       : [tailTip(type), -4.3, -0.4, 2.4, 4.5, noseTip(type)];
   const body = bodyRadius(type);
   const radius = ballistic ? [1.2, body, body, 1.48, 0.9, 0]
                : waverider ? [0.32, body, body, 0.42, 0.24, 0]
                : heavy     ? [0.7, body, body, body, 0.62, 0]
                : cruise    ? [0.42, body, body, body, 0.28, 0]
+               : pantsir   ? [0.42, 0.45, 0.23, 0.23, 0.16, 0]
+               : patriot   ? [0.40, body, body, body, 0.32, 0]
                            : [0.46, body, body, body, 0.38, 0];
 
-  const tailSh = materialShades(0x667072);
-  const bodySh = ballistic ? materialShades(0x777d6b) : waverider ? materialShades(0x5b6773) : heavy ? materialShades(0x485765) : cruise ? materialShades(0x747e6c) : materialShades(0x737c78);
-  const aftSh  = ballistic ? materialShades(0x5c6455) : waverider ? materialShades(0x3e4954) : heavy ? materialShades(0x354351) : cruise ? materialShades(0x626c5c) : materialShades(0x59645f);
-  const noseSh = ballistic ? materialShades(0x60695d) : waverider ? materialShades(0x778490) : heavy ? materialShades(0x253543) : cruise ? materialShades(0x515d4d) : materialShades(0x4b5651);
+  const tailSh = pantsir ? materialShades(0x47524a) : materialShades(0x667072);
+  const bodySh = ballistic ? materialShades(0x777d6b) : waverider ? materialShades(0x5b6773) : heavy ? materialShades(0x485765) : cruise ? materialShades(0x747e6c) : pantsir ? materialShades(0x9ea8a4) : patriot ? materialShades(0x8c928a) : materialShades(0x737c78);
+  const aftSh  = ballistic ? materialShades(0x5c6455) : waverider ? materialShades(0x3e4954) : heavy ? materialShades(0x354351) : cruise ? materialShades(0x626c5c) : pantsir ? materialShades(0x47524a) : patriot ? materialShades(0x5b615b) : materialShades(0x59645f);
+  const noseSh = ballistic ? materialShades(0x60695d) : waverider ? materialShades(0x778490) : heavy ? materialShades(0x253543) : cruise ? materialShades(0x515d4d) : pantsir ? materialShades(0x38413e) : patriot ? materialShades(0x6b726b) : materialShades(0x4b5651);
 
   const positions = [];
   const colors = [];
@@ -702,7 +708,25 @@ export function buildGeometryBuffers(type) {
     }
   }
 
-  if (waverider) {
+  if (pantsir) {
+    for (let fin = 0; fin < 4; ++fin) {
+      const a = tau * fin / 4;
+      const radial = v3(Math.cos(a), Math.sin(a), 0);
+      const a0 = add(mul(radial, 0.41), v3(0, 0, -1.55));
+      const b0 = add(mul(radial, 0.41), v3(0, 0, -2.72));
+      const c0 = add(mul(radial, 0.72), v3(0, 0, -2.65));
+      const ca = rgbTuple(0x5a665e), cb = rgbTuple(0x3b443e), cc = rgbTuple(0x7b8880);
+      emitTri(a0, ca, b0, cb, c0, cc);
+      emitTri(c0, cc, b0, cb, a0, ca);
+
+      const fa = add(mul(radial, 0.21), v3(0, 0, 2.42));
+      const fb = add(mul(radial, 0.21), v3(0, 0, 1.92));
+      const fc = add(mul(radial, 0.38), v3(0, 0, 1.98));
+      const fca = rgbTuple(0x9ea8a4), fcb = rgbTuple(0x6e7774), fcc = rgbTuple(0xc6cfcc);
+      emitTri(fa, fca, fb, fcb, fc, fcc);
+      emitTri(fc, fcc, fb, fcb, fa, fca);
+    }
+  } else if (waverider) {
     for (let fin = 0; fin < 4; ++fin) {
       const a = tau * fin / 4 + tau * 0.125;
       const radial = v3(Math.cos(a), Math.sin(a), 0);
@@ -719,12 +743,14 @@ export function buildGeometryBuffers(type) {
     for (let fin = 0; fin < 4; ++fin) {
       const a = tau * fin / 4;
       const radial = v3(Math.cos(a), Math.sin(a), 0);
-      const root = heavy ? 0.96 : cruise ? 0.54 : 0.65;
+      const root = heavy ? 0.96 : cruise ? 0.54 : patriot ? 0.48 : 0.65;
       const span = outerRadius(type);
-      const forward = heavy ? -3.1 : cruise ? -0.2 : -2.7;
+      const forward = heavy ? -3.1 : cruise ? -0.2 : patriot ? -2.2 : -2.7;
+      const aft = heavy ? -5.2 : patriot ? -3.6 : -3.9;
+      const tip = heavy ? -4.9 : patriot ? -3.3 : -3.5;
       const a0 = add(mul(radial, root), v3(0, 0, forward));
-      const b0 = add(mul(radial, root), v3(0, 0, heavy ? -5.2 : -3.9));
-      const c0 = add(mul(radial, span), v3(0, 0, heavy ? -4.9 : -3.5));
+      const b0 = add(mul(radial, root), v3(0, 0, aft));
+      const c0 = add(mul(radial, span), v3(0, 0, tip));
       const ca = rgbTuple(heavy ? 0x697c89 : 0x8e9996);
       const cb = rgbTuple(heavy ? 0x465967 : 0x6c7674);
       const cc = rgbTuple(heavy ? 0x91a6b1 : 0xbec6bf);
