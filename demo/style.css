@@ -1,22 +1,24 @@
 :root {
-  --bg-canvas: #162235;
-  --surface-glass: rgba(18, 28, 46, 0.82);
-  --surface-elevated: rgba(255, 255, 255, 0.07);
-  --surface-hover: rgba(255, 255, 255, 0.13);
-  --border-subtle: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(255, 255, 255, 0.24);
+  --bg-canvas: #0d1422;
+  --surface-glass: rgba(13, 20, 34, 0.84);
+  --surface-elevated: rgba(255, 255, 255, 0.06);
+  --surface-hover: rgba(255, 255, 255, 0.12);
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.22);
   --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
   --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.2);
-  --shadow-glass: 0 12px 32px rgba(6, 12, 24, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --accent-soft: rgba(56, 189, 248, 0.20);
+  --shadow-glass: 0 12px 32px rgba(4, 8, 18, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --radius-lg: 14px;
   --radius-md: 9px;
   --radius-sm: 6px;
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button { -webkit-appearance: none; appearance: none; font-family: inherit; }
 html, body {
   margin: 0;
   padding: 0;
@@ -59,7 +61,8 @@ html, body {
   top: 16px;
   left: 16px;
   padding: 12px 16px;
-  max-width: 680px;
+  width: max-content;
+  max-width: calc(100vw - 440px);
   z-index: 10;
 }
 
