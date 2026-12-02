@@ -22,7 +22,11 @@
 
 ## Live 3D Demo
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/ballistic-missiles/)** to test every missile profile in real time, adjust range, speed, acceleration, and arc sliders, inspect altitude/speed graphs, and export `.obj` meshes.
+Open the **[Interactive 3D Sandbox](https://iddictive.github.io/ballistic-missiles/)** to test every missile profile and warhead in real time, use **⊕ Aim** (or `Shift+Click`) to manually aim and fire onto any point with live trajectory prediction, adjust replay speed, inspect altitude/speed graphs, and export `.obj` meshes.
+
+<p align="center">
+  <img src="docs/assets/engine-salvo.png" alt="In-engine missile salvo with exhaust plumes and smoke trails" width="100%">
+</p>
 
 To run the demo locally:
 

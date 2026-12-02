@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ballistic Missiles — Interactive 3D Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=3" />
+  <link rel="stylesheet" href="./style.css?v=4" />
   <script type="importmap">
     {
       "imports": {
@@ -29,7 +29,7 @@
           GitHub ↗
         </a>
       </div>
-      <div id="type-grid" class="type-pills" role="tablist" aria-label="Missile type"></div>
+      <div id="type-grid" class="type-groups" role="tablist" aria-label="Missile type"></div>
       <div id="type-role" class="type-subtitle"></div>
     </header>
 
@@ -41,8 +41,13 @@
         <button class="seg-btn" data-cam="inspect">Model 3D</button>
       </div>
       <div class="glass action-group">
+        <button id="btn-manual" class="icon-btn" title="Manual Aim &amp; Fire Overlay (or Shift+Click)">⊕ Aim</button>
         <button id="btn-replay" class="icon-btn primary" title="Replay Salvo">↻ Replay</button>
-        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸ Pause</button>
+        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
+        <label class="speed-pill" title="Replay Speed">
+          <span id="val-quick-speed">1.0×</span>
+          <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+        </label>
         <button id="btn-obj" class="icon-btn" title="Download 3D .OBJ mesh">↓ .OBJ</button>
         <button id="btn-cpp" class="icon-btn" title="Copy C++ FlightVariation snippet">{} C++</button>
       </div>
@@ -172,6 +177,6 @@
     </section>
   </div>
 
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js?v=4"></script>
 </body>
 </html>

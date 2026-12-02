@@ -32,6 +32,8 @@ import {
 const state = {
   type: Type.Kinzhal,
   range: 3500,
+  targetX: 0,
+  targetZ: 3500,
   targetY: 0,
   configuredSpeed: 1.0,
   configuredAcceleration: 1.0,
@@ -42,6 +44,7 @@ const state = {
   warhead: WarheadKind.Conventional,
   nuclearTier: 1,
   camMode: 'overview',
+  manualAim: false,
   paused: false,
   wireframe: false,
   autoRotate: true,
@@ -164,6 +167,22 @@ scene.add(nuclearWaveRing);
 const clusterGroup = new THREE.Group();
 scene.add(clusterGroup);
 
+// Manual Aim Reticle + Live Predicted Arc
+const aimReticle = new THREE.Mesh(
+  new THREE.RingGeometry(24, 32, 48),
+  new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+);
+aimReticle.rotation.x = -Math.PI / 2;
+aimReticle.visible = false;
+scene.add(aimReticle);
+
+const aimPreviewLine = new THREE.Line(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.7 })
+);
+aimPreviewLine.visible = false;
+scene.add(aimPreviewLine);
+
 const salvoGroup = new THREE.Group();
 scene.add(salvoGroup);
 
@@ -201,7 +220,7 @@ function makeVariation(index) {
 }
 
 function getStart() { return { x: 0, y: 12, z: 0 }; }
-function getTarget() { return { x: 0, y: state.targetY, z: state.range }; }
+function getTarget() { return { x: state.targetX, y: state.targetY, z: state.targetZ }; }
 
 function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
   const threatType = Type.Kinzhal;
@@ -293,7 +312,7 @@ function rebuildScenario() {
     if (airDef) {
       const threatVar = defaultVariation();
       threatVar.approachSeed = (0x55aa0011 * (i + 1)) >>> 0;
-      const threatStart = { x: (i - (state.salvoCount - 1) * 0.5) * 180, y: Math.max(18, state.targetY), z: state.range };
+      const threatStart = { x: target.x + (i - (state.salvoCount - 1) * 0.5) * 180, y: Math.max(18, state.targetY), z: target.z };
       const ic = solveIntercept(state.type, start, threatStart, threatVar, variation);
       maxDur = Math.max(maxDur, ic.interceptTime);
 
@@ -596,16 +615,31 @@ const typeRole = document.getElementById('type-role');
 
 function renderTypeButtons() {
   typeGrid.innerHTML = '';
-  TYPE_META.forEach((m) => {
-    const btn = document.createElement('button');
-    btn.className = `type-btn${m.id === state.type ? ' active' : ''}`;
-    btn.innerHTML = `<span class="dot" style="background:${m.color}"></span>${m.name}`;
-    btn.onclick = () => {
-      state.type = m.id;
-      renderTypeButtons();
-      rebuildScenario();
-    };
-    typeGrid.appendChild(btn);
+  const groups = [
+    { label: 'Strike', items: TYPE_META.filter((m) => !isAirDefense(m.id)) },
+    { label: 'Air Defense', items: TYPE_META.filter((m) => isAirDefense(m.id)) },
+  ];
+  groups.forEach((g) => {
+    const row = document.createElement('div');
+    row.className = 'type-row';
+    const lbl = document.createElement('span');
+    lbl.className = 'type-group-label';
+    lbl.textContent = g.label;
+    const pills = document.createElement('div');
+    pills.className = 'type-pills';
+    g.items.forEach((m) => {
+      const btn = document.createElement('button');
+      btn.className = `type-btn${m.id === state.type ? ' active' : ''}`;
+      btn.innerHTML = `<span class="dot" style="background:${m.color}"></span>${m.name}`;
+      btn.onclick = () => {
+        state.type = m.id;
+        renderTypeButtons();
+        rebuildScenario();
+      };
+      pills.appendChild(btn);
+    });
+    row.append(lbl, pills);
+    typeGrid.appendChild(row);
   });
   typeRole.textContent = TYPE_META.find((m) => m.id === state.type).role;
 }
@@ -620,14 +654,30 @@ function bindSlider(id, valId, key, fmt, rebuild = true) {
   };
 }
 
-bindSlider('ctrl-range', 'val-range', 'range', (v) => `${Math.round(v)} m`);
+document.getElementById('ctrl-range').oninput = (e) => {
+  state.range = parseFloat(e.target.value);
+  state.targetX = 0;
+  state.targetZ = state.range;
+  document.getElementById('val-range').textContent = `${Math.round(state.range)} m`;
+  rebuildScenario();
+};
 bindSlider('ctrl-targetY', 'val-targetY', 'targetY', (v) => `${Math.round(v)} m`);
 bindSlider('ctrl-speed', 'val-speed', 'configuredSpeed', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-accel', 'val-accel', 'configuredAcceleration', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-arc', 'val-arc', 'arcScale', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-pattern', 'val-pattern', 'arcPattern', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-salvo', 'val-salvo', 'salvoCount', (v) => `${Math.round(v)}`);
-bindSlider('ctrl-timescale', 'val-timescale', 'timeScale', (v) => `${v.toFixed(2)}×`, false);
+
+const setTimeScale = (v) => {
+  state.timeScale = v;
+  document.getElementById('ctrl-timescale').value = v;
+  document.getElementById('val-timescale').textContent = `${v.toFixed(2)}×`;
+  document.getElementById('ctrl-quick-speed').value = v;
+  document.getElementById('val-quick-speed').textContent = `${v.toFixed(1)}×`;
+};
+document.getElementById('ctrl-timescale').oninput = (e) => setTimeScale(parseFloat(e.target.value));
+document.getElementById('ctrl-quick-speed').oninput = (e) => setTimeScale(parseFloat(e.target.value));
+
 bindSlider('ctrl-tier', 'val-tier', 'nuclearTier', (v) => `${Math.round(v)}×`);
 
 document.querySelectorAll('.wh-btn').forEach((btn) => {
@@ -647,13 +697,15 @@ document.getElementById('btn-collapse').onclick = (e) => {
 
 document.getElementById('btn-reset').onclick = () => {
   state.range = 3500;
+  state.targetX = 0;
+  state.targetZ = 3500;
   state.targetY = 0;
   state.configuredSpeed = 1.0;
   state.configuredAcceleration = 1.0;
   state.arcScale = 1.0;
   state.arcPattern = 0;
   state.salvoCount = 3;
-  state.timeScale = 1.0;
+  setTimeScale(1.0);
   document.getElementById('ctrl-range').value = 3500; document.getElementById('val-range').textContent = '3500 m';
   document.getElementById('ctrl-targetY').value = 0; document.getElementById('val-targetY').textContent = '0 m';
   document.getElementById('ctrl-speed').value = 1; document.getElementById('val-speed').textContent = '1.00×';
@@ -661,7 +713,6 @@ document.getElementById('btn-reset').onclick = () => {
   document.getElementById('ctrl-arc').value = 1; document.getElementById('val-arc').textContent = '1.00×';
   document.getElementById('ctrl-pattern').value = 0; document.getElementById('val-pattern').textContent = '0';
   document.getElementById('ctrl-salvo').value = 3; document.getElementById('val-salvo').textContent = '3';
-  document.getElementById('ctrl-timescale').value = 1; document.getElementById('val-timescale').textContent = '1.00×';
   rebuildScenario();
 };
 
@@ -685,14 +736,97 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
 document.getElementById('btn-replay').onclick = () => {
   state.elapsed = 0;
   state.paused = false;
-  document.getElementById('btn-pause').textContent = '⏸ Pause';
+  document.getElementById('btn-pause').textContent = '⏸';
   state.missiles.forEach((m) => { m.trailPts = []; if (m.threatTrailPts) m.threatTrailPts = []; });
 };
 
 document.getElementById('btn-pause').onclick = (e) => {
   state.paused = !state.paused;
-  e.target.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
+  e.target.textContent = state.paused ? '▶' : '⏸';
 };
+
+// --- Manual Aim & Fire Overlay ---
+const raycaster = new THREE.Raycaster();
+const aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const pointerNDC = new THREE.Vector2();
+const hitVec = new THREE.Vector3();
+
+function updateManualAimBtn() {
+  const btn = document.getElementById('btn-manual');
+  btn.classList.toggle('active', state.manualAim);
+  container.classList.toggle('aiming', state.manualAim);
+  if (!state.manualAim) {
+    aimReticle.visible = false;
+    aimPreviewLine.visible = false;
+  }
+}
+
+document.getElementById('btn-manual').onclick = () => {
+  state.manualAim = !state.manualAim;
+  updateManualAimBtn();
+};
+
+function raycastAimPoint(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNDC, camera);
+  aimPlane.constant = -state.targetY;
+  if (!raycaster.ray.intersectPlane(aimPlane, hitVec)) return null;
+  const r = Math.hypot(hitVec.x, hitVec.z);
+  if (r < 250 || r > 12000) return null;
+  return { x: hitVec.x, y: state.targetY, z: hitVec.z, range: r };
+}
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (state.camMode === 'inspect' || (!state.manualAim && !e.shiftKey)) {
+    aimReticle.visible = false;
+    aimPreviewLine.visible = false;
+    return;
+  }
+  const pt = raycastAimPoint(e.clientX, e.clientY);
+  if (!pt) {
+    aimReticle.visible = false;
+    aimPreviewLine.visible = false;
+    return;
+  }
+  aimReticle.position.set(pt.x, Math.max(0.8, pt.y + 0.8), pt.z);
+  aimReticle.visible = true;
+
+  // Live predicted trajectory preview to hovered cursor
+  const start = getStart();
+  const previewType = isAirDefense(state.type) ? Type.Kinzhal : state.type;
+  const previewStart = isAirDefense(state.type) ? pt : start;
+  const previewEnd = isAirDefense(state.type) ? start : pt;
+  const v = makeVariation(0);
+  const d = duration(previewType, previewStart, previewEnd, v);
+  const pts = [];
+  for (let s = 0; s <= 60; ++s) {
+    const p = position(previewType, previewStart, previewEnd, s / 60, d, v);
+    pts.push(new THREE.Vector3(p.x, p.y, p.z));
+  }
+  aimPreviewLine.geometry.setFromPoints(pts);
+  aimPreviewLine.visible = true;
+});
+
+let downXY = null;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downXY = { x: e.clientX, y: e.clientY };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downXY || Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) > 5) return;
+  if (state.camMode === 'inspect' || (!state.manualAim && !e.shiftKey)) return;
+  const pt = raycastAimPoint(e.clientX, e.clientY);
+  if (!pt) return;
+  state.targetX = pt.x;
+  state.targetZ = pt.z;
+  state.range = Math.min(10000, Math.max(250, pt.range));
+  document.getElementById('ctrl-range').value = Math.round(state.range);
+  document.getElementById('val-range').textContent = `${Math.round(state.range)} m`;
+  state.paused = false;
+  document.getElementById('btn-pause').textContent = '⏸';
+  rebuildScenario();
+});
 
 document.getElementById('btn-obj').onclick = () => {
   const meta = TYPE_META.find((m) => m.id === state.type);

@@ -46,6 +46,7 @@ html, body {
   cursor: grab;
 }
 .viewport:active { cursor: grabbing; }
+.viewport.aiming { cursor: crosshair; }
 
 .glass {
   background: var(--surface-glass);
@@ -112,10 +113,32 @@ html, body {
   background: var(--surface-hover);
 }
 
+.type-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.type-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.type-group-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  width: 68px;
+  flex-shrink: 0;
+}
+
 .type-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .type-btn {
@@ -228,6 +251,30 @@ html, body {
 }
 .icon-btn.primary:hover {
   background: rgba(56, 189, 248, 0.32);
+}
+.icon-btn.active {
+  background: rgba(249, 115, 22, 0.24);
+  color: #ffedd5;
+  box-shadow: inset 0 0 0 1px rgba(249, 115, 22, 0.55);
+}
+
+.speed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.speed-pill span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  min-width: 30px;
+  color: var(--text-primary);
+}
+.speed-pill input[type="range"] {
+  width: 56px;
 }
 
 .toast {
