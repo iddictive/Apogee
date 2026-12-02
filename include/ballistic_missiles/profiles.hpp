@@ -719,18 +719,24 @@ template<class Emit> inline void geometry(Type type, Emit emit)
     const bool heavy = type == Type::Shtorm;
     const bool ballistic = type == Type::Oreshnik;
     const bool waverider = type == Type::Zircon;
+    const bool pantsir = type == Type::Pantsir;
+    const bool patriot = type == Type::Patriot;
     // Stylized ballistic carrier, not a scale reconstruction. Keep the tail
     // at -5 so the existing motor emitter remains attached to the model.
     const std::array<float, 6> z = ballistic ? std::array<float,6>{tailTip(type),-4.5f,5.f,9.f,12.5f,noseTip(type)}
                                   : waverider ? std::array<float,6>{tailTip(type),-3.7f,-.2f,2.9f,4.9f,noseTip(type)}
                                   : heavy ? std::array<float,6>{tailTip(type),-5.2f,-.5f,3.f,5.2f,noseTip(type)}
                                   : cruise ? std::array<float,6>{tailTip(type),-3.4f,-.4f,2.2f,4.f,noseTip(type)}
+                                  : pantsir ? std::array<float,6>{tailTip(type),-1.0f,-.45f,1.8f,2.85f,noseTip(type)}
+                                  : patriot ? std::array<float,6>{tailTip(type),-3.1f,-.2f,2.4f,3.8f,noseTip(type)}
                                           : std::array<float,6>{tailTip(type),-4.3f,-.4f,2.4f,4.5f,noseTip(type)};
     const float body = bodyRadius(type);
     const std::array<float, 6> radius = ballistic ? std::array<float,6>{1.2f,body,body,1.48f,.9f,0.f}
                                        : waverider ? std::array<float,6>{.32f,body,body,.42f,.24f,0.f}
                                        : heavy ? std::array<float,6>{.7f,body,body,body,.62f,0.f}
                                        : cruise ? std::array<float,6>{.42f,body,body,body,.28f,0.f}
+                                       : pantsir ? std::array<float,6>{.42f,.45f,.23f,.23f,.16f,0.f}
+                                       : patriot ? std::array<float,6>{.40f,body,body,body,.32f,0.f}
                                                : std::array<float,6>{.46f,body,body,body,.38f,0.f};
     static constexpr auto tail = materialShades(0xff667072u);
     static constexpr auto kinzhalBody = materialShades(0xff737c78u);
@@ -748,6 +754,12 @@ template<class Emit> inline void geometry(Type type, Emit emit)
     static constexpr auto zirconBody = materialShades(0xff5b6773u);
     static constexpr auto zirconAft = materialShades(0xff3e4954u);
     static constexpr auto zirconNose = materialShades(0xff778490u);
+    static constexpr auto pantsirBody = materialShades(0xff9ea8a4u);
+    static constexpr auto pantsirAft = materialShades(0xff47524au);
+    static constexpr auto pantsirNose = materialShades(0xff38413eu);
+    static constexpr auto patriotBody = materialShades(0xff8c928au);
+    static constexpr auto patriotAft = materialShades(0xff5b615bu);
+    static constexpr auto patriotNose = materialShades(0xff6b726bu);
     const auto point = [&](unsigned ring, unsigned side) {
         const float a = tau * float(side % sides) / float(sides);
         const float xScale = waverider ? 1.08f : 1.f;
@@ -756,9 +768,9 @@ template<class Emit> inline void geometry(Type type, Emit emit)
     };
     for (unsigned ring=0; ring+1<z.size(); ++ring)
         for (unsigned side=0; side<sides; ++side) {
-            const auto &shades = ring == 0 ? tail : ring >= 3 ?
-                (ballistic ? ballisticNose : waverider ? zirconNose : heavy ? shtormNose : cruise ? kalibrNose : kinzhalNose) : ring == 1 ?
-                (ballistic ? ballisticAft : waverider ? zirconAft : heavy ? shtormAft : cruise ? kalibrAft : kinzhalAft) : (ballistic ? ballisticBody : waverider ? zirconBody : heavy ? shtormBody : cruise ? kalibrBody : kinzhalBody);
+            const auto &shades = ring == 0 ? (pantsir ? pantsirAft : tail) : ring >= 3 ?
+                (ballistic ? ballisticNose : waverider ? zirconNose : heavy ? shtormNose : cruise ? kalibrNose : pantsir ? pantsirNose : patriot ? patriotNose : kinzhalNose) : ring == 1 ?
+                (ballistic ? ballisticAft : waverider ? zirconAft : heavy ? shtormAft : cruise ? kalibrAft : pantsir ? pantsirAft : patriot ? patriotAft : kinzhalAft) : (ballistic ? ballisticBody : waverider ? zirconBody : heavy ? shtormBody : cruise ? kalibrBody : pantsir ? pantsirBody : patriot ? patriotBody : kinzhalBody);
             const uint32_t nearColor = shades[side], nextColor = shades[(side+1)%sides];
             const Vertex a{point(ring,side),nearColor}, b{point(ring,side+1),nextColor};
             const Vertex c{point(ring+1,side+1),nextColor}, d{point(ring+1,side),nearColor};
@@ -775,7 +787,22 @@ template<class Emit> inline void geometry(Type type, Emit emit)
                      Vertex{point(0,side+1),rim}, Vertex{point(0,side),rim});
             }
         }
-    if (waverider) {
+    if (pantsir) {
+        for (unsigned fin = 0; fin < 4u; ++fin) {
+            const float a = tau * float(fin) / 4.f;
+            const Vec3 radial{std::cos(a), std::sin(a), 0.f};
+            // Booster aft fins
+            const Vertex a0{radial*.41f+Vec3{0.f,0.f,-1.55f}, 0xff5a665eu};
+            const Vertex b0{radial*.41f+Vec3{0.f,0.f,-2.72f}, 0xff3b443eu};
+            const Vertex c0{radial*.72f+Vec3{0.f,0.f,-2.65f}, 0xff7b8880u};
+            emit(a0,b0,c0); emit(c0,b0,a0);
+            // Forward dart canards
+            const Vertex ca{radial*.21f+Vec3{0.f,0.f,2.42f}, 0xff9ea8a4u};
+            const Vertex cb{radial*.21f+Vec3{0.f,0.f,1.92f}, 0xff6e7774u};
+            const Vertex cc{radial*.38f+Vec3{0.f,0.f,1.98f}, 0xffc6cfccu};
+            emit(ca,cb,cc); emit(cc,cb,ca);
+        }
+    } else if (waverider) {
         for (unsigned fin = 0; fin < 4u; ++fin) {
             const float a = tau * float(fin) / 4.f + tau * .125f;
             const Vec3 radial{std::cos(a), std::sin(a), 0.f};
@@ -789,12 +816,14 @@ template<class Emit> inline void geometry(Type type, Emit emit)
     } else for (unsigned fin=0; fin<(ballistic ? 0u : 4u); ++fin) {
         const float a = tau * float(fin) / 4.f;
         const Vec3 radial{std::cos(a),std::sin(a),0.f};
-        const float root = heavy ? .96f : cruise ? .54f : .65f;
+        const float root = heavy ? .96f : cruise ? .54f : patriot ? .48f : .65f;
         const float span = outerRadius(type);
-        const float forward = heavy ? -3.1f : cruise ? -.2f : -2.7f;
+        const float forward = heavy ? -3.1f : cruise ? -.2f : patriot ? -2.2f : -2.7f;
+        const float aft = heavy ? -5.2f : patriot ? -3.6f : -3.9f;
+        const float tip = heavy ? -4.9f : patriot ? -3.3f : -3.5f;
         const Vertex a0{radial*root+Vec3{0.f,0.f,forward},heavy ? 0xff697c89u : 0xff8e9996u};
-        const Vertex b0{radial*root+Vec3{0.f,0.f,heavy ? -5.2f : -3.9f},heavy ? 0xff465967u : 0xff6c7674u};
-        const Vertex c0{radial*span+Vec3{0.f,0.f,heavy ? -4.9f : -3.5f},heavy ? 0xff91a6b1u : 0xffbec6bfu};
+        const Vertex b0{radial*root+Vec3{0.f,0.f,aft},heavy ? 0xff465967u : 0xff6c7674u};
+        const Vertex c0{radial*span+Vec3{0.f,0.f,tip},heavy ? 0xff91a6b1u : 0xffbec6bfu};
         emit(a0,b0,c0); emit(c0,b0,a0);
     }
 }

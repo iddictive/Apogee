@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Ballistic Missiles — Interactive 3D Trajectory &amp; Model Sandbox</title>
+  <title>Ballistic Missiles — Interactive 3D Sandbox</title>
   <link rel="stylesheet" href="./style.css" />
   <script type="importmap">
     {
@@ -15,128 +15,139 @@
   </script>
 </head>
 <body>
-  <div class="layout">
-    <aside class="sidebar">
-      <header class="brand">
-        <div class="brand-badge">C++20 HEADER-ONLY</div>
-        <h1>Ballistic Missiles</h1>
-        <p class="subtitle">Interactive flight-profile, trajectory &amp; procedural 3D mesh sandbox</p>
-      </header>
+  <div class="app">
+    <div id="viewport" class="viewport"></div>
 
-      <section class="panel">
-        <div class="panel-title">Missile Profile</div>
-        <div id="type-grid" class="type-grid"></div>
-        <div id="type-role" class="type-role"></div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-title">Camera &amp; Playback</div>
-        <div class="btn-row">
-          <button class="seg-btn active" data-cam="overview">Overview</button>
-          <button class="seg-btn" data-cam="follow">Follow</button>
-          <button class="seg-btn" data-cam="inspect">Model 3D</button>
+    <!-- Top-Left: Brand + Missile Selector -->
+    <header class="floating-top-left glass">
+      <div class="header-row">
+        <div class="title-group">
+          <span class="pill-badge">C++20</span>
+          <h1>Ballistic Missiles</h1>
         </div>
-        <div class="btn-row" style="margin-top:8px;">
-          <button id="btn-replay" class="action-btn primary">Replay Salvo</button>
-          <button id="btn-pause" class="action-btn">Pause</button>
+        <a class="gh-link" href="https://github.com/iddictive/ballistic-missiles" target="_blank" rel="noopener" title="GitHub Repository">
+          GitHub ↗
+        </a>
+      </div>
+      <div id="type-grid" class="type-pills" role="tablist" aria-label="Missile type"></div>
+      <div id="type-role" class="type-subtitle"></div>
+    </header>
+
+    <!-- Top-Right: Camera & Actions -->
+    <div class="floating-top-right">
+      <div class="glass seg-group" role="group" aria-label="Camera mode">
+        <button class="seg-btn active" data-cam="overview">Overview</button>
+        <button class="seg-btn" data-cam="follow">Follow</button>
+        <button class="seg-btn" data-cam="inspect">Model 3D</button>
+      </div>
+      <div class="glass action-group">
+        <button id="btn-replay" class="icon-btn primary" title="Replay Salvo">↻ Replay</button>
+        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸ Pause</button>
+        <button id="btn-obj" class="icon-btn" title="Download 3D .OBJ mesh">↓ .OBJ</button>
+        <button id="btn-cpp" class="icon-btn" title="Copy C++ FlightVariation snippet">{} C++</button>
+      </div>
+      <div id="copy-toast" class="toast glass" hidden>Copied C++ config</div>
+    </div>
+
+    <!-- Right: Floating Parameter Inspector -->
+    <aside class="floating-inspector glass" id="inspector">
+      <div class="inspector-head">
+        <span class="section-label">Parameters</span>
+        <button id="btn-reset" class="text-btn">Reset</button>
+      </div>
+
+      <div id="flight-controls" class="controls-stack">
+        <div class="control-group">
+          <div class="group-label">Trajectory &amp; Target</div>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Range</span><output id="val-range">3500 m</output></div>
+            <input id="ctrl-range" type="range" min="250" max="10000" step="50" value="3500" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Target Elevation</span><output id="val-targetY">0 m</output></div>
+            <input id="ctrl-targetY" type="range" min="0" max="300" step="5" value="0" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Arc Scale</span><output id="val-arc">1.00×</output></div>
+            <input id="ctrl-arc" type="range" min="0.30" max="1.65" step="0.05" value="1.0" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Arc Pattern</span><output id="val-pattern">0</output></div>
+            <input id="ctrl-pattern" type="range" min="0" max="2" step="1" value="0" />
+          </label>
         </div>
-      </section>
 
-      <section class="panel sliders">
-        <div class="panel-title">Flight Parameters</div>
-
-        <label class="ctrl">
-          <span>Range <strong id="val-range">3500 m</strong></span>
-          <input id="ctrl-range" type="range" min="250" max="10000" step="50" value="3500" />
-        </label>
-
-        <label class="ctrl">
-          <span>Target Elevation <strong id="val-targetY">0 m</strong></span>
-          <input id="ctrl-targetY" type="range" min="0" max="300" step="5" value="0" />
-        </label>
-
-        <label class="ctrl">
-          <span>Speed Scale <strong id="val-speed">1.00x</strong></span>
-          <input id="ctrl-speed" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
-        </label>
-
-        <label class="ctrl">
-          <span>Accel Scale <strong id="val-accel">1.00x</strong></span>
-          <input id="ctrl-accel" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
-        </label>
-
-        <label class="ctrl">
-          <span>Arc Scale <strong id="val-arc">1.00x</strong></span>
-          <input id="ctrl-arc" type="range" min="0.30" max="1.65" step="0.05" value="1.0" />
-        </label>
-
-        <label class="ctrl">
-          <span>Arc Pattern <strong id="val-pattern">0</strong></span>
-          <input id="ctrl-pattern" type="range" min="0" max="2" step="1" value="0" />
-        </label>
-
-        <label class="ctrl">
-          <span>Salvo Count <strong id="val-salvo">3</strong></span>
-          <input id="ctrl-salvo" type="range" min="1" max="6" step="1" value="3" />
-        </label>
-
-        <label class="ctrl">
-          <span>Time Scale <strong id="val-timescale">1.00x</strong></span>
-          <input id="ctrl-timescale" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
-        </label>
-      </section>
-
-      <section class="panel">
-        <div class="panel-title">Export</div>
-        <div class="btn-row">
-          <button id="btn-obj" class="action-btn">Download .OBJ</button>
-          <button id="btn-cpp" class="action-btn">Copy C++ Config</button>
+        <div class="control-group">
+          <div class="group-label">Propulsion &amp; Salvo</div>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Cruise Speed</span><output id="val-speed">1.00×</output></div>
+            <input id="ctrl-speed" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Acceleration</span><output id="val-accel">1.00×</output></div>
+            <input id="ctrl-accel" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Salvo Count</span><output id="val-salvo">3</output></div>
+            <input id="ctrl-salvo" type="range" min="1" max="6" step="1" value="3" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Time Scale</span><output id="val-timescale">1.00×</output></div>
+            <input id="ctrl-timescale" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+          </label>
         </div>
-        <div id="copy-toast" class="toast" hidden>Copied to clipboard</div>
-      </section>
+      </div>
 
-      <footer class="credits">
-        <strong>Ballistic Missiles</strong> · <a href="https://github.com/iddictive/ballistic-missiles" target="_blank" rel="noopener">GitHub</a> · Apache-2.0
-      </footer>
+      <div id="inspect-controls" class="controls-stack" hidden>
+        <div class="group-label">Procedural Mesh</div>
+        <div class="spec-grid">
+          <div class="spec-item"><span>Triangles</span><strong id="spec-tris">128</strong></div>
+          <div class="spec-item"><span>Length</span><strong id="spec-len">10.3 u</strong></div>
+          <div class="spec-item"><span>Body Radius</span><strong id="spec-body">0.72 u</strong></div>
+          <div class="spec-item"><span>Fin Span</span><strong id="spec-span">1.25 u</strong></div>
+        </div>
+        <label class="toggle-row">
+          <span>Wireframe Overlay</span>
+          <input id="ctrl-wireframe" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>Auto-Rotate</span>
+          <input id="ctrl-autorotate" type="checkbox" checked />
+        </label>
+      </div>
     </aside>
 
-    <main class="stage">
-      <div id="viewport" class="viewport"></div>
-
-      <div class="hud-top">
-        <div class="stat">
-          <span class="stat-label">PHASE</span>
-          <span id="hud-phase" class="stat-val accent">CRUISE</span>
+    <!-- Bottom-Left: Live Telemetry & Profile Charts -->
+    <section class="floating-telemetry glass" id="telemetry-card">
+      <div class="telem-row">
+        <div class="telem-item">
+          <span class="telem-label">Phase</span>
+          <span id="hud-phase" class="phase-pill">CRUISE</span>
         </div>
-        <div class="stat">
-          <span class="stat-label">ELAPSED / TOTAL</span>
-          <span id="hud-time" class="stat-val">0.00 / 0.00 s</span>
+        <div class="telem-item">
+          <span class="telem-label">Flight Time</span>
+          <span id="hud-time" class="telem-val">0.00 / 0.00 s</span>
         </div>
-        <div class="stat">
-          <span class="stat-label">ALTITUDE</span>
-          <span id="hud-alt" class="stat-val">0.0 m</span>
+        <div class="telem-item">
+          <span class="telem-label">Altitude</span>
+          <span id="hud-alt" class="telem-val">0.0 m</span>
         </div>
-        <div class="stat">
-          <span class="stat-label">SPEED</span>
-          <span id="hud-speed" class="stat-val">0 m/s</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">MESH</span>
-          <span id="hud-mesh" class="stat-val">128 tris</span>
+        <div class="telem-item">
+          <span class="telem-label">Speed</span>
+          <span id="hud-speed" class="telem-val">0 m/s</span>
         </div>
       </div>
-
-      <div class="charts">
-        <div class="chart-card">
-          <div class="chart-title">Altitude Profile (m)</div>
-          <canvas id="chart-alt" width="320" height="100"></canvas>
+      <div class="charts-row">
+        <div class="chart-box">
+          <div class="chart-head"><span>Altitude</span><span id="chart-alt-max" class="chart-max">0 m</span></div>
+          <canvas id="chart-alt" width="220" height="68"></canvas>
         </div>
-        <div class="chart-card">
-          <div class="chart-title">Speed Profile (m/s)</div>
-          <canvas id="chart-spd" width="320" height="100"></canvas>
+        <div class="chart-box">
+          <div class="chart-head"><span>Speed</span><span id="chart-spd-max" class="chart-max">0 m/s</span></div>
+          <canvas id="chart-spd" width="220" height="68"></canvas>
         </div>
       </div>
-    </main>
+    </section>
   </div>
 
   <script type="module" src="./app.js"></script>
