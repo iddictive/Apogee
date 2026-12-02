@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   Type,
   TYPE_META,
+  isAirDefense,
   defaultVariation,
   duration,
   position,
@@ -46,50 +47,54 @@ const container = document.getElementById('viewport');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(container.clientWidth, container.clientHeight);
-renderer.setClearColor(0x060911, 1);
+renderer.setClearColor(0x090e1a, 1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.1;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x060911, 0.000038);
+scene.fog = new THREE.Fog(0x090e1a, 9000, 26000);
 
-const camera = new THREE.PerspectiveCamera(48, container.clientWidth / container.clientHeight, 0.5, 80000);
+const camera = new THREE.PerspectiveCamera(46, container.clientWidth / container.clientHeight, 4, 32000);
 camera.position.set(1700, 920, 1950);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 
-scene.add(new THREE.HemisphereLight(0xbae6fd, 0x0f172a, 0.85));
-const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.45);
+scene.add(new THREE.HemisphereLight(0xbae6fd, 0x0f172a, 0.9));
+const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.4);
 keyLight.position.set(1400, 2600, 900);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.65);
+const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.6);
 rimLight.position.set(-1200, 600, -1400);
 scene.add(rimLight);
 
-const seaGeo = new THREE.PlaneGeometry(36000, 36000);
+// Flat non-Z-fighting sea plane (depthWrite: false eliminates floor flicker)
+const seaGeo = new THREE.PlaneGeometry(40000, 40000);
 seaGeo.rotateX(-Math.PI / 2);
 const seaMesh = new THREE.Mesh(
   seaGeo,
-  new THREE.MeshStandardMaterial({ color: 0x07101d, roughness: 0.85, metalness: 0.15 })
+  new THREE.MeshBasicMaterial({ color: 0x0b1220, depthWrite: false, dithering: true })
 );
-seaMesh.position.y = -0.3;
+seaMesh.renderOrder = -2;
 scene.add(seaMesh);
 
-const grid = new THREE.GridHelper(24000, 48, 0x1e293b, 0x0d1626);
-grid.position.y = -0.1;
+const grid = new THREE.GridHelper(20000, 20, 0x1e293b, 0x111c30);
+grid.material.transparent = true;
+grid.material.opacity = 0.55;
+grid.material.depthWrite = false;
+grid.renderOrder = -1;
 scene.add(grid);
 
 const ringsGroup = new THREE.Group();
-[1000, 2500, 5000, 7500, 10000].forEach((r) => {
+[1000, 3000, 5000].forEach((r) => {
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 4, r + 4, 96),
-    new THREE.MeshBasicMaterial({ color: 0x1e3a5f, side: THREE.DoubleSide, transparent: true, opacity: 0.45 })
+    new THREE.RingGeometry(r - 3, r + 3, 96),
+    new THREE.MeshBasicMaterial({ color: 0x1e3a5f, side: THREE.DoubleSide, transparent: true, opacity: 0.4, depthWrite: false })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.05;
+  ring.renderOrder = 0;
   ringsGroup.add(ring);
 });
 scene.add(ringsGroup);
@@ -127,6 +132,12 @@ const impactPulse = new THREE.Mesh(
 );
 impactPulse.rotation.x = -Math.PI / 2;
 scene.add(impactPulse);
+
+const airburstSphere = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 20, 16),
+  new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0, wireframe: false })
+);
+scene.add(airburstSphere);
 
 const salvoGroup = new THREE.Group();
 scene.add(salvoGroup);
@@ -167,6 +178,27 @@ function makeVariation(index) {
 function getStart() { return { x: 0, y: 12, z: 0 }; }
 function getTarget() { return { x: 0, y: state.targetY, z: state.range }; }
 
+function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
+  const threatType = Type.Kinzhal;
+  const threatDur = duration(threatType, threatStart, defensePos, threatVar);
+  // Pick a mid-air intercept fraction where the SAM can reach the threat in time.
+  let bestT = 0.52;
+  for (let s = 25; s <= 85; ++s) {
+    const t = s / 100;
+    const p = position(threatType, threatStart, defensePos, t, threatDur, threatVar);
+    const samDur = duration(samType, defensePos, p, samVar);
+    if (samDur <= t * threatDur - 0.15) {
+      bestT = t;
+      break;
+    }
+  }
+  const interceptPt = position(threatType, threatStart, defensePos, bestT, threatDur, threatVar);
+  const interceptTime = bestT * threatDur;
+  const samDur = duration(samType, defensePos, interceptPt, samVar);
+  const launchDelay = Math.max(0, interceptTime - samDur);
+  return { threatType, threatDur, interceptPt, interceptTime, samDur, launchDelay };
+}
+
 function rebuildScenario() {
   salvoGroup.clear();
   inspectGroup.clear();
@@ -175,6 +207,8 @@ function rebuildScenario() {
 
   const start = getStart();
   const target = getTarget();
+  const airDef = isAirDefense(state.type);
+
   launchDeck.position.set(start.x, 0, start.z);
   targetGroup.position.set(target.x, Math.max(0.4, target.y), target.z);
   targetCore.scale.set(1, Math.max(1, target.y), 1);
@@ -193,6 +227,85 @@ function rebuildScenario() {
   let maxDur = 0;
   for (let i = 0; i < state.salvoCount; ++i) {
     const variation = makeVariation(i);
+
+    if (airDef) {
+      const threatVar = defaultVariation();
+      threatVar.approachSeed = (0x55aa0011 * (i + 1)) >>> 0;
+      const threatStart = { x: (i - (state.salvoCount - 1) * 0.5) * 180, y: Math.max(18, state.targetY), z: state.range };
+      const ic = solveIntercept(state.type, start, threatStart, threatVar, variation);
+      maxDur = Math.max(maxDur, ic.interceptTime);
+
+      // Threat trajectory (red)
+      const tPts = [];
+      for (let s = 0; s <= 100; ++s) {
+        const u = (s / 100) * (ic.interceptTime / ic.threatDur);
+        const p = position(ic.threatType, threatStart, start, u, ic.threatDur, threatVar);
+        tPts.push(new THREE.Vector3(p.x, p.y, p.z));
+      }
+      salvoGroup.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(tPts),
+        new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: i === 0 ? 0.6 : 0.25 })
+      ));
+
+      // SAM trajectory (yellow/cyan)
+      const sPts = [];
+      for (let s = 0; s <= 80; ++s) {
+        const p = position(state.type, start, ic.interceptPt, s / 80, ic.samDur, variation);
+        sPts.push(new THREE.Vector3(p.x, p.y, p.z));
+      }
+      salvoGroup.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(sPts),
+        new THREE.LineBasicMaterial({ color: meta.color, transparent: true, opacity: i === 0 ? 0.75 : 0.35 })
+      ));
+
+      const visScale = state.camMode === 'follow' ? 2.4 : Math.max(2.2, state.range / 850);
+      const { mesh: samMesh } = createMissileMesh(state.type, visScale, false);
+      const { mesh: threatMesh } = createMissileMesh(ic.threatType, visScale, false);
+      salvoGroup.add(samMesh, threatMesh);
+
+      const flame = new THREE.Mesh(
+        new THREE.SphereGeometry(0.95 * visScale, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfdba74 })
+      );
+      const threatFlame = new THREE.Mesh(
+        new THREE.SphereGeometry(0.9 * visScale, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfb7185 })
+      );
+      salvoGroup.add(flame, threatFlame);
+
+      const trailLine = new THREE.Line(
+        new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ color: meta.color, transparent: true, opacity: 0.9 })
+      );
+      const threatTrailLine = new THREE.Line(
+        new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.75 })
+      );
+      salvoGroup.add(trailLine, threatTrailLine);
+
+      state.missiles.push({
+        airDef: true,
+        variation,
+        dur: ic.samDur,
+        launchDelay: ic.launchDelay,
+        interceptTime: ic.interceptTime,
+        interceptPt: ic.interceptPt,
+        threatType: ic.threatType,
+        threatStart,
+        threatDur: ic.threatDur,
+        threatVar,
+        mesh: samMesh,
+        threatMesh,
+        flame,
+        threatFlame,
+        trailLine,
+        threatTrailLine,
+        trailPts: [],
+        threatTrailPts: [],
+      });
+      continue;
+    }
+
     const dur = duration(state.type, start, target, variation);
     maxDur = Math.max(maxDur, dur);
 
@@ -227,7 +340,7 @@ function rebuildScenario() {
     );
     salvoGroup.add(trailLine);
 
-    state.missiles.push({ variation, dur, mesh, flame, trailLine, trailPts: [] });
+    state.missiles.push({ airDef: false, variation, dur, mesh, flame, trailLine, trailPts: [] });
   }
   state.flightDuration = maxDur;
 
@@ -238,11 +351,13 @@ function rebuildScenario() {
 
 function applyCameraMode() {
   const inspect = state.camMode === 'inspect';
+  const airDef = isAirDefense(state.type);
   salvoGroup.visible = !inspect;
   launchDeck.visible = !inspect;
-  targetGroup.visible = !inspect;
+  targetGroup.visible = !inspect && !airDef;
   ringsGroup.visible = !inspect;
-  impactPulse.visible = !inspect;
+  impactPulse.visible = !inspect && !airDef;
+  airburstSphere.visible = !inspect && airDef;
   inspectGroup.visible = inspect;
 
   document.getElementById('flight-controls').hidden = inspect;
@@ -250,12 +365,20 @@ function applyCameraMode() {
   document.getElementById('telemetry-card').hidden = inspect;
 
   if (inspect) {
+    camera.near = 0.2;
+    camera.far = 400;
+    camera.updateProjectionMatrix();
     controls.target.set(0, 0, (noseTip(state.type) + tailTip(state.type)) * 0.5);
     camera.position.set(13, 6.5, 15);
-  } else if (state.camMode === 'overview') {
-    const midZ = state.range * 0.5;
-    controls.target.set(0, Math.max(60, state.range * 0.06), midZ);
-    camera.position.set(state.range * 0.55, Math.max(300, state.range * 0.34), midZ + state.range * 0.38);
+  } else {
+    camera.near = 4;
+    camera.far = 32000;
+    camera.updateProjectionMatrix();
+    if (state.camMode === 'overview') {
+      const midZ = state.range * 0.5;
+      controls.target.set(0, Math.max(60, state.range * 0.06), midZ);
+      camera.position.set(state.range * 0.55, Math.max(300, state.range * 0.34), midZ + state.range * 0.38);
+    }
   }
   controls.update();
 }
@@ -279,7 +402,7 @@ function precomputeCharts() {
   if (!state.missiles.length) return;
   const lead = state.missiles[0];
   const start = getStart();
-  const target = getTarget();
+  const target = lead.airDef ? lead.interceptPt : getTarget();
   const N = 80;
   const alts = [];
   const spds = [];
@@ -425,7 +548,7 @@ document.getElementById('btn-replay').onclick = () => {
   state.elapsed = 0;
   state.paused = false;
   document.getElementById('btn-pause').textContent = '⏸ Pause';
-  state.missiles.forEach((m) => { m.trailPts = []; });
+  state.missiles.forEach((m) => { m.trailPts = []; if (m.threatTrailPts) m.threatTrailPts = []; });
 };
 
 document.getElementById('btn-pause').onclick = (e) => {
@@ -486,7 +609,7 @@ function animate(now) {
     state.elapsed += rawDt * state.timeScale;
     if (state.elapsed > state.flightDuration + 1.4) {
       state.elapsed = 0;
-      state.missiles.forEach((m) => { m.trailPts = []; });
+      state.missiles.forEach((m) => { m.trailPts = []; if (m.threatTrailPts) m.threatTrailPts = []; });
     }
   }
 
@@ -494,6 +617,76 @@ function animate(now) {
   const target = getTarget();
 
   state.missiles.forEach((m, idx) => {
+    if (m.airDef) {
+      const alive = state.elapsed < m.interceptTime;
+      const tThreat = Math.min(1, state.elapsed / Math.max(0.01, m.threatDur));
+      const pThreat = position(m.threatType, m.threatStart, start, tThreat, m.threatDur, m.threatVar);
+      const pThreatPrev = position(m.threatType, m.threatStart, start, Math.max(0, tThreat - 0.005), m.threatDur, m.threatVar);
+      const pThreatNext = position(m.threatType, m.threatStart, start, Math.min(1, tThreat + 0.005), m.threatDur, m.threatVar);
+      const tDir = sub(pThreatNext, pThreatPrev);
+      const tLen = mag(tDir);
+      const tFwd = tLen > 1e-4 ? new THREE.Vector3(tDir.x / tLen, tDir.y / tLen, tDir.z / tLen) : new THREE.Vector3(0, 0, -1);
+      m.threatMesh.position.set(pThreat.x, pThreat.y, pThreat.z);
+      m.threatMesh.up.copy(upVec);
+      m.threatMesh.lookAt(pThreat.x + tFwd.x, pThreat.y + tFwd.y, pThreat.z + tFwd.z);
+      m.threatMesh.visible = alive;
+      m.threatFlame.visible = alive;
+      m.threatFlame.position.set(pThreat.x - tFwd.x * 5, pThreat.y - tFwd.y * 5, pThreat.z - tFwd.z * 5);
+
+      const samElapsed = Math.max(0, state.elapsed - m.launchDelay);
+      const samLaunched = state.elapsed >= m.launchDelay && alive;
+      const tSam = Math.min(1, samElapsed / Math.max(0.01, m.dur));
+      const pSam = position(state.type, start, m.interceptPt, tSam, m.dur, m.variation);
+      const pSamPrev = position(state.type, start, m.interceptPt, Math.max(0, tSam - 0.005), m.dur, m.variation);
+      const pSamNext = position(state.type, start, m.interceptPt, Math.min(1, tSam + 0.005), m.dur, m.variation);
+      const sDir = sub(pSamNext, pSamPrev);
+      const sLen = mag(sDir);
+      const sFwd = sLen > 1e-4 ? new THREE.Vector3(sDir.x / sLen, sDir.y / sLen, sDir.z / sLen) : new THREE.Vector3(0, 1, 0);
+      m.mesh.position.set(pSam.x, pSam.y, pSam.z);
+      m.mesh.up.copy(upVec);
+      m.mesh.lookAt(pSam.x + sFwd.x, pSam.y + sFwd.y, pSam.z + sFwd.z);
+      m.mesh.visible = samLaunched;
+      m.flame.visible = samLaunched;
+      m.flame.position.set(pSam.x - sFwd.x * 4, pSam.y - sFwd.y * 4, pSam.z - sFwd.z * 4);
+
+      if (alive && !state.paused) {
+        m.threatTrailPts.push(new THREE.Vector3(pThreat.x, pThreat.y, pThreat.z));
+        if (m.threatTrailPts.length > 90) m.threatTrailPts.shift();
+        m.threatTrailLine.geometry.setFromPoints(m.threatTrailPts);
+        if (samLaunched) {
+          m.trailPts.push(new THREE.Vector3(pSam.x, pSam.y, pSam.z));
+          if (m.trailPts.length > 90) m.trailPts.shift();
+          m.trailLine.geometry.setFromPoints(m.trailPts);
+        }
+      }
+
+      if (idx === 0) {
+        const dtSample = Math.max(1e-4, 0.01 * m.dur);
+        const spd = samLaunched ? mag(sub(pSamNext, pSamPrev)) / dtSample : 0;
+        const phase = !alive ? 'AIRBURST' : samLaunched ? 'INTERCEPTING' : 'TRACKING';
+        document.getElementById('hud-phase').textContent = phase;
+        document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, m.interceptTime).toFixed(2)} / ${m.interceptTime.toFixed(2)} s`;
+        document.getElementById('hud-alt').textContent = `${Math.max(0, pSam.y).toFixed(1)} m`;
+        document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
+        drawCharts(tSam);
+
+        if (!alive) {
+          const burstAge = Math.min(1, (state.elapsed - m.interceptTime) / 0.9);
+          airburstSphere.position.set(m.interceptPt.x, m.interceptPt.y, m.interceptPt.z);
+          airburstSphere.scale.setScalar(12 + burstAge * 75);
+          airburstSphere.material.opacity = (1 - burstAge) * 0.85;
+        } else {
+          airburstSphere.material.opacity = 0;
+        }
+
+        if (state.camMode === 'follow' && samLaunched) {
+          controls.target.set(pSam.x, pSam.y, pSam.z);
+          camera.position.lerp(new THREE.Vector3(pSam.x + 55, pSam.y + 28, pSam.z - 75), 0.12);
+        }
+      }
+      return;
+    }
+
     const t = Math.min(1, state.elapsed / Math.max(0.01, m.dur));
     const p = position(state.type, start, target, t, m.dur, m.variation);
     const tNext = Math.min(1, t + 0.005);

@@ -1,16 +1,16 @@
 :root {
-  --bg-canvas: #060911;
-  --surface-glass: rgba(12, 18, 30, 0.72);
+  --bg-canvas: #090e1a;
+  --surface-glass: rgba(13, 19, 32, 0.84);
   --surface-elevated: rgba(255, 255, 255, 0.05);
-  --surface-hover: rgba(255, 255, 255, 0.09);
-  --border-subtle: rgba(255, 255, 255, 0.09);
+  --surface-hover: rgba(255, 255, 255, 0.1);
+  --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.18);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
   --accent: #38bdf8;
   --accent-soft: rgba(56, 189, 248, 0.16);
-  --shadow-glass: 0 12px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-glass: 0 10px 30px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --radius-lg: 14px;
   --radius-md: 9px;
   --radius-sm: 6px;
@@ -47,8 +47,8 @@ html, body {
 
 .glass {
   background: var(--surface-glass);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-glass);
