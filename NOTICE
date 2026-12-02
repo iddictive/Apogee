@@ -1,0 +1,13 @@
+Ballistic Missiles
+Copyright 2026 Mikhail Drozdov (iddictive)
+
+This product includes missile flight-profile, trajectory, air-intercept,
+evasion, and procedural 3D geometry code originally developed for
+Corsairs Remaster (https://github.com/iddictive/Corsairs-Remaster).
+
+If you use this library or its 3D missile models in a game, simulator,
+or interactive application, please include an attribution in your
+in-game credits or About/Third-Party Notices screen:
+
+  "Missile flight & trajectory module by iddictive (Corsairs Remaster)
+   https://github.com/iddictive/ballistic-missiles"
