@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ballistic Missiles — Interactive 3D Sandbox</title>
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=3" />
   <script type="importmap">
     {
       "imports": {
@@ -103,10 +103,11 @@
         <div class="control-group" id="warhead-group">
           <div class="group-label">Warhead</div>
           <div class="seg-group warhead-pills" role="group" aria-label="Warhead type">
-            <button class="wh-btn active" data-wh="0">HE</button>
-            <button class="wh-btn" data-wh="1">Nuclear</button>
-            <button class="wh-btn" data-wh="2">Cluster</button>
-            <button class="wh-btn" data-wh="3">Tandem</button>
+            <button class="wh-btn active" data-wh="1">HE</button>
+            <button class="wh-btn" data-wh="2">Nuclear</button>
+            <button class="wh-btn" data-wh="4">Cluster</button>
+            <button class="wh-btn" data-wh="6">Thermo</button>
+            <button class="wh-btn" data-wh="7">Focused</button>
           </div>
           <label class="slider-row" id="nuclear-tier-row" hidden>
             <div class="slider-meta"><span>Yield Tier</span><output id="val-tier">1×</output></div>
@@ -171,6 +172,6 @@
     </section>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

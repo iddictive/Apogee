@@ -12,10 +12,11 @@ export const Type = Object.freeze({
 });
 
 export const WarheadKind = Object.freeze({
-  Conventional: 0,
-  Nuclear: 1,
-  Cluster: 2,
-  Tandem: 3,
+  Conventional: 1,
+  Nuclear: 2,
+  Cluster: 4,
+  Thermobaric: 6,
+  Focused: 7,
 });
 
 export const clusterAirDrag = 0.72;
@@ -24,6 +25,24 @@ export const nuclearPressureLife = 8.0;
 
 export function dragTravelTime(drag, elapsed) {
   return -Math.expm1(-drag * elapsed) / drag;
+}
+
+export function clusterFallSeconds(height, verticalSpeed) {
+  let lo = 0, hi = 30;
+  const altitude = (seconds) => {
+    const travel = dragTravelTime(clusterAirDrag, seconds);
+    return height + verticalSpeed * travel - 9.81 * (seconds - travel) / clusterAirDrag;
+  };
+  for (let step = 0; step < 12 && altitude(hi) > 0; ++step) hi *= 2;
+  for (let step = 0; step < 20; ++step) {
+    const mid = (lo + hi) * 0.5;
+    if (altitude(mid) > 0) lo = mid; else hi = mid;
+  }
+  return (lo + hi) * 0.5;
+}
+
+export function clusterFallTravel(height, verticalSpeed) {
+  return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed));
 }
 
 export function nuclearYieldForTier(tier) {

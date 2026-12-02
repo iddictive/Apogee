@@ -103,7 +103,11 @@ Values are tuned for arcade/game-scale combat rather than real-world specificati
 - `approachSeed` (`uint32_t`): deterministic seed for lateral S-curves and salvo dispersion (`0` flies straight).
 - `speedScale`, `rampScale`, `startScale`: bounded per-shot micro-variation (`0.92` – `1.08`).
 
-Additional headers cover threat evasion (`include/ballistic_missiles/evasion.hpp`) and stateless piecewise-linear air interception (`include/ballistic_missiles/intercept.hpp`, `intercept_batch.hpp`).
+Additional headers cover:
+
+- **Warhead models** (`include/ballistic_missiles/warheads.hpp`): `Conventional` (HE), `Nuclear` (sublinear `1×–10×` yield scaling + `nuclearPressureFront`), `Cluster` (`clusterAirDrag`, `clusterFallSeconds` / `clusterFallTravel`), `Thermobaric`, and `Focused`.
+- **Threat evasion** (`include/ballistic_missiles/evasion.hpp`): reaction-delay observation and lateral evasive maneuver selection.
+- **Air-defense interception** (`include/ballistic_missiles/intercept.hpp`, `intercept_batch.hpp`): stateless sweep-and-prune contact and splash resolution.
 
 ## License and Attribution
 

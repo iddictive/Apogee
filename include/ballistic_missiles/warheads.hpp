@@ -7,10 +7,11 @@
 namespace storm::ship::phonk
 {
 enum class WarheadKind : uint32_t {
-    Conventional = 0,
-    Nuclear = 1,
-    Cluster = 2,
-    Tandem = 3,
+    Conventional = 1,
+    Nuclear = 2,
+    Cluster = 4,
+    Thermobaric = 6,
+    Focused = 7,
 };
 
 inline constexpr float nuclearRange = 9000.f;

@@ -6,6 +6,7 @@ import {
   WarheadKind,
   clusterAirDrag,
   dragTravelTime,
+  clusterFallTravel,
   nuclearYieldForTier,
   nuclearPressureFront,
   isAirDefense,
@@ -56,13 +57,13 @@ const container = document.getElementById('viewport');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(container.clientWidth, container.clientHeight);
-renderer.setClearColor(0x162235, 1);
+renderer.setClearColor(0x0d1422, 1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.3;
+renderer.toneMappingExposure = 1.25;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x162235, 10000, 28000);
+scene.fog = new THREE.Fog(0x0d1422, 10000, 28000);
 
 const camera = new THREE.PerspectiveCamera(46, container.clientWidth / container.clientHeight, 4, 32000);
 camera.position.set(1700, 920, 1950);
@@ -71,25 +72,24 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 
-scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.35));
-const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
+scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.3));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
 keyLight.position.set(1400, 2600, 900);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.95);
+const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.9);
 rimLight.position.set(-1200, 600, -1400);
 scene.add(rimLight);
 
-// Flat non-Z-fighting sea plane (brighter tactical slate-blue so missiles pop)
 const seaGeo = new THREE.PlaneGeometry(40000, 40000);
 seaGeo.rotateX(-Math.PI / 2);
 const seaMesh = new THREE.Mesh(
   seaGeo,
-  new THREE.MeshBasicMaterial({ color: 0x1a2b44, depthWrite: false, dithering: true })
+  new THREE.MeshBasicMaterial({ color: 0x10192b, depthWrite: false, dithering: true })
 );
 seaMesh.renderOrder = -2;
 scene.add(seaMesh);
 
-const grid = new THREE.GridHelper(20000, 20, 0x335078, 0x223756);
+const grid = new THREE.GridHelper(20000, 20, 0x263b5e, 0x18263f);
 grid.material.transparent = true;
 grid.material.opacity = 0.65;
 grid.material.depthWrite = false;
@@ -100,7 +100,7 @@ const ringsGroup = new THREE.Group();
 [1000, 3000, 5000].forEach((r) => {
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(r - 3, r + 3, 96),
-    new THREE.MeshBasicMaterial({ color: 0x4776ad, side: THREE.DoubleSide, transparent: true, opacity: 0.5, depthWrite: false })
+    new THREE.MeshBasicMaterial({ color: 0x335582, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false })
   );
   ring.rotation.x = -Math.PI / 2;
   ring.renderOrder = 0;
@@ -399,24 +399,28 @@ function rebuildScenario() {
     );
     salvoGroup.add(trailLine);
 
-    // Precompute cluster submunitions for lead missile when Cluster warhead is active
+    // Precompute cluster submunitions using clusterFallTravel() aimed at the target
     const submunitions = [];
     if (state.warhead === WarheadKind.Cluster && i === 0) {
       const splitT = 0.72;
       const splitSec = splitT * dur;
       const pSplit = position(state.type, start, target, splitT, dur, variation);
       const pSplitPrev = position(state.type, start, target, splitT - 0.01, dur, variation);
-      const baseVel = {
-        x: (pSplit.x - pSplitPrev.x) / (0.01 * dur),
-        y: (pSplit.y - pSplitPrev.y) / (0.01 * dur),
-        z: (pSplit.z - pSplitPrev.z) / (0.01 * dur),
-      };
+      const vy = (pSplit.y - pSplitPrev.y) / (0.01 * dur);
+      const height = Math.max(5, pSplit.y - target.y);
+      const travel = Math.max(0.05, clusterFallTravel(height, vy));
       for (let k = 0; k < 8; ++k) {
         const ang = (Math.PI * 2 * k) / 8;
-        const spread = 65 + (k % 2) * 45;
-        const vel = { x: baseVel.x + Math.cos(ang) * spread, y: baseVel.y - 15, z: baseVel.z + Math.sin(ang) * spread };
+        const aimRadius = 45 + (k % 2) * 35;
+        const aimX = target.x + Math.cos(ang) * aimRadius;
+        const aimZ = target.z + Math.sin(ang) * aimRadius;
+        const vel = {
+          x: (aimX - pSplit.x) / travel,
+          y: vy,
+          z: (aimZ - pSplit.z) / travel,
+        };
         const subMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(Math.max(2.2, state.range / 1100), 8, 8),
+          new THREE.SphereGeometry(Math.max(2.4, state.range / 1000), 8, 8),
           new THREE.MeshBasicMaterial({ color: 0xfb923c })
         );
         subMesh.visible = false;
@@ -878,7 +882,10 @@ function animate(now) {
           nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
           impactPulse.material.opacity = 0;
         } else {
-          const pulseScale = state.warhead === WarheadKind.Tandem && age > 0.18 ? 26 : 18;
+          const pulseScale = state.warhead === WarheadKind.Thermobaric ? 32 : state.warhead === WarheadKind.Focused ? 10 : 18;
+          impactPulse.material.color.setHex(
+            state.warhead === WarheadKind.Thermobaric ? 0xf97316 : state.warhead === WarheadKind.Focused ? 0x38bdf8 : 0xfb923c
+          );
           const pulseAge = Math.min(1, age / 1.0);
           impactPulse.scale.setScalar(1 + pulseAge * pulseScale);
           impactPulse.material.opacity = (1 - pulseAge) * 0.8;
