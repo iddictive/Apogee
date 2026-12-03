@@ -107,46 +107,37 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     const float distSq = dx * dx + dy * dy + dz * dz;
     if (!std::isfinite(distSq) || distSq <= 1.f) return out;
     const float dist = std::sqrt(distSq);
-    // Must be approaching the target; high-arcing missiles must have pitched cleanly
-    // into terminal descent (never opening near flat apex), while low sea-skimmers may be level.
+    // Must be actively descending toward the target: releasing while level or
+    // climbing (e.g. Zircon riding up its pop-up crest) sends unguided submunitions
+    // sailing kilometers past the target.
     if (dx * vx + dy * vy + dz * vz <= 0.f) return out;
-    if (h > 60.f ? (vy > -speed * .12f) : (vy > speed * .05f)) return out;
+    if (h > 60.f ? (vy > -speed * .12f) : (vy >= -.5f)) return out;
 
+    // Evaluate at the TRUE unguided surface impact time fallSec (never a fake slant-range
+    // shortcut): submunitions only stop when they actually reach floorY.
     const float fallSec = clusterFallSeconds(h, vy);
-    const float directSec = dist / speed;
-    // Use the earlier of surface-fall time and 3D slant approach time so both steep
-    // ballistic divers (Oreshnik/Kinzhal) and fast low sea-skimmers (Zircon/Kalibr)
-    // evaluate their unguided ballistic pass right at the target volume.
-    const float approachSec = std::min(fallSec, directSec * 1.15f);
-    // Two pure-physics ceilings: max ballistic spread time (0.70 s) AND low-altitude
-    // glide-slope wave clearance (slant distance <= 200 m + 8 * h), so slow cruise
-    // missiles still open cleanly while hypersonic sea-skimmers hold until ~350-450 m.
-    const float maxApproachSec = std::min(clusterMaxOpenFallSeconds, (200.f + 8.f * h) / speed);
-    if (!std::isfinite(fallSec) || fallSec < clusterMinOpenFallSeconds ||
-        !std::isfinite(approachSec) || approachSec < clusterMinOpenFallSeconds ||
-        approachSec > maxApproachSec)
+    const float maxFallSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * h) / speed);
+    if (!std::isfinite(fallSec) || fallSec < clusterMinOpenFallSeconds || fallSec > maxFallSec)
         return out;
-    const float travel = dragTravelTime(clusterAirDrag, approachSec);
+    const float travel = dragTravelTime(clusterAirDrag, fallSec);
     if (!std::isfinite(travel) || travel <= .01f || speed * travel < clusterMinOpenCarry)
         return out;
 
-    // Predict 3D unguided ballistic position at approachSec and measure true 3D miss.
-    const float predX = px + vx * travel;
-    const float predY = py + vy * travel - 9.81f * (approachSec - travel) / clusterAirDrag;
-    const float predZ = pz + vz * travel;
-    const float missDist = std::sqrt((ax - predX) * (ax - predX) +
-                                     (ay - predY) * (ay - predY) +
-                                     (az - predZ) * (az - predZ));
+    // Predict the EXACT horizontal landing center of the unguided submunition cloud
+    // when it hits effectiveFloor, and verify it actually lands on the target.
+    const float landX = px + vx * travel;
+    const float landZ = pz + vz * travel;
+    const float missDist = std::hypot(ax - landX, az - landZ);
     const float vCorr = missDist / travel;
 
-    // Require strict ballistic alignment far out in time (0.5..0.7 s), relaxing smoothly
-    // closer to impact so sea-skimmers and maneuvering targets still release cleanly.
-    const float timeFrac = std::clamp((approachSec - .20f) / (clusterMaxOpenFallSeconds - .20f), 0.f, 1.f);
-    const float maxMissRatio = .36f - .20f * timeFrac;
-    const float maxMissMeters = std::max(38.f, dist * maxMissRatio);
-    const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.42f - .22f * timeFrac) * speed;
+    // Strict landing accuracy: submunitions must genuinely impact the target footprint
+    // without relying on huge artificial velocity corrections or overshooting past it.
+    const float timeFrac = std::clamp((fallSec - .12f) / (clusterMaxOpenFallSeconds - .12f), 0.f, 1.f);
+    const float maxMissRatio = .42f - .28f * timeFrac;          // 0.42 near -> 0.14 far
+    const float maxMissMeters = std::min(160.f, std::max(36.f, dist * maxMissRatio));
+    const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.38f - .20f * timeFrac) * speed;
 
-    out.fallSeconds = approachSec;
+    out.fallSeconds = fallSec;
     out.fallTravel = travel;
     out.missDistance = missDist;
     out.ready = (missDist <= maxMissMeters && vCorr <= maxCorrSpeed);
