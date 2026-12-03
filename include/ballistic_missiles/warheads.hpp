@@ -58,9 +58,14 @@ inline float clusterFallSeconds(float height, float verticalSpeed)
 inline float clusterFallTravel(float height, float verticalSpeed)
 { return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed)); }
 
+inline bool canOpenManualCluster(float speedSquared)
+{
+    return std::isfinite(speedSquared) && speedSquared >= clusterMinOpenSpeed * clusterMinOpenSpeed;
+}
+
 inline bool canOpenCluster(float height, float speedSquared, float verticalSpeed)
 {
-    return std::isfinite(speedSquared) && speedSquared >= clusterMinOpenSpeed * clusterMinOpenSpeed &&
+    return canOpenManualCluster(speedSquared) &&
            std::isfinite(height) && height >= clusterMinOpenHeight && std::isfinite(verticalSpeed) &&
            clusterFallSeconds(height, verticalSpeed) >= clusterMinOpenFallSeconds;
 }
