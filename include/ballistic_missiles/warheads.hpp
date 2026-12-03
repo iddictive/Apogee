@@ -26,7 +26,7 @@ inline constexpr float clusterAirDrag = .16f;
 inline constexpr float clusterMinOpenSpeed = 180.f;
 inline constexpr float clusterMinOpenHeight = 8.f;
 inline constexpr float clusterMinOpenFallSeconds = .06f;
-inline constexpr float clusterMaxOpenFallSeconds = 1.40f;
+inline constexpr float clusterMaxOpenFallSeconds = .70f;
 inline constexpr float clusterMinOpenCarry = 45.f;
 inline constexpr float clusterMinArmRange = 320.f;
 inline constexpr float clusterMinArmTraveled = 180.f;
@@ -107,9 +107,10 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     const float distSq = dx * dx + dy * dy + dz * dz;
     if (!std::isfinite(distSq) || distSq <= 1.f) return out;
     const float dist = std::sqrt(distSq);
-    // Must be approaching the target and past steep climb.
+    // Must be approaching the target; high-arcing missiles must have pitched cleanly
+    // into terminal descent (never opening near flat apex), while low sea-skimmers may be level.
     if (dx * vx + dy * vy + dz * vz <= 0.f) return out;
-    if (vy > speed * .12f) return out;
+    if (h > 60.f ? (vy > -speed * .12f) : (vy > speed * .05f)) return out;
 
     const float fallSec = clusterFallSeconds(h, vy);
     const float directSec = dist / speed;
@@ -117,10 +118,10 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     // ballistic divers (Oreshnik/Kinzhal) and fast low sea-skimmers (Zircon/Kalibr)
     // evaluate their unguided ballistic pass right at the target volume.
     const float approachSec = std::min(fallSec, directSec * 1.15f);
-    // Altitude-aware opening ceiling: high divers have clear airspace to open up to 1.4s
-    // out (several km for hypersonic carriers), while low sea-skimmers hold until ~0.4-0.65s
-    // so submunitions clear waves and saturate the target instead of splashing early.
-    const float maxApproachSec = std::min(clusterMaxOpenFallSeconds, .35f + h / 120.f);
+    // Two pure-physics ceilings: max ballistic spread time (0.70 s) AND low-altitude
+    // glide-slope wave clearance (slant distance <= 200 m + 8 * h), so slow cruise
+    // missiles still open cleanly while hypersonic sea-skimmers hold until ~350-450 m.
+    const float maxApproachSec = std::min(clusterMaxOpenFallSeconds, (200.f + 8.f * h) / speed);
     if (!std::isfinite(fallSec) || fallSec < clusterMinOpenFallSeconds ||
         !std::isfinite(approachSec) || approachSec < clusterMinOpenFallSeconds ||
         approachSec > maxApproachSec)
@@ -138,13 +139,12 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
                                      (az - predZ) * (az - predZ));
     const float vCorr = missDist / travel;
 
-    // Require strict ballistic alignment far out in time (1.0..1.4 s, e.g. high-speed
-    // diving Oreshnik at 2-4 km), relaxing smoothly as time-to-impact shortens so
-    // sea-skimmers and maneuvering targets still release cleanly before impact.
-    const float timeFrac = std::clamp((approachSec - .30f) / (clusterMaxOpenFallSeconds - .30f), 0.f, 1.f);
-    const float maxMissRatio = .36f - .22f * timeFrac;
+    // Require strict ballistic alignment far out in time (0.5..0.7 s), relaxing smoothly
+    // closer to impact so sea-skimmers and maneuvering targets still release cleanly.
+    const float timeFrac = std::clamp((approachSec - .20f) / (clusterMaxOpenFallSeconds - .20f), 0.f, 1.f);
+    const float maxMissRatio = .36f - .20f * timeFrac;
     const float maxMissMeters = std::max(38.f, dist * maxMissRatio);
-    const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.42f - .24f * timeFrac) * speed;
+    const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.42f - .22f * timeFrac) * speed;
 
     out.fallSeconds = approachSec;
     out.fallTravel = travel;
