@@ -106,6 +106,7 @@ Values are tuned for arcade/game-scale combat rather than real-world specificati
 Additional headers cover:
 
 - **Warhead models** (`include/ballistic_missiles/warheads.hpp`): `Conventional` (HE), `Nuclear` (sublinear `1×–10×` yield scaling + `nuclearPressureFront`), `Cluster` (`clusterAirDrag`, `clusterFallSeconds` / `clusterFallTravel`), `Thermobaric`, and `Focused`.
+- **Re-entry heating & guidance** (`include/ballistic_missiles/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp`): aerodynamic re-entry thermal glow (`advanceHeat`, `heatedBodyColor`), bounded-G turning (`turnToward`), Patriot two-pulse motor schedule, radar aim-spread curves, and substep trail timing.
 - **Threat evasion** (`include/ballistic_missiles/evasion.hpp`): reaction-delay observation and lateral evasive maneuver selection.
 - **Air-defense interception** (`include/ballistic_missiles/intercept.hpp`, `intercept_batch.hpp`): stateless sweep-and-prune contact and splash resolution.
 

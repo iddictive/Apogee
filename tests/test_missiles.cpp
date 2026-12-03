@@ -111,6 +111,20 @@ int main()
         assert(std::isfinite(fall) && fall > 5.f && fall < 60.f);
     }
 
+    // Reentry heating, guidance turn, and trail timing
+    {
+        float heat = 0.f;
+        for (int i = 0; i < 60; ++i) heat = bm::reentry::advanceHeat(heat, {0.f, -500.f, 3200.f}, 500.f, 0.05f, true);
+        assert(heat > 0.3f && bm::reentry::heatStrength(heat) > 0.f);
+
+        const auto turned = bm::guidance::turnToward({0.f, 1000.f, 0.f}, {0.f, 0.f, 1000.f}, 0.25f);
+        assert(std::abs(bm::magnitude(turned) - 1000.f) < 1e-2f && turned.z > 0.f);
+        assert(bm::guidance::patriotMotorActive(1.0f) && !bm::guidance::patriotMotorActive(3.0f));
+
+        const auto span = bm::trail::observedTrailSpan(0.016f, 4, 1, 0.5f);
+        assert(span.duration > 0.f && span.endLag > 0.f);
+    }
+
     std::printf("All ballistic_missiles tests passed.\n");
     return 0;
 }
