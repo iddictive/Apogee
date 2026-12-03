@@ -160,10 +160,10 @@ int main()
                 cv.cluster = true;
                 const float dur = bm::duration(type, s, tgt, cv);
                 bool opened = false;
-                float openDist = 0.f, openH = 0.f, openFall = 0.f, openSpd = 0.f;
-                for (int step = 350; step <= 995; ++step) {
+                float openDist = 0.f, openH = 0.f, openFall = 0.f, openSpd = 0.f, landMiss = 0.f;
+                for (int step = 350; step <= 998; ++step) {
                     const float t0 = float(step) / 1000.f;
-                    const float t1 = std::min(1.f, t0 + 0.002f);
+                    const float t1 = std::min(1.f, t0 + 0.001f);
                     const bm::Vec3 p0 = bm::position(type, s, tgt, t0, dur, cv);
                     const bm::Vec3 p1 = bm::position(type, s, tgt, t1, dur, cv);
                     const bm::Vec3 v = (p1 - p0) * (1.f / ((t1 - t0) * dur));
@@ -177,12 +177,19 @@ int main()
                         openH = p0.y - tgt.y;
                         openFall = check.fallSeconds;
                         openSpd = bm::magnitude(v);
+                        // Verify actual unguided ballistic impact lands near target (no overshoot!)
+                        const float realFall = bm::warheads::clusterFallSeconds(openH, v.y);
+                        const float realTravel = bm::warheads::dragTravelTime(bm::warheads::clusterAirDrag, realFall);
+                        const float impX = p0.x + v.x * realTravel;
+                        const float impZ = p0.z + v.z * realTravel;
+                        landMiss = std::hypot(tgt.x - impX, tgt.z - impZ);
                         break;
                     }
                 }
-                std::printf("  %-8s @ %4.0fm -> open=%d dist=%5.0fm h=%5.0fm tFall=%.2fs v=%4.0fm/s\n",
-                            typeNames[ti], range, int(opened), openDist, openH, openFall, openSpd);
+                std::printf("  %-8s @ %4.0fm -> open=%d dist=%5.0fm h=%5.0fm tFall=%.2fs v=%4.0fm/s landMiss=%4.0fm\n",
+                            typeNames[ti], range, int(opened), openDist, openH, openFall, openSpd, landMiss);
                 assert(opened);
+                assert(landMiss <= 165.f);
             }
         }
         // Point-blank low-altitude shot must stay intact (not arm)
