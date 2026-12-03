@@ -639,7 +639,10 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
                             ejectVelocity.z * elapsed};
     }
     const float lift = std::clamp(travel / (.16f + .03f * float(variation.arcPattern % 3u)), 0.f, 1.f);
-    const float dive = std::clamp((1.f-travel) / (.42f + .04f * float(variation.arcPattern % 3u)), 0.f, 1.f);
+    const float diveSpan = variation.cluster
+        ? std::min(.22f, 480.f / std::max(1.f, distance))
+        : (.42f + .04f * float(variation.arcPattern % 3u));
+    const float dive = std::clamp((1.f-travel) / diveSpan, 0.f, 1.f);
     const float smoothLift = lift*lift*(3.f-2.f*lift);
     const float smoothDive = dive*dive*(3.f-2.f*dive);
     const Vec3 ejected = start + Vec3{ejectVelocity.x * ejectTime, ejectHeight,
