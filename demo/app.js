@@ -1211,6 +1211,20 @@ window.addEventListener('resize', () => {
 let lastTime = performance.now();
 const upVec = new THREE.Vector3(0, 1, 0);
 
+function pushTrailPoint(trailPts, trailLine, pos, elapsed, maxAge = 0.75, maxMeters = 650) {
+  const v = new THREE.Vector3(pos.x, pos.y, pos.z);
+  const n = trailPts.length;
+  if (n > 0 && trailPts[n - 1].pos.distanceToSquared(v) < 1.0) return;
+  trailPts.push({ pos: v, t: elapsed });
+  while (trailPts.length > 2 && elapsed - trailPts[0].t > maxAge) {
+    trailPts.shift();
+  }
+  while (trailPts.length > 2 && trailPts[0].pos.distanceTo(v) > maxMeters) {
+    trailPts.shift();
+  }
+  trailLine.geometry.setFromPoints(trailPts.map((pt) => pt.pos));
+}
+
 function animate(now) {
   requestAnimationFrame(animate);
   const rawDt = Math.min(0.05, (now - lastTime) / 1000);
@@ -1279,14 +1293,10 @@ function animate(now) {
 
       if (!state.paused) {
         if (threatAlive) {
-          m.threatTrailPts.push(new THREE.Vector3(pThreat.x, pThreat.y, pThreat.z));
-          if (m.threatTrailPts.length > 90) m.threatTrailPts.shift();
-          m.threatTrailLine.geometry.setFromPoints(m.threatTrailPts);
+          pushTrailPoint(m.threatTrailPts, m.threatTrailLine, pThreat, state.elapsed, 0.7, 550);
         }
         if (samLaunched) {
-          m.trailPts.push(new THREE.Vector3(pSam.x, pSam.y, pSam.z));
-          if (m.trailPts.length > 90) m.trailPts.shift();
-          m.trailLine.geometry.setFromPoints(m.trailPts);
+          pushTrailPoint(m.trailPts, m.trailLine, pSam, state.elapsed, 0.65, 450);
         }
       }
 
@@ -1349,9 +1359,7 @@ function animate(now) {
     m.flame.visible = active && !(state.type === Type.Kalibr && state.elapsed < kalibrPivotStart(m.variation));
 
     if (active && !state.paused) {
-      m.trailPts.push(new THREE.Vector3(p.x, p.y, p.z));
-      if (m.trailPts.length > 90) m.trailPts.shift();
-      m.trailLine.geometry.setFromPoints(m.trailPts);
+      pushTrailPoint(m.trailPts, m.trailLine, p, state.elapsed, 0.75, 650);
     }
 
     if (!active && !m.exploded) {
