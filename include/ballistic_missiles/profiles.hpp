@@ -227,10 +227,12 @@ inline float lateralOffset(Type type, float horizontal, float progress, FlightVa
         return smoother(u) * (1.f - smoother(w));
     };
     if (type == Type::Kalibr) {
-        if (mode == 0) return rangeScale * side * std::min(580.f, horizontal * (.16f + .12f * frac)) * hook(.44f + .16f * frac);
-        if (mode == 1) return rangeScale * side * std::min(260.f, horizontal * .14f) * env * std::sin(6.2831853f * p);
-        if (mode == 2) return rangeScale * side * std::min(480.f, horizontal * (.14f + .10f * frac)) * hook(.32f + .08f * frac);
-        return rangeScale * side * std::min(260.f, horizontal * .11f) * hook(.66f + .08f * frac);
+        // Single-sided smooth flanking arcs (never S-snake sign reversals):
+        // direct-ish cruise, medium arc, wider flanking arc, or subtle late turn.
+        if (mode == 0) return rangeScale * side * std::min(90.f, horizontal * (.03f + .03f * frac)) * env;
+        if (mode == 1) return rangeScale * side * std::min(220.f, horizontal * (.07f + .06f * frac)) * hook(.48f + .10f * frac);
+        if (mode == 2) return rangeScale * side * std::min(320.f, horizontal * (.10f + .06f * frac)) * hook(.40f + .12f * frac);
+        return rangeScale * side * std::min(160.f, horizontal * (.05f + .04f * frac)) * hook(.62f + .08f * frac);
     }
     if (type == Type::Kinzhal) {
         if (mode == 0) return rangeScale * side * std::min(160.f, horizontal * .07f) * env * (.5f + .5f * frac);

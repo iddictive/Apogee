@@ -79,6 +79,19 @@ int main()
         assert(pCloseMid.y >= 12.f);
     }
 
+    // Kalibr lateral approaches must stay single-sided arcs (no S-snake reversals)
+    for (uint32_t mode = 0; mode < 4; ++mode) {
+        bm::FlightVariation kv{};
+        kv.approachSeed = (mode << 28) | 0x00123456u;
+        float minLat = 0.f, maxLat = 0.f;
+        for (int i = 1; i < 40; ++i) {
+            const float lat = bm::lateralOffset(bm::Type::Kalibr, 2400.f, float(i) / 40.f, kv);
+            minLat = std::min(minLat, lat);
+            maxLat = std::max(maxLat, lat);
+        }
+        assert(!(minLat < -1e-3f && maxLat > 1e-3f));
+    }
+
     // Evasion selector
     {
         bm::evasion::State state;
