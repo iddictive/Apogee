@@ -372,20 +372,39 @@ function makeVariation(index) {
 function getStart() { return { x: 0, y: 12, z: 0 }; }
 function getTarget() { return { x: state.targetX, y: state.targetY, z: state.targetZ }; }
 
-function createExhaustPlume(scale, colorHex = 0xfdba74) {
-  const geo = new THREE.ConeGeometry(0.42 * scale, 4.2 * scale, 10, 1, true);
-  // Point cone tip backward (-Z) from nozzle
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, 0, -2.1 * scale);
-  const mat = new THREE.MeshBasicMaterial({
+function createExhaustPlume(type, colorHex = 0xf97316) {
+  // Built in model-local units (parent missile mesh already applies visScale).
+  const r = bodyRadius(type) * 0.62;
+  const len = Math.max(2.4, bodyRadius(type) * 5.2);
+  const tail = tailTip(type);
+  const group = new THREE.Group();
+
+  const outerGeo = new THREE.ConeGeometry(r, len, 10, 1, true);
+  outerGeo.rotateX(-Math.PI / 2);
+  outerGeo.translate(0, 0, tail - len * 0.5);
+  const outer = new THREE.Mesh(outerGeo, new THREE.MeshBasicMaterial({
     color: colorHex,
+    transparent: true,
+    opacity: 0.45,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }));
+
+  const innerGeo = new THREE.ConeGeometry(r * 0.52, len * 0.62, 8, 1, true);
+  innerGeo.rotateX(-Math.PI / 2);
+  innerGeo.translate(0, 0, tail - len * 0.31);
+  const inner = new THREE.Mesh(innerGeo, new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
     transparent: true,
     opacity: 0.78,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
-  });
-  return new THREE.Mesh(geo, mat);
+  }));
+
+  group.add(outer, inner);
+  return group;
 }
 
 function hash01(seed, salt) {
@@ -575,8 +594,8 @@ function rebuildScenario(reframeCamera = false) {
       const { mesh: threatMesh } = createMissileMesh(ic.threatType, visScale, false);
       salvoGroup.add(samMesh, threatMesh);
 
-      const flame = createExhaustPlume(visScale, 0xfdba74);
-      const threatFlame = createExhaustPlume(visScale, 0xfb7185);
+      const flame = createExhaustPlume(state.type, 0xf97316);
+      const threatFlame = createExhaustPlume(ic.threatType, 0xf43f5e);
       samMesh.add(flame);
       threatMesh.add(threatFlame);
 
@@ -681,7 +700,7 @@ function rebuildScenario(reframeCamera = false) {
     const { mesh } = createMissileMesh(state.type, visScale, false);
     salvoGroup.add(mesh);
 
-    const flame = createExhaustPlume(visScale, 0xfdba74);
+    const flame = createExhaustPlume(state.type, 0xf97316);
     mesh.add(flame);
 
     const trailGeo = new THREE.BufferGeometry();
