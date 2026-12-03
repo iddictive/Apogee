@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ballistic Missiles — Interactive 3D Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=4" />
+  <link rel="stylesheet" href="./style.css?v=6" />
   <script type="importmap">
     {
       "imports": {
@@ -41,7 +41,6 @@
         <button class="seg-btn" data-cam="inspect">Model 3D</button>
       </div>
       <div class="glass action-group">
-        <button id="btn-manual" class="icon-btn" title="Manual Aim &amp; Fire Overlay (or Shift+Click)">⊕ Aim</button>
         <button id="btn-replay" class="icon-btn primary" title="Replay Salvo">↻ Replay</button>
         <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
         <label class="speed-pill" title="Replay Speed">
@@ -52,6 +51,15 @@
         <button id="btn-cpp" class="icon-btn" title="Copy C++ FlightVariation snippet">{} C++</button>
       </div>
       <div id="copy-toast" class="toast glass" hidden>Copied C++ config</div>
+    </div>
+
+    <!-- Bottom-Center: Fire Mode & Manual Aim Bar -->
+    <div class="floating-fire-bar glass" id="fire-bar">
+      <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Fire manual targeting">
+        <span class="fire-dot"></span>
+        <span id="fire-label">Click-to-Fire: Off</span>
+      </button>
+      <span id="aim-readout" class="aim-readout">Hold Shift + Click sea anytime, or enable Click-to-Fire</span>
     </div>
 
     <!-- Right: Floating Parameter Inspector -->
@@ -98,6 +106,14 @@
           <label class="slider-row">
             <div class="slider-meta"><span>Salvo Count</span><output id="val-salvo">3</output></div>
             <input id="ctrl-salvo" type="range" min="1" max="6" step="1" value="3" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Dispersion</span><output id="val-disp">40 m</output></div>
+            <input id="ctrl-disp" type="range" min="0" max="250" step="10" value="40" />
+          </label>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Miss Chance</span><output id="val-miss">0%</output></div>
+            <input id="ctrl-miss" type="range" min="0" max="50" step="5" value="0" />
           </label>
           <label class="slider-row">
             <div class="slider-meta"><span>Time Scale</span><output id="val-timescale">1.00×</output></div>
@@ -177,6 +193,6 @@
     </section>
   </div>
 
-  <script type="module" src="./app.js?v=5"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>

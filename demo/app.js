@@ -40,6 +40,9 @@ const state = {
   arcScale: 1.0,
   arcPattern: 0,
   salvoCount: 3,
+  dispersion: 40,
+  missChance: 0,
+  salvoSeed: 1,
   timeScale: 1.0,
   warhead: WarheadKind.Conventional,
   nuclearTier: 1,
@@ -74,6 +77,15 @@ camera.position.set(1700, 920, 1950);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.minDistance = 8;
+
+let camGoalPos = null;
+let camGoalTarget = null;
+controls.addEventListener('start', () => {
+  camGoalPos = null;
+  camGoalTarget = null;
+});
 
 scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.3));
 const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
@@ -239,13 +251,21 @@ function createExhaustPlume(scale, colorHex = 0xfdba74) {
   return new THREE.Mesh(geo, mat);
 }
 
-function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
+function hash01(seed, salt) {
+  let x = (seed ^ Math.imul(salt >>> 0, 0x9e3779b9)) >>> 0;
+  x ^= x >>> 16; x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967295;
+}
+
+function solveIntercept(samType, defensePos, threatStart, threatVar, samVar, forceMiss) {
   const threatType = Type.Kinzhal;
   const threatDur = duration(threatType, threatStart, defensePos, threatVar);
   const launchDelay = samType === Type.Patriot ? 0.25 : 0.30;
   const samSpeed = profile(samType).speed * samVar.configuredSpeed;
 
-  // Pantsir is radio-command line-of-sight (direct lead-point intercept, no self-homing curve).
+  // Pantsir is radio-command line-of-sight (direct lead-point intercept).
   if (samType === Type.Pantsir) {
     let bestT = 0.55;
     for (let s = 25; s <= 85; ++s) {
@@ -257,16 +277,18 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
         break;
       }
     }
-    const interceptPt = position(threatType, threatStart, defensePos, bestT, threatDur, threatVar);
-    const interceptTime = bestT * threatDur;
-    const samDur = duration(samType, defensePos, interceptPt, samVar);
-    const actualDelay = Math.max(0.1, interceptTime - samDur);
+    const truePt = position(threatType, threatStart, defensePos, bestT, threatDur, threatVar);
+    const missOffset = forceMiss ? { x: 145, y: 70, z: -60 } : { x: 0, y: 0, z: 0 };
+    const samTargetPt = { x: truePt.x + missOffset.x, y: truePt.y + missOffset.y, z: truePt.z + missOffset.z };
+    const samDur = duration(samType, defensePos, samTargetPt, samVar);
+    const samEndTime = bestT * threatDur;
+    const actualDelay = Math.max(0.1, samEndTime - samDur);
     const samPath = [];
     for (let s = 0; s <= 60; ++s) {
       const u = s / 60;
       const tSec = actualDelay + u * samDur;
-      const pos = position(samType, defensePos, interceptPt, u, samDur, samVar);
-      const posNext = position(samType, defensePos, interceptPt, Math.min(1, u + 0.01), samDur, samVar);
+      const pos = position(samType, defensePos, samTargetPt, u, samDur, samVar);
+      const posNext = position(samType, defensePos, samTargetPt, Math.min(1, u + 0.01), samDur, samVar);
       const dtStep = Math.max(1e-4, 0.01 * samDur);
       samPath.push({
         t: tSec,
@@ -274,18 +296,29 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
         vel: { x: (posNext.x - pos.x) / dtStep, y: (posNext.y - pos.y) / dtStep, z: (posNext.z - pos.z) / dtStep },
       });
     }
-    return { threatType, threatDur, interceptPt, interceptTime, samDur, launchDelay: actualDelay, samPath };
+    return {
+      threatType,
+      threatDur,
+      intercepted: !forceMiss,
+      samEndPt: samTargetPt,
+      samEndTime,
+      samDur,
+      launchDelay: actualDelay,
+      samPath,
+    };
   }
 
   // Patriot uses vertical/angled launch + guide() homing pursuit.
   const samAccel = 1600 * samVar.configuredAcceleration;
   let samPos = { ...defensePos };
   let samVel = { x: 0, y: 580, z: 60 };
+  const missBias = forceMiss ? { x: 165, y: 95, z: -85 } : { x: 0, y: 0, z: 0 };
 
   const dt = 1 / 60;
   const samPath = [];
-  let interceptTime = threatDur;
-  let interceptPt = { ...defensePos };
+  let samEndTime = threatDur;
+  let samEndPt = { ...defensePos };
+  let intercepted = false;
 
   for (let step = 0; step <= 600; ++step) {
     const tSec = step * dt;
@@ -296,7 +329,8 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
       const dist = mag({ x: pThreat.x - samPos.x, y: pThreat.y - samPos.y, z: pThreat.z - samPos.z });
       const leadSec = Math.min(0.45, dist / Math.max(200, samSpeed + 1200));
       const tLead = Math.min(1, (tSec + leadSec) / Math.max(0.01, threatDur));
-      const aimPt = position(threatType, threatStart, defensePos, tLead, threatDur, threatVar);
+      const rawAim = position(threatType, threatStart, defensePos, tLead, threatDur, threatVar);
+      const aimPt = { x: rawAim.x + missBias.x, y: rawAim.y + missBias.y, z: rawAim.z + missBias.z };
 
       const stepped = guide(aimPt, dt, samSpeed, samPos, samVel, samAccel);
       samPos = stepped.pos;
@@ -304,10 +338,20 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
       samPath.push({ t: tSec, pos: { ...samPos }, vel: { ...samVel } });
 
       const hitDist = mag({ x: pThreat.x - samPos.x, y: pThreat.y - samPos.y, z: pThreat.z - samPos.z });
-      if (hitDist < 32 || tThreat >= 0.96) {
-        interceptTime = tSec;
-        interceptPt = { ...pThreat };
-        samPath.push({ t: tSec, pos: { ...interceptPt }, vel: { ...samVel } });
+      if (!forceMiss && hitDist < 34) {
+        intercepted = true;
+        samEndTime = tSec;
+        samEndPt = { ...samPos };
+        break;
+      }
+      if (forceMiss && (mag({ x: aimPt.x - samPos.x, y: aimPt.y - samPos.y, z: aimPt.z - samPos.z }) < 40 || tThreat >= 0.85)) {
+        samEndTime = tSec;
+        samEndPt = { ...samPos };
+        break;
+      }
+      if (tThreat >= 0.98) {
+        samEndTime = tSec;
+        samEndPt = { ...samPos };
         break;
       }
     }
@@ -316,15 +360,16 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
   return {
     threatType,
     threatDur,
-    interceptPt,
-    interceptTime,
-    samDur: Math.max(0.1, interceptTime - launchDelay),
+    intercepted,
+    samEndPt,
+    samEndTime,
+    samDur: Math.max(0.1, samEndTime - launchDelay),
     launchDelay,
     samPath,
   };
 }
 
-function rebuildScenario() {
+function rebuildScenario(reframeCamera = false) {
   salvoGroup.clear();
   clusterGroup.clear();
   inspectGroup.clear();
@@ -357,18 +402,23 @@ function rebuildScenario() {
   let maxDur = 0;
   for (let i = 0; i < state.salvoCount; ++i) {
     const variation = makeVariation(i);
+    const missRoll = hash01(state.salvoSeed, i * 17 + 3);
+    const isMiss = missRoll < (state.missChance / 100);
 
     if (airDef) {
       const threatVar = defaultVariation();
       threatVar.approachSeed = (0x55aa0011 * (i + 1)) >>> 0;
-      const threatStart = { x: target.x + (i - (state.salvoCount - 1) * 0.5) * 180, y: Math.max(18, state.targetY), z: target.z };
-      const ic = solveIntercept(state.type, start, threatStart, threatVar, variation);
-      maxDur = Math.max(maxDur, ic.interceptTime);
+      const spreadX = (hash01(state.salvoSeed, i * 29 + 5) - 0.5) * state.dispersion * 2.0;
+      const threatStart = { x: target.x + spreadX + (i - (state.salvoCount - 1) * 0.5) * 140, y: Math.max(18, state.targetY), z: target.z };
+      const ic = solveIntercept(state.type, start, threatStart, threatVar, variation, isMiss);
+      const activeDur = ic.intercepted ? ic.samEndTime : ic.threatDur;
+      maxDur = Math.max(maxDur, activeDur);
 
-      // Threat trajectory (red)
+      // Threat trajectory (red) — stops at intercept if hit, continues to deck if missed
       const tPts = [];
+      const maxFrac = ic.intercepted ? (ic.samEndTime / ic.threatDur) : 1.0;
       for (let s = 0; s <= 100; ++s) {
-        const u = (s / 100) * (ic.interceptTime / ic.threatDur);
+        const u = (s / 100) * maxFrac;
         const p = position(ic.threatType, threatStart, start, u, ic.threatDur, threatVar);
         tPts.push(new THREE.Vector3(p.x, p.y, p.z));
       }
@@ -377,7 +427,7 @@ function rebuildScenario() {
         new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: i === 0 ? 0.6 : 0.25 })
       ));
 
-      // SAM trajectory (curved guide() path)
+      // SAM trajectory (curved guide() or LOS path)
       const sPts = ic.samPath.map((pt) => new THREE.Vector3(pt.pos.x, pt.pos.y, pt.pos.z));
       salvoGroup.add(new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(sPts),
@@ -406,11 +456,12 @@ function rebuildScenario() {
 
       state.missiles.push({
         airDef: true,
+        intercepted: ic.intercepted,
         variation,
         dur: ic.samDur,
         launchDelay: ic.launchDelay,
-        interceptTime: ic.interceptTime,
-        interceptPt: ic.interceptPt,
+        samEndTime: ic.samEndTime,
+        samEndPt: ic.samEndPt,
         samPath: ic.samPath,
         threatType: ic.threatType,
         threatStart,
@@ -428,20 +479,30 @@ function rebuildScenario() {
       continue;
     }
 
-    const dur = duration(state.type, start, target, variation);
+    // Strike salvo dispersion + miss offset
+    const ang = hash01(state.salvoSeed, i * 31 + 7) * Math.PI * 2;
+    const rad = Math.sqrt(hash01(state.salvoSeed, i * 37 + 11)) * state.dispersion;
+    const missDist = isMiss ? (220 + hash01(state.salvoSeed, i * 43 + 13) * 260) : 0;
+    const missileTarget = {
+      x: target.x + Math.cos(ang) * (rad + missDist),
+      y: target.y,
+      z: target.z + Math.sin(ang) * (rad + missDist),
+    };
+
+    const dur = duration(state.type, start, missileTarget, variation);
     maxDur = Math.max(maxDur, dur);
 
     const pts = [];
     const samples = 150;
     for (let s = 0; s <= samples; ++s) {
-      const p = position(state.type, start, target, s / samples, dur, variation);
+      const p = position(state.type, start, missileTarget, s / samples, dur, variation);
       pts.push(new THREE.Vector3(p.x, p.y, p.z));
     }
     const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
     const lineMat = new THREE.LineBasicMaterial({
-      color: meta.color,
+      color: isMiss ? 0x94a3b8 : meta.color,
       transparent: true,
-      opacity: i === 0 ? 0.5 : 0.2,
+      opacity: i === 0 ? 0.55 : 0.22,
     });
     salvoGroup.add(new THREE.Line(lineGeo, lineMat));
 
@@ -459,21 +520,20 @@ function rebuildScenario() {
     );
     salvoGroup.add(trailLine);
 
-    // Precompute cluster submunitions using clusterFallTravel() aimed at the target
     const submunitions = [];
     if (state.warhead === WarheadKind.Cluster && i === 0) {
       const splitT = 0.72;
       const splitSec = splitT * dur;
-      const pSplit = position(state.type, start, target, splitT, dur, variation);
-      const pSplitPrev = position(state.type, start, target, splitT - 0.01, dur, variation);
+      const pSplit = position(state.type, start, missileTarget, splitT, dur, variation);
+      const pSplitPrev = position(state.type, start, missileTarget, splitT - 0.01, dur, variation);
       const vy = (pSplit.y - pSplitPrev.y) / (0.01 * dur);
-      const height = Math.max(5, pSplit.y - target.y);
+      const height = Math.max(5, pSplit.y - missileTarget.y);
       const travel = Math.max(0.05, clusterFallTravel(height, vy));
       for (let k = 0; k < 8; ++k) {
-        const ang = (Math.PI * 2 * k) / 8;
+        const subAng = (Math.PI * 2 * k) / 8;
         const aimRadius = 45 + (k % 2) * 35;
-        const aimX = target.x + Math.cos(ang) * aimRadius;
-        const aimZ = target.z + Math.sin(ang) * aimRadius;
+        const aimX = missileTarget.x + Math.cos(subAng) * aimRadius;
+        const aimZ = missileTarget.z + Math.sin(subAng) * aimRadius;
         const vel = {
           x: (aimX - pSplit.x) / travel,
           y: vy,
@@ -489,16 +549,16 @@ function rebuildScenario() {
       }
     }
 
-    state.missiles.push({ airDef: false, variation, dur, mesh, flame, trailLine, trailPts: [], submunitions });
+    state.missiles.push({ airDef: false, missileTarget, isMiss, variation, dur, mesh, flame, trailLine, trailPts: [], submunitions });
   }
   state.flightDuration = maxDur;
 
   precomputeCharts();
   drawCharts(0);
-  applyCameraMode();
+  applyCameraMode(reframeCamera);
 }
 
-function applyCameraMode() {
+function applyCameraMode(reframe = true) {
   const inspect = state.camMode === 'inspect';
   const airDef = isAirDefense(state.type);
   salvoGroup.visible = !inspect;
@@ -518,24 +578,29 @@ function applyCameraMode() {
   document.getElementById('flight-controls').hidden = inspect;
   document.getElementById('inspect-controls').hidden = !inspect;
   document.getElementById('telemetry-card').hidden = inspect;
+  document.getElementById('fire-bar').hidden = inspect;
+
+  if (!reframe) return;
 
   if (inspect) {
     camera.near = 0.2;
     camera.far = 400;
     camera.updateProjectionMatrix();
-    controls.target.set(0, 0, (noseTip(state.type) + tailTip(state.type)) * 0.5);
-    camera.position.set(13, 6.5, 15);
+    camGoalTarget = new THREE.Vector3(0, 0, (noseTip(state.type) + tailTip(state.type)) * 0.5);
+    camGoalPos = new THREE.Vector3(13, 6.5, 15);
   } else {
     camera.near = 4;
     camera.far = 32000;
     camera.updateProjectionMatrix();
     if (state.camMode === 'overview') {
-      const midZ = state.range * 0.5;
-      controls.target.set(0, Math.max(60, state.range * 0.06), midZ);
-      camera.position.set(state.range * 0.55, Math.max(300, state.range * 0.34), midZ + state.range * 0.38);
+      const target = getTarget();
+      const midX = target.x * 0.5;
+      const midZ = target.z * 0.5;
+      const r = Math.max(800, Math.hypot(target.x, target.z));
+      camGoalTarget = new THREE.Vector3(midX, Math.max(60, r * 0.06), midZ);
+      camGoalPos = new THREE.Vector3(midX + r * 0.52, Math.max(280, r * 0.32), midZ + r * 0.36);
     }
   }
-  controls.update();
 }
 
 function getPhaseLabel(type, elapsed, dur, variation) {
@@ -675,7 +740,7 @@ function renderTypeButtons() {
       btn.onclick = () => {
         state.type = m.id;
         renderTypeButtons();
-        rebuildScenario();
+        rebuildScenario(true);
       };
       pills.appendChild(btn);
     });
@@ -700,7 +765,7 @@ document.getElementById('ctrl-range').oninput = (e) => {
   state.targetX = 0;
   state.targetZ = state.range;
   document.getElementById('val-range').textContent = `${Math.round(state.range)} m`;
-  rebuildScenario();
+  rebuildScenario(true);
 };
 bindSlider('ctrl-targetY', 'val-targetY', 'targetY', (v) => `${Math.round(v)} m`);
 bindSlider('ctrl-speed', 'val-speed', 'configuredSpeed', (v) => `${v.toFixed(2)}×`);
@@ -708,6 +773,8 @@ bindSlider('ctrl-accel', 'val-accel', 'configuredAcceleration', (v) => `${v.toFi
 bindSlider('ctrl-arc', 'val-arc', 'arcScale', (v) => `${v.toFixed(2)}×`);
 bindSlider('ctrl-pattern', 'val-pattern', 'arcPattern', (v) => `${Math.round(v)}`);
 bindSlider('ctrl-salvo', 'val-salvo', 'salvoCount', (v) => `${Math.round(v)}`);
+bindSlider('ctrl-disp', 'val-disp', 'dispersion', (v) => `${Math.round(v)} m`);
+bindSlider('ctrl-miss', 'val-miss', 'missChance', (v) => `${Math.round(v)}%`);
 
 const setTimeScale = (v) => {
   state.timeScale = v;
@@ -746,6 +813,9 @@ document.getElementById('btn-reset').onclick = () => {
   state.arcScale = 1.0;
   state.arcPattern = 0;
   state.salvoCount = 3;
+  state.dispersion = 40;
+  state.missChance = 0;
+  state.salvoSeed = 1;
   setTimeScale(1.0);
   document.getElementById('ctrl-range').value = 3500; document.getElementById('val-range').textContent = '3500 m';
   document.getElementById('ctrl-targetY').value = 0; document.getElementById('val-targetY').textContent = '0 m';
@@ -754,12 +824,14 @@ document.getElementById('btn-reset').onclick = () => {
   document.getElementById('ctrl-arc').value = 1; document.getElementById('val-arc').textContent = '1.00×';
   document.getElementById('ctrl-pattern').value = 0; document.getElementById('val-pattern').textContent = '0';
   document.getElementById('ctrl-salvo').value = 3; document.getElementById('val-salvo').textContent = '3';
-  rebuildScenario();
+  document.getElementById('ctrl-disp').value = 40; document.getElementById('val-disp').textContent = '40 m';
+  document.getElementById('ctrl-miss').value = 0; document.getElementById('val-miss').textContent = '0%';
+  rebuildScenario(true);
 };
 
 document.getElementById('ctrl-wireframe').onchange = (e) => {
   state.wireframe = e.target.checked;
-  rebuildScenario();
+  rebuildScenario(false);
 };
 document.getElementById('ctrl-autorotate').onchange = (e) => {
   state.autoRotate = e.target.checked;
@@ -770,15 +842,15 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
     document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.camMode = btn.dataset.cam;
-    rebuildScenario();
+    applyCameraMode(true);
   };
 });
 
 document.getElementById('btn-replay').onclick = () => {
-  state.elapsed = 0;
+  state.salvoSeed = (state.salvoSeed + 1) >>> 0;
   state.paused = false;
   document.getElementById('btn-pause').textContent = '⏸';
-  state.missiles.forEach((m) => { m.trailPts = []; if (m.threatTrailPts) m.threatTrailPts = []; });
+  rebuildScenario(false);
 };
 
 document.getElementById('btn-pause').onclick = (e) => {
@@ -794,11 +866,17 @@ const hitVec = new THREE.Vector3();
 
 function updateManualAimBtn() {
   const btn = document.getElementById('btn-manual');
+  const lbl = document.getElementById('fire-label');
+  const readout = document.getElementById('aim-readout');
   btn.classList.toggle('active', state.manualAim);
   container.classList.toggle('aiming', state.manualAim);
+  lbl.textContent = state.manualAim ? 'Click-to-Fire: On' : 'Click-to-Fire: Off';
   if (!state.manualAim) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
+    readout.textContent = 'Hold Shift + Click sea anytime, or enable Click-to-Fire';
+  } else {
+    readout.textContent = 'Move over sea to preview trajectory · Click to launch';
   }
 }
 
@@ -833,6 +911,8 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   }
   aimReticle.position.set(pt.x, Math.max(0.8, pt.y + 0.8), pt.z);
   aimReticle.visible = true;
+  const bearing = ((Math.atan2(pt.x, pt.z) * 180) / Math.PI + 360) % 360;
+  document.getElementById('aim-readout').textContent = `Target: ${Math.round(pt.range)} m · Bearing ${Math.round(bearing)}° · Click to Fire`;
 
   // Live predicted trajectory preview to hovered cursor
   const start = getStart();
@@ -911,6 +991,15 @@ function animate(now) {
   const rawDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
+  if (camGoalPos && camGoalTarget) {
+    camera.position.lerp(camGoalPos, 0.08);
+    controls.target.lerp(camGoalTarget, 0.08);
+    if (camera.position.distanceTo(camGoalPos) < 1.5 && controls.target.distanceTo(camGoalTarget) < 1.5) {
+      camGoalPos = null;
+      camGoalTarget = null;
+    }
+  }
+
   if (state.camMode === 'inspect') {
     if (state.autoRotate) inspectGroup.rotation.y += rawDt * 0.55;
     controls.update();
@@ -931,7 +1020,9 @@ function animate(now) {
 
   state.missiles.forEach((m, idx) => {
     if (m.airDef) {
-      const alive = state.elapsed < m.interceptTime;
+      const threatStopTime = m.intercepted ? m.samEndTime : m.threatDur;
+      const threatAlive = state.elapsed < threatStopTime;
+      const samAlive = state.elapsed < m.samEndTime;
       const tThreat = Math.min(1, state.elapsed / Math.max(0.01, m.threatDur));
       const pThreat = position(m.threatType, m.threatStart, start, tThreat, m.threatDur, m.threatVar);
       const pThreatPrev = position(m.threatType, m.threatStart, start, Math.max(0, tThreat - 0.005), m.threatDur, m.threatVar);
@@ -942,11 +1033,11 @@ function animate(now) {
       m.threatMesh.position.set(pThreat.x, pThreat.y, pThreat.z);
       m.threatMesh.up.copy(upVec);
       m.threatMesh.lookAt(pThreat.x + tFwd.x, pThreat.y + tFwd.y, pThreat.z + tFwd.z);
-      m.threatMesh.visible = alive;
-      m.threatFlame.visible = alive;
+      m.threatMesh.visible = threatAlive;
+      m.threatFlame.visible = threatAlive;
 
       const samElapsed = Math.max(0, state.elapsed - m.launchDelay);
-      const samLaunched = state.elapsed >= m.launchDelay && alive;
+      const samLaunched = state.elapsed >= m.launchDelay && samAlive;
       const tSam = Math.min(1, samElapsed / Math.max(0.01, m.dur));
       const samSample = sampleSamPath(m.samPath, state.elapsed);
       const pSam = samSample.pos;
@@ -960,10 +1051,12 @@ function animate(now) {
       m.mesh.visible = samLaunched;
       m.flame.visible = samLaunched;
 
-      if (alive && !state.paused) {
-        m.threatTrailPts.push(new THREE.Vector3(pThreat.x, pThreat.y, pThreat.z));
-        if (m.threatTrailPts.length > 90) m.threatTrailPts.shift();
-        m.threatTrailLine.geometry.setFromPoints(m.threatTrailPts);
+      if (!state.paused) {
+        if (threatAlive) {
+          m.threatTrailPts.push(new THREE.Vector3(pThreat.x, pThreat.y, pThreat.z));
+          if (m.threatTrailPts.length > 90) m.threatTrailPts.shift();
+          m.threatTrailLine.geometry.setFromPoints(m.threatTrailPts);
+        }
         if (samLaunched) {
           m.trailPts.push(new THREE.Vector3(pSam.x, pSam.y, pSam.z));
           if (m.trailPts.length > 90) m.trailPts.shift();
@@ -973,43 +1066,49 @@ function animate(now) {
 
       if (idx === 0) {
         const spd = samLaunched ? sLen : 0;
-        const phase = !alive ? 'AIRBURST' : samLaunched ? 'INTERCEPTING' : 'TRACKING';
+        const phase = !samAlive ? (m.intercepted ? 'INTERCEPTED' : (threatAlive ? 'MISSED' : 'DECK HIT')) : samLaunched ? 'INTERCEPTING' : 'TRACKING';
         document.getElementById('hud-phase').textContent = phase;
-        document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, m.interceptTime).toFixed(2)} / ${m.interceptTime.toFixed(2)} s`;
+        document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, threatStopTime).toFixed(2)} / ${threatStopTime.toFixed(2)} s`;
         document.getElementById('hud-alt').textContent = `${Math.max(0, pSam.y).toFixed(1)} m`;
         document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
         drawCharts(tSam);
 
-        if (!alive) {
-          const burstAge = Math.min(1, (state.elapsed - m.interceptTime) / 0.85);
-          airburstRing.position.set(m.interceptPt.x, m.interceptPt.y, m.interceptPt.z);
+        if (!samAlive) {
+          const burstAge = Math.min(1, (state.elapsed - m.samEndTime) / 0.85);
+          airburstRing.position.set(m.samEndPt.x, m.samEndPt.y, m.samEndPt.z);
           airburstRing.lookAt(camera.position);
-          airburstRing.scale.setScalar(14 + burstAge * 110);
-          airburstRing.material.opacity = (1 - burstAge) * 0.85;
+          airburstRing.scale.setScalar(14 + burstAge * (m.intercepted ? 110 : 65));
+          airburstRing.material.opacity = (1 - burstAge) * (m.intercepted ? 0.85 : 0.45);
         } else {
           airburstRing.material.opacity = 0;
         }
 
         if (state.camMode === 'follow' && samLaunched) {
-          controls.target.set(pSam.x, pSam.y, pSam.z);
-          camera.position.lerp(new THREE.Vector3(pSam.x + 55, pSam.y + 28, pSam.z - 75), 0.12);
+          const right = new THREE.Vector3().crossVectors(sFwd, upVec).normalize();
+          const desiredPos = new THREE.Vector3(pSam.x, pSam.y, pSam.z)
+            .addScaledVector(sFwd, -75)
+            .addScaledVector(right, 26)
+            .addScaledVector(upVec, 24);
+          controls.target.lerp(new THREE.Vector3(pSam.x, pSam.y, pSam.z), 0.18);
+          camera.position.lerp(desiredPos, 0.14);
         }
       }
       return;
     }
 
+    const mTarget = m.missileTarget || target;
     const t = Math.min(1, state.elapsed / Math.max(0.01, m.dur));
-    const p = position(state.type, start, target, t, m.dur, m.variation);
+    const p = position(state.type, start, mTarget, t, m.dur, m.variation);
     const tNext = Math.min(1, t + 0.005);
-    const pNext = position(state.type, start, target, tNext, m.dur, m.variation);
+    const pNext = position(state.type, start, mTarget, tNext, m.dur, m.variation);
     const tPrev = Math.max(0, t - 0.005);
-    const pPrev = position(state.type, start, target, tPrev, m.dur, m.variation);
+    const pPrev = position(state.type, start, mTarget, tPrev, m.dur, m.variation);
 
     m.mesh.position.set(p.x, p.y, p.z);
 
     let forward;
     if (state.type === Type.Kalibr && state.elapsed < kalibrLaunchDuration(m.variation)) {
-      const axis = kalibrLaunchAxis(start, target, state.elapsed, m.variation);
+      const axis = kalibrLaunchAxis(start, mTarget, state.elapsed, m.variation);
       forward = new THREE.Vector3(axis.x, axis.y, axis.z).normalize();
     } else {
       const dir = sub(pNext, pPrev);
@@ -1045,17 +1144,18 @@ function animate(now) {
         if (state.warhead === WarheadKind.Nuclear) {
           const yld = nuclearYieldForTier(state.nuclearTier);
           const fireFrac = Math.min(1, age / 1.4);
-          nuclearCoreRing.position.set(target.x, Math.max(0.7, target.y + 0.7), target.z);
+          nuclearCoreRing.position.set(mTarget.x, Math.max(0.7, mTarget.y + 0.7), mTarget.z);
           nuclearCoreRing.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * fireFrac)));
           nuclearCoreRing.material.opacity = Math.max(0, 1 - age / 2.2) * 0.7;
 
           const front = nuclearPressureFront(yld, age * 2.5);
-          nuclearWaveRing.position.set(target.x, Math.max(0.6, target.y + 0.6), target.z);
+          nuclearWaveRing.position.set(mTarget.x, Math.max(0.6, mTarget.y + 0.6), mTarget.z);
           nuclearWaveRing.scale.setScalar(Math.max(1, front));
           nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
           impactPulse.material.opacity = 0;
         } else {
           const pulseScale = state.warhead === WarheadKind.Thermobaric ? 32 : state.warhead === WarheadKind.Focused ? 10 : 18;
+          impactPulse.position.set(mTarget.x, Math.max(0.6, mTarget.y + 0.6), mTarget.z);
           impactPulse.material.color.setHex(
             state.warhead === WarheadKind.Thermobaric ? 0xf97316 : state.warhead === WarheadKind.Focused ? 0x38bdf8 : 0xfb923c
           );
@@ -1082,14 +1182,19 @@ function animate(now) {
           const px = subm.pSplit.x + subm.vel.x * tr;
           const py = subm.pSplit.y + subm.vel.y * tr - 9.81 * (subAge - tr) / clusterAirDrag;
           const pz = subm.pSplit.z + subm.vel.z * tr;
-          subm.mesh.visible = py > target.y;
-          subm.mesh.position.set(px, Math.max(target.y, py), pz);
+          subm.mesh.visible = py > mTarget.y;
+          subm.mesh.position.set(px, Math.max(mTarget.y, py), pz);
         });
       }
 
       if (state.camMode === 'follow' && active) {
-        controls.target.set(p.x, p.y, p.z);
-        camera.position.lerp(new THREE.Vector3(p.x + 65, p.y + 32, p.z - 88), 0.12);
+        const right = new THREE.Vector3().crossVectors(forward, upVec).normalize();
+        const desiredPos = new THREE.Vector3(p.x, p.y, p.z)
+          .addScaledVector(forward, -92)
+          .addScaledVector(right, 30)
+          .addScaledVector(upVec, 28);
+        controls.target.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.18);
+        camera.position.lerp(desiredPos, 0.12);
       }
     }
   });
