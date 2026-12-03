@@ -773,22 +773,77 @@ function applyCameraMode(reframe = true) {
   if (!reframe) return;
 
   if (inspect) {
+    const wasFar = camera.position.length() > 80;
     camera.near = 0.2;
     camera.far = 400;
     camera.updateProjectionMatrix();
-    camGoalTarget = new THREE.Vector3(0, 0, (noseTip(state.type) + tailTip(state.type)) * 0.5);
-    camGoalPos = new THREE.Vector3(13, 6.5, 15);
+    const len = Math.max(6, noseTip(state.type) - tailTip(state.type));
+    const midZ = (noseTip(state.type) + tailTip(state.type)) * 0.5;
+    const dist = len * 1.38;
+    const goalT = new THREE.Vector3(0, 0, midZ);
+    const goalP = new THREE.Vector3(dist * 0.72, dist * 0.32, midZ + dist * 0.72);
+    if (wasFar) {
+      controls.target.copy(goalT);
+      camera.position.copy(goalP);
+      camGoalTarget = null;
+      camGoalPos = null;
+      controls.update();
+    } else {
+      camGoalTarget = goalT;
+      camGoalPos = goalP;
+    }
   } else {
+    const wasInspect = camera.position.length() < 80;
     camera.near = 4;
     camera.far = 32000;
     camera.updateProjectionMatrix();
     if (state.camMode === 'overview') {
+      const box = new THREE.Box3();
+      const start = getStart();
       const target = getTarget();
-      const midX = target.x * 0.5;
-      const midZ = target.z * 0.5;
-      const r = Math.max(800, Math.hypot(target.x, target.z));
-      camGoalTarget = new THREE.Vector3(midX, Math.max(60, r * 0.06), midZ);
-      camGoalPos = new THREE.Vector3(midX + r * 0.52, Math.max(280, r * 0.32), midZ + r * 0.36);
+      box.expandByPoint(new THREE.Vector3(start.x, start.y, start.z));
+      box.expandByPoint(new THREE.Vector3(target.x, Math.max(0, target.y), target.z));
+      salvoGroup.children.forEach((child) => {
+        if (child.isLine && child.geometry && child.geometry.attributes.position && child.geometry.attributes.position.count > 0) {
+          child.geometry.computeBoundingBox();
+          if (child.geometry.boundingBox) box.union(child.geometry.boundingBox);
+        }
+      });
+      const center = new THREE.Vector3();
+      const size = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(size);
+
+      const dx = target.x - start.x;
+      const dz = target.z - start.z;
+      const horiz = Math.max(1, Math.hypot(dx, dz));
+      const fx = dx / horiz, fz = dz / horiz;
+      const sx = -fz, sz = fx;
+      const fovRad = (camera.fov * Math.PI) / 180;
+      const aspect = Math.max(0.6, camera.aspect);
+      const spanHoriz = Math.max(400, Math.hypot(size.x, size.z));
+      const spanVert = Math.max(120, size.y);
+      const fitDist = Math.max(
+        (spanVert * 0.65) / Math.tan(fovRad * 0.5),
+        (spanHoriz * 0.58) / (Math.tan(fovRad * 0.5) * aspect)
+      ) * 1.12;
+
+      const goalT = new THREE.Vector3(center.x, Math.max(18, center.y * 0.85), center.z);
+      const goalP = new THREE.Vector3(
+        center.x + (sx * 0.86 - fx * 0.34) * fitDist,
+        Math.max(90, center.y + Math.max(spanVert * 0.55, fitDist * 0.32)),
+        center.z + (sz * 0.86 - fz * 0.34) * fitDist
+      );
+      if (wasInspect) {
+        controls.target.copy(goalT);
+        camera.position.copy(goalP);
+        camGoalTarget = null;
+        camGoalPos = null;
+        controls.update();
+      } else {
+        camGoalTarget = goalT;
+        camGoalPos = goalP;
+      }
     }
   }
 }
@@ -1037,6 +1092,7 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
     document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.camMode = btn.dataset.cam;
+    followNeedsSnap = true;
     applyCameraMode(true);
   };
 });
@@ -1044,6 +1100,7 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
 document.getElementById('btn-replay').onclick = () => {
   state.salvoSeed = (state.salvoSeed + 1) >>> 0;
   state.paused = false;
+  followNeedsSnap = true;
   document.getElementById('btn-pause').textContent = '⏸';
   rebuildScenario(false);
 };
@@ -1216,6 +1273,44 @@ function pushTrailPoint(trailPts, trailLine, pos, elapsed, maxAge = 0.75, maxMet
   trailLine.geometry.setFromPoints(trailPts.map((pt) => pt.pos));
 }
 
+let followNeedsSnap = true;
+
+function updateFollowCamera(pos, fwd, missileScale, rawDt, fallbackDir) {
+  const len = Math.max(12, (noseTip(state.type) - tailTip(state.type)) * missileScale);
+  // Use horizontal heading for side axis so vertical climbs/dives never gimbal-flip.
+  let hx = fwd.x, hz = fwd.z;
+  const hLen = Math.hypot(hx, hz);
+  if (hLen > 0.15) {
+    hx /= hLen; hz /= hLen;
+  } else if (fallbackDir) {
+    hx = fallbackDir.x; hz = fallbackDir.z;
+  } else {
+    hx = 0; hz = 1;
+  }
+  const rightX = -hz, rightZ = hx;
+  const backDist = len * 2.5;
+  const sideDist = len * 0.95;
+  const upDist = len * 0.65;
+
+  const targetVec = new THREE.Vector3(pos.x + fwd.x * len * 0.45, pos.y + fwd.y * len * 0.45, pos.z + fwd.z * len * 0.45);
+  const desiredPos = new THREE.Vector3(
+    pos.x - fwd.x * backDist + rightX * sideDist,
+    Math.max(8, pos.y - fwd.y * backDist * 0.55 + upDist),
+    pos.z - fwd.z * backDist + rightZ * sideDist
+  );
+
+  if (followNeedsSnap) {
+    controls.target.copy(targetVec);
+    camera.position.copy(desiredPos);
+    followNeedsSnap = false;
+  } else {
+    const tAlpha = 1 - Math.exp(-22 * rawDt);
+    const pAlpha = 1 - Math.exp(-12 * rawDt);
+    controls.target.lerp(targetVec, tAlpha);
+    camera.position.lerp(desiredPos, pAlpha);
+  }
+}
+
 function animate(now) {
   requestAnimationFrame(animate);
   const rawDt = Math.min(0.05, (now - lastTime) / 1000);
@@ -1242,7 +1337,13 @@ function animate(now) {
     state.elapsed += rawDt * state.timeScale;
     if (state.elapsed > state.flightDuration + 1.4) {
       state.elapsed = 0;
-      state.missiles.forEach((m) => { m.trailPts = []; if (m.threatTrailPts) m.threatTrailPts = []; });
+      followNeedsSnap = true;
+      state.missiles.forEach((m) => {
+        m.trailPts = [];
+        m.exploded = false;
+        if (m.threatTrailPts) m.threatTrailPts = [];
+        if (m.submunitions) m.submunitions.forEach((s) => { s.exploded = false; s.mesh.visible = false; });
+      });
     }
   }
 
@@ -1306,13 +1407,7 @@ function animate(now) {
         drawCharts(tSam);
 
         if (state.camMode === 'follow' && samLaunched) {
-          const right = new THREE.Vector3().crossVectors(sFwd, upVec).normalize();
-          const desiredPos = new THREE.Vector3(pSam.x, pSam.y, pSam.z)
-            .addScaledVector(sFwd, -75)
-            .addScaledVector(right, 26)
-            .addScaledVector(upVec, 24);
-          controls.target.lerp(new THREE.Vector3(pSam.x, pSam.y, pSam.z), 0.18);
-          camera.position.lerp(desiredPos, 0.14);
+          updateFollowCamera(pSam, sFwd, m.mesh.scale.x, rawDt, { x: 0, z: 1 });
         }
       }
       return;
@@ -1401,13 +1496,9 @@ function animate(now) {
       }
 
       if (state.camMode === 'follow' && active) {
-        const right = new THREE.Vector3().crossVectors(forward, upVec).normalize();
-        const desiredPos = new THREE.Vector3(p.x, p.y, p.z)
-          .addScaledVector(forward, -92)
-          .addScaledVector(right, 30)
-          .addScaledVector(upVec, 28);
-        controls.target.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.18);
-        camera.position.lerp(desiredPos, 0.12);
+        const dx = mTarget.x - start.x, dz = mTarget.z - start.z;
+        const h = Math.max(1, Math.hypot(dx, dz));
+        updateFollowCamera(p, forward, m.mesh.scale.x, rawDt, { x: dx / h, z: dz / h });
       }
     }
   });
