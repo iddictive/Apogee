@@ -196,6 +196,28 @@ int main()
         const auto pointBlank = bm::warheads::evaluateAutoClusterRelease(
             0.f, 20.f, 100.f, 0.f, -20.f, 300.f, 0.f, 4.f, 200.f, 0.f, 200.f, 100.f, false);
         assert(!pointBlank.ready);
+
+        // Zircon must crest early and dive monotonically onto target (no late hump in front of ship)
+        const bm::Vec3 zs{0.f, 8.f, 0.f}, zt{0.f, 0.f, 3200.f};
+        const float zdur = bm::duration(bm::Type::Zircon, zs, zt);
+        float zApexY = -1e9f, zApexRem = 0.f, zApexT = 0.f;
+        int zApexIdx = 0;
+        constexpr int zSteps = 400;
+        bm::Vec3 zPts[zSteps + 1];
+        for (int i = 0; i <= zSteps; ++i) {
+            zPts[i] = bm::position(bm::Type::Zircon, zs, zt, float(i) / float(zSteps), zdur);
+            if (zPts[i].y > zApexY) {
+                zApexY = zPts[i].y;
+                zApexRem = zt.z - zPts[i].z;
+                zApexT = zdur * float(i) / float(zSteps);
+                zApexIdx = i;
+            }
+        }
+        assert(zApexRem >= 1000.f);
+        assert((zdur - zApexT) >= 0.45f);
+        for (int i = zApexIdx + 1; i <= zSteps; ++i) {
+            assert(zPts[i].y <= zPts[i - 1].y + 1e-3f);
+        }
     }
 
     // Reentry heating, guidance turn, and trail timing

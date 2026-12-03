@@ -585,32 +585,45 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
         const float sSmooth = settle * settle * settle * (10.f - 15.f * settle + 6.f * settle * settle);
         const float skimY = start.y + (cruiseSkim - start.y) * sSmooth;
         const float climbNeeded = std::max(0.f, target.y - skimY);
-        float popLen = std::min(distance * .55f, 1050.f);
+        // Start the terminal pop-up early enough for hypersonic speed so the missile
+        // crests well before the target and executes a long, steady straight dive
+        // (instead of a late hump right in front of the ship).
+        float popLen = std::min(distance * .68f, 2100.f);
         if (climbNeeded > 15.f) {
-            popLen = std::max(popLen, std::min(distance * .82f, 1050.f + climbNeeded * 12.f));
+            popLen = std::max(popLen, std::min(distance * .85f, 2100.f + climbNeeded * 12.f));
         }
-        const float popRange = std::clamp((distance - 450.f) / 950.f, 0.f, 1.f);
+        const float popRange = std::clamp((distance - 350.f) / 1050.f, 0.f, 1.f);
         const float popScale = popRange * popRange * (3.f - 2.f * popRange);
-        const float basePop = climbNeeded >= 30.f ? (16.f + 4.f * arcFrac) : (22.f + 6.f * arcFrac);
-        const float popAmp = std::min(basePop * popScale, popLen * .028f);
+        const float basePop = climbNeeded >= 30.f ? (22.f + 6.f * arcFrac) : (38.f + 12.f * arcFrac);
+        const float popAmp = std::min(basePop * popScale, popLen * .036f);
+        const float apexY = std::max(skimY, target.y) + popAmp;
         const float rem = distance - traveled;
         float skimProfileY = skimY;
         if (rem < popLen && popLen > 1.f) {
             const float u = 1.f - rem / popLen;
-            // C1-smooth departure from skim altitude (dive'(0)=0) with genuine downward pitch
-            // into the target (dive'(1)=2), avoiding horizontal leveling before impact.
-            const float dive = u * u;
-            const float bump = popAmp * 6.75f * u * u * (1.f - u);
-            skimProfileY = skimY + (target.y - skimY) * dive + bump;
+            constexpr float uPeak = .36f;
+            if (u <= uPeak) {
+                // C1-smooth climb from sea-skim cruise to early pop-up crest.
+                const float w = u / uPeak;
+                const float s = w * w * (3.f - 2.f * w);
+                skimProfileY = skimY + (apexY - skimY) * s;
+            } else {
+                // C1-smooth pitch-over from crest into a steady straight terminal dive onto target.y.
+                const float w = (u - uPeak) / (1.f - uPeak);
+                constexpr float kPitch = .28f;
+                const float denom = 1.f - .5f * kPitch;
+                const float diveFrac = w < kPitch ? (.5f * w * w / kPitch) / denom : (w - .5f * kPitch) / denom;
+                skimProfileY = apexY + (target.y - apexY) * diveFrac;
+            }
         }
-        // At short range (< ~900 m), blend from one clean low direct arc into the
-        // sea-skim + pop-up profile so close shots neither wobble nor dip into waves.
+        // At short range (< ~850 m), blend from one clean low direct arc into the
+        // sea-skim + early pop-up profile so close shots neither wobble nor dip into waves.
         const float directArcBase = start.y > target.y + 15.f
             ? std::min(6.f, distance * .022f)
-            : std::clamp(distance * .055f, 9.f, 16.f);
-        const float directArc = std::max(3.f, directArcBase + (arcFrac - .5f) * 1.5f);
+            : std::clamp(distance * .045f, 11.f, 22.f);
+        const float directArc = std::max(3.f, directArcBase + (arcFrac - .5f) * 2.f);
         const float directY = start.y + d.y * travel + 4.f * directArc * travel * (1.f - travel);
-        const float skimBlendU = std::clamp((distance - 350.f) / 600.f, 0.f, 1.f);
+        const float skimBlendU = std::clamp((distance - 300.f) / 550.f, 0.f, 1.f);
         const float skimBlend = skimBlendU * skimBlendU * (3.f - 2.f * skimBlendU);
         result.y = directY + (skimProfileY - directY) * skimBlend;
         return result;
