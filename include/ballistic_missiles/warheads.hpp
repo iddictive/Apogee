@@ -22,7 +22,13 @@ inline constexpr float nuclearReload = 1.f;
 inline constexpr float nuclearChargeTime = 3.f;
 inline constexpr float nuclearBlastLife = 9.f;
 inline constexpr float nuclearPressureLife = 8.f;
-inline constexpr float clusterAirDrag = .72f;
+inline constexpr float clusterAirDrag = .16f;
+inline constexpr float clusterMinOpenSpeed = 260.f;
+inline constexpr float clusterMinOpenHeight = 10.f;
+inline constexpr float clusterMinOpenFallSeconds = .25f;
+inline constexpr float clusterMinOpenCarry = 70.f;
+inline constexpr float clusterMinArmRange = 360.f;
+inline constexpr float clusterMinArmTraveled = 220.f;
 inline constexpr float interceptionFragmentAirDrag = .08f;
 inline constexpr float kalibrEvasionRamp = .7f;
 inline constexpr float kalibrEvasionDuration = 1.7f;
@@ -35,7 +41,8 @@ inline float dragTravelTime(float drag, float elapsed) { return -std::expm1(-dra
 
 inline float clusterFallSeconds(float height, float verticalSpeed)
 {
-    float lo = 0.f, hi = 30.f;
+    if (!std::isfinite(height) || height <= 0.f || !std::isfinite(verticalSpeed)) return 0.f;
+    float lo = 0.f, hi = 20.f;
     const auto altitude = [&](float seconds) {
         const float travel = dragTravelTime(clusterAirDrag, seconds);
         return height + verticalSpeed * travel - 9.81f * (seconds - travel) / clusterAirDrag;
@@ -50,6 +57,13 @@ inline float clusterFallSeconds(float height, float verticalSpeed)
 
 inline float clusterFallTravel(float height, float verticalSpeed)
 { return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed)); }
+
+inline bool canOpenCluster(float height, float speedSquared, float verticalSpeed)
+{
+    return std::isfinite(speedSquared) && speedSquared >= clusterMinOpenSpeed * clusterMinOpenSpeed &&
+           std::isfinite(height) && height >= clusterMinOpenHeight && std::isfinite(verticalSpeed) &&
+           clusterFallSeconds(height, verticalSpeed) >= clusterMinOpenFallSeconds;
+}
 
 struct NuclearYield
 {

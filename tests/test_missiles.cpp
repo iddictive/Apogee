@@ -108,7 +108,10 @@ int main()
         assert(y10.radius > y1.radius && y10.effectRadius > y1.effectRadius);
         assert(bm::warheads::nuclearPressureDamage(y10, 0.f) >= 0.99f);
         const float fall = bm::warheads::clusterFallSeconds(500.f, -20.f);
-        assert(std::isfinite(fall) && fall > 5.f && fall < 60.f);
+        assert(std::isfinite(fall) && fall > 5.f && fall < 20.f);
+        assert(!bm::warheads::canOpenCluster(30.f, 120.f * 120.f, -5.f));
+        assert(!bm::warheads::canOpenCluster(4.f, 500.f * 500.f, -5.f));
+        assert(bm::warheads::canOpenCluster(50.f, 350.f * 350.f, -20.f));
     }
 
     // Reentry heating, guidance turn, and trail timing
