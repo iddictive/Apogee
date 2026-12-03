@@ -35,6 +35,7 @@ const state = {
   targetX: 0,
   targetZ: 3500,
   targetY: 0,
+  targetNormal: { x: 0, y: 1, z: 0 },
   configuredSpeed: 1.0,
   configuredAcceleration: 1.0,
   arcScale: 1.0,
@@ -183,10 +184,9 @@ scene.add(clusterGroup);
 
 // Manual Aim Reticle + Live Predicted Arc
 const aimReticle = new THREE.Mesh(
-  new THREE.RingGeometry(24, 32, 48),
-  new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+  new THREE.RingGeometry(18, 26, 48),
+  new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 })
 );
-aimReticle.rotation.x = -Math.PI / 2;
 aimReticle.visible = false;
 scene.add(aimReticle);
 
@@ -196,6 +196,133 @@ const aimPreviewLine = new THREE.Line(
 );
 aimPreviewLine.visible = false;
 scene.add(aimPreviewLine);
+
+// 3D Particle + Puff + Shockwave Explosion System
+const explosionsGroup = new THREE.Group();
+scene.add(explosionsGroup);
+const activeExplosions = [];
+const puffGeo = new THREE.IcosahedronGeometry(1, 1);
+const sparkGeo = new THREE.BoxGeometry(1, 1, 1);
+const ringGeo = new THREE.RingGeometry(0.82, 1.0, 40);
+
+function alignObjectToNormal(obj, normalVec) {
+  const n = new THREE.Vector3(normalVec.x, normalVec.y, normalVec.z).normalize();
+  // RingGeometry / PlaneGeometry default normal is +Z; rotate +Z -> n
+  obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+}
+
+function spawnExplosion(pos, normal, warhead, tier = 1, scaleBoost = 1.0) {
+  const n = new THREE.Vector3(normal.x, normal.y, normal.z).normalize();
+  const isNuke = warhead === WarheadKind.Nuclear;
+  const isThermo = warhead === WarheadKind.Thermobaric;
+  const isFocused = warhead === WarheadKind.Focused;
+  const isAir = warhead === 'airburst';
+
+  const baseScale = isNuke
+    ? (16 + tier * 4)
+    : isThermo ? 18 : isFocused ? 7 : isAir ? 12 : 11 * scaleBoost;
+  const life = isNuke ? 2.4 : isThermo ? 1.5 : 1.05;
+
+  // Shockwave ring aligned to surface normal (or camera for airburst)
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: isNuke ? 0xfef08a : isFocused ? 0x38bdf8 : isAir ? 0xfef08a : 0xfb923c,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.position.set(pos.x + n.x * 0.8, pos.y + n.y * 0.8, pos.z + n.z * 0.8);
+  if (!isAir) alignObjectToNormal(ring, n);
+  explosionsGroup.add(ring);
+
+  // Fireball / smoke puffs
+  const puffs = [];
+  const puffCount = isNuke ? 12 : isFocused ? 4 : 7;
+  for (let i = 0; i < puffCount; ++i) {
+    const isSmoke = i >= Math.ceil(puffCount * 0.55);
+    const mat = new THREE.MeshBasicMaterial({
+      color: isSmoke ? 0x475569 : (isNuke ? 0xfef08a : isFocused ? 0x7dd3fc : 0xf97316),
+      transparent: true,
+      opacity: isSmoke ? 0.55 : 0.85,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(puffGeo, mat);
+    const ox = (Math.random() - 0.5) * baseScale * 0.8;
+    const oy = Math.random() * baseScale * 0.6;
+    const oz = (Math.random() - 0.5) * baseScale * 0.8;
+    mesh.position.set(pos.x + ox, pos.y + oy, pos.z + oz);
+    explosionsGroup.add(mesh);
+    puffs.push({
+      mesh,
+      vel: new THREE.Vector3(
+        n.x * baseScale * 0.8 + (Math.random() - 0.5) * baseScale * 0.7,
+        n.y * baseScale * 1.1 + Math.random() * baseScale * 1.2 + (isNuke ? 22 : 6),
+        n.z * baseScale * 0.8 + (Math.random() - 0.5) * baseScale * 0.7
+      ),
+      startScale: baseScale * (0.35 + Math.random() * 0.35),
+      endScale: baseScale * (1.2 + Math.random() * 0.9),
+      isSmoke,
+    });
+  }
+
+  // Hot glowing sparks
+  const sparks = [];
+  const sparkCount = isNuke ? 28 : isFocused ? 14 : 18;
+  for (let i = 0; i < sparkCount; ++i) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: isFocused ? 0x38bdf8 : 0xfef08a,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const mesh = new THREE.Mesh(sparkGeo, mat);
+    mesh.scale.setScalar(Math.max(1.2, baseScale * 0.14));
+    mesh.position.set(pos.x + n.x * 1.5, pos.y + n.y * 1.5, pos.z + n.z * 1.5);
+    explosionsGroup.add(mesh);
+    const spd = baseScale * (3.0 + Math.random() * 4.5);
+    const dir = new THREE.Vector3(
+      n.x + (Math.random() - 0.5) * 1.6,
+      Math.abs(n.y) + 0.3 + Math.random() * 1.1,
+      n.z + (Math.random() - 0.5) * 1.6
+    ).normalize();
+    sparks.push({ mesh, vel: dir.multiplyScalar(spd) });
+  }
+
+  activeExplosions.push({ age: 0, life, isAir, baseScale, maxRing: isNuke ? (120 + tier * 35) : baseScale * 4.2, ring, puffs, sparks });
+}
+
+function updateExplosions(dt) {
+  for (let i = activeExplosions.length - 1; i >= 0; --i) {
+    const ex = activeExplosions[i];
+    ex.age += dt;
+    const u = Math.min(1, ex.age / ex.life);
+    if (u >= 1) {
+      explosionsGroup.remove(ex.ring);
+      ex.ring.material.dispose();
+      ex.puffs.forEach((p) => { explosionsGroup.remove(p.mesh); p.mesh.material.dispose(); });
+      ex.sparks.forEach((s) => { explosionsGroup.remove(s.mesh); s.mesh.material.dispose(); });
+      activeExplosions.splice(i, 1);
+      continue;
+    }
+    if (ex.isAir) ex.ring.lookAt(camera.position);
+    ex.ring.scale.setScalar(4 + u * ex.maxRing);
+    ex.ring.material.opacity = (1 - u) * 0.85;
+
+    ex.puffs.forEach((p) => {
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.vel.multiplyScalar(0.96);
+      const s = p.startScale + (p.endScale - p.startScale) * Math.sqrt(u);
+      p.mesh.scale.setScalar(s);
+      p.mesh.material.opacity = (1 - u) * (p.isSmoke ? 0.5 : 0.85);
+    });
+
+    ex.sparks.forEach((s) => {
+      s.vel.y -= 48 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.mesh.material.opacity = 1 - u;
+    });
+  }
+}
 
 const salvoGroup = new THREE.Group();
 scene.add(salvoGroup);
@@ -404,6 +531,8 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar, for
 function rebuildScenario(reframeCamera = false) {
   salvoGroup.clear();
   clusterGroup.clear();
+  explosionsGroup.clear();
+  activeExplosions.length = 0;
   inspectGroup.clear();
   state.missiles = [];
   state.elapsed = 0;
@@ -417,7 +546,9 @@ function rebuildScenario(reframeCamera = false) {
   const airDef = isAirDefense(state.type);
 
   launchDeck.position.set(start.x, 0, start.z);
-  targetGroup.position.set(target.x, Math.max(0.4, target.y), target.z);
+  const tn = state.targetNormal || { x: 0, y: 1, z: 0 };
+  targetGroup.position.set(target.x + tn.x * 0.5, Math.max(0.4, target.y) + tn.y * 0.5, target.z + tn.z * 0.5);
+  alignObjectToNormal(targetRingOuter, tn);
   targetCore.scale.set(1, Math.max(1, target.y), 1);
   targetCore.position.y = -target.y * 0.5;
   impactPulse.position.set(target.x, Math.max(0.6, target.y + 0.6), target.z);
@@ -525,6 +656,7 @@ function rebuildScenario(reframeCamera = false) {
     // Check if trajectory intersects any 3D island cliff
     let effectiveDur = dur;
     let impactPoint = missileTarget;
+    let impactNormal = state.targetNormal || { x: 0, y: 1, z: 0 };
     let hitTerrain = false;
     if (state.showIslands && islandMeshes.length) {
       const segRay = new THREE.Raycaster();
@@ -543,6 +675,10 @@ function rebuildScenario(reframeCamera = false) {
             const frac = ((s - 1) + hits[0].distance / segLen) / 100;
             effectiveDur = Math.max(0.1, frac * dur);
             impactPoint = { x: hits[0].point.x, y: hits[0].point.y, z: hits[0].point.z };
+            if (hits[0].face) {
+              const wn = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize();
+              impactNormal = { x: wn.x, y: wn.y, z: wn.z };
+            }
             hitTerrain = true;
             break;
           }
@@ -611,7 +747,7 @@ function rebuildScenario(reframeCamera = false) {
       }
     }
 
-    state.missiles.push({ airDef: false, missileTarget, impactPoint, hitTerrain, isMiss, variation, dur, effectiveDur, mesh, flame, trailLine, trailPts: [], submunitions });
+    state.missiles.push({ airDef: false, missileTarget, impactPoint, impactNormal, hitTerrain, isMiss, exploded: false, variation, dur, effectiveDur, mesh, flame, trailLine, trailPts: [], submunitions });
   }
   state.flightDuration = maxDur;
 
@@ -963,14 +1099,19 @@ function raycastAimPoint(clientX, clientY) {
     if (cliffHits.length) {
       const p = cliffHits[0].point;
       const r = Math.hypot(p.x, p.z);
-      if (r >= 250 && r <= 12000) return { x: p.x, y: Math.max(0, p.y), z: p.z, range: r, onCliff: true };
+      let normal = { x: 0, y: 1, z: 0 };
+      if (cliffHits[0].face) {
+        const wn = cliffHits[0].face.normal.clone().transformDirection(cliffHits[0].object.matrixWorld).normalize();
+        normal = { x: wn.x, y: wn.y, z: wn.z };
+      }
+      if (r >= 250 && r <= 12000) return { x: p.x, y: Math.max(0, p.y), z: p.z, range: r, normal, onCliff: true };
     }
   }
   aimPlane.constant = -state.targetY;
   if (!raycaster.ray.intersectPlane(aimPlane, hitVec)) return null;
   const r = Math.hypot(hitVec.x, hitVec.z);
   if (r < 250 || r > 12000) return null;
-  return { x: hitVec.x, y: state.targetY, z: hitVec.z, range: r, onCliff: false };
+  return { x: hitVec.x, y: state.targetY, z: hitVec.z, range: r, normal: { x: 0, y: 1, z: 0 }, onCliff: false };
 }
 
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -985,7 +1126,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     aimPreviewLine.visible = false;
     return;
   }
-  aimReticle.position.set(pt.x, Math.max(0.8, pt.y + 0.8), pt.z);
+  const n = pt.normal || { x: 0, y: 1, z: 0 };
+  aimReticle.position.set(pt.x + n.x * 0.9, Math.max(0.8, pt.y) + n.y * 0.9, pt.z + n.z * 0.9);
+  alignObjectToNormal(aimReticle, n);
   aimReticle.visible = true;
   const bearing = ((Math.atan2(pt.x, pt.z) * 180) / Math.PI + 360) % 360;
   document.getElementById('aim-readout').textContent = `Target: ${Math.round(pt.range)} m · Bearing ${Math.round(bearing)}° · Click to Fire`;
@@ -1017,6 +1160,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!pt) return;
   state.targetX = pt.x;
   state.targetZ = pt.z;
+  state.targetNormal = pt.normal || { x: 0, y: 1, z: 0 };
   if (pt.onCliff) {
     state.targetY = Math.min(300, Math.round(pt.y));
     document.getElementById('ctrl-targetY').value = state.targetY;
@@ -1089,6 +1233,7 @@ function animate(now) {
   }
 
   if (!state.paused) {
+    updateExplosions(rawDt * state.timeScale);
     state.elapsed += rawDt * state.timeScale;
     if (state.elapsed > state.flightDuration + 1.4) {
       state.elapsed = 0;
@@ -1145,6 +1290,11 @@ function animate(now) {
         }
       }
 
+      if (!samAlive && !m.exploded) {
+        m.exploded = true;
+        spawnExplosion(m.samEndPt, { x: 0, y: 1, z: 0 }, 'airburst');
+      }
+
       if (idx === 0) {
         const spd = samLaunched ? sLen : 0;
         const phase = !samAlive ? (m.intercepted ? 'INTERCEPTED' : (threatAlive ? 'MISSED' : 'DECK HIT')) : samLaunched ? 'INTERCEPTING' : 'TRACKING';
@@ -1154,15 +1304,7 @@ function animate(now) {
         document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
         drawCharts(tSam);
 
-        if (!samAlive) {
-          const burstAge = Math.min(1, (state.elapsed - m.samEndTime) / 0.85);
-          airburstRing.position.set(m.samEndPt.x, m.samEndPt.y, m.samEndPt.z);
-          airburstRing.lookAt(camera.position);
-          airburstRing.scale.setScalar(14 + burstAge * (m.intercepted ? 110 : 65));
-          airburstRing.material.opacity = (1 - burstAge) * (m.intercepted ? 0.85 : 0.45);
-        } else {
-          airburstRing.material.opacity = 0;
-        }
+        airburstRing.material.opacity = 0;
 
         if (state.camMode === 'follow' && samLaunched) {
           const right = new THREE.Vector3().crossVectors(sFwd, upVec).normalize();
@@ -1212,6 +1354,11 @@ function animate(now) {
       m.trailLine.geometry.setFromPoints(m.trailPts);
     }
 
+    if (!active && !m.exploded) {
+      m.exploded = true;
+      spawnExplosion(m.impactPoint || mTarget, m.impactNormal || { x: 0, y: 1, z: 0 }, state.warhead, state.nuclearTier);
+    }
+
     if (idx === 0) {
       const dtSample = Math.max(1e-4, (tNext - tPrev) * m.dur);
       const spd = mag(sub(pNext, pPrev)) / dtSample;
@@ -1223,37 +1370,18 @@ function animate(now) {
       document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
       drawCharts(t);
 
-      if (state.elapsed >= effDur) {
+      if (state.elapsed >= effDur && state.warhead === WarheadKind.Nuclear) {
         const age = state.elapsed - effDur;
-        if (state.warhead === WarheadKind.Nuclear) {
-          const yld = nuclearYieldForTier(state.nuclearTier);
-          const fireFrac = Math.min(1, age / 1.4);
-          nuclearCoreRing.position.set(hitPt.x, Math.max(0.7, hitPt.y + 0.7), hitPt.z);
-          nuclearCoreRing.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * fireFrac)));
-          nuclearCoreRing.material.opacity = Math.max(0, 1 - age / 2.2) * 0.7;
-
-          const front = nuclearPressureFront(yld, age * 2.5);
-          nuclearWaveRing.position.set(hitPt.x, Math.max(0.6, hitPt.y + 0.6), hitPt.z);
-          nuclearWaveRing.scale.setScalar(Math.max(1, front));
-          nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
-          impactPulse.material.opacity = 0;
-        } else {
-          const pulseScale = state.warhead === WarheadKind.Thermobaric ? 32 : state.warhead === WarheadKind.Focused ? 10 : 18;
-          impactPulse.position.set(hitPt.x, Math.max(0.6, hitPt.y + 0.6), hitPt.z);
-          impactPulse.material.color.setHex(
-            state.warhead === WarheadKind.Thermobaric ? 0xf97316 : state.warhead === WarheadKind.Focused ? 0x38bdf8 : 0xfb923c
-          );
-          const pulseAge = Math.min(1, age / 1.0);
-          impactPulse.scale.setScalar(1 + pulseAge * pulseScale);
-          impactPulse.material.opacity = (1 - pulseAge) * 0.8;
-          nuclearCoreRing.material.opacity = 0;
-          nuclearWaveRing.material.opacity = 0;
-        }
+        const yld = nuclearYieldForTier(state.nuclearTier);
+        const front = nuclearPressureFront(yld, age * 2.5);
+        nuclearWaveRing.position.set(hitPt.x, Math.max(0.6, hitPt.y + 0.6), hitPt.z);
+        nuclearWaveRing.scale.setScalar(Math.max(1, front));
+        nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
       } else {
-        impactPulse.material.opacity = 0;
-        nuclearCoreRing.material.opacity = 0;
         nuclearWaveRing.material.opacity = 0;
       }
+      impactPulse.material.opacity = 0;
+      nuclearCoreRing.material.opacity = 0;
 
       if (m.submunitions && m.submunitions.length) {
         m.submunitions.forEach((subm) => {
