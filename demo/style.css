@@ -293,11 +293,15 @@ html, body {
   position: absolute;
   top: 70px;
   right: 16px;
-  width: 280px;
-  max-height: calc(100vh - 88px);
-  overflow-y: auto;
+  width: 312px;
   padding: 12px 14px;
   z-index: 10;
+}
+
+.slider-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px 12px;
 }
 
 .controls-stack {
