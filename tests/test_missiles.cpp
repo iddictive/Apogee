@@ -133,11 +133,54 @@ int main()
         assert(bm::warheads::nuclearPressureDamage(y10, 0.f) >= 0.99f);
         const float fall = bm::warheads::clusterFallSeconds(500.f, -20.f);
         assert(std::isfinite(fall) && fall > 5.f && fall < 20.f);
-        assert(!bm::warheads::canOpenManualCluster(200.f * 200.f));
-        assert(bm::warheads::canOpenManualCluster(300.f * 300.f));
+        assert(!bm::warheads::canOpenManualCluster(140.f * 140.f));
+        assert(bm::warheads::canOpenManualCluster(220.f * 220.f));
         assert(!bm::warheads::canOpenCluster(30.f, 120.f * 120.f, -5.f));
         assert(!bm::warheads::canOpenCluster(4.f, 500.f * 500.f, -5.f));
         assert(bm::warheads::canOpenCluster(50.f, 350.f * 350.f, -20.f));
+        // Hypersonic steep divers (Oreshnik/Kinzhal) and sea-skimmers (Zircon) must open reliably
+        assert(bm::warheads::canOpenCluster(500.f, 3500.f * 3500.f, -3200.f));
+        assert(bm::warheads::canOpenCluster(18.f, 2000.f * 2000.f, -150.f));
+    }
+
+    // Verify all 5 cluster-capable missiles reach a valid auto-open window across ranges
+    {
+        const bm::Type clusterTypes[] = {
+            bm::Type::Oreshnik, bm::Type::Kinzhal, bm::Type::Zircon, bm::Type::Kalibr, bm::Type::Shtorm
+        };
+        const float ranges[] = { 600.f, 1400.f, 3200.f };
+        for (bm::Type type : clusterTypes) {
+            for (float range : ranges) {
+                const bm::Vec3 s{0.f, 12.f, 0.f};
+                const bm::Vec3 tgt{0.f, 4.f, range};
+                bm::FlightVariation cv{};
+                cv.approachSeed = 0x12345678u;
+                cv.cluster = true;
+                const float dur = bm::duration(type, s, tgt, cv);
+                bool opened = false;
+                for (int step = 35; step <= 98; ++step) {
+                    const float t0 = float(step) / 100.f;
+                    const float t1 = std::min(1.f, t0 + 0.005f);
+                    const bm::Vec3 p0 = bm::position(type, s, tgt, t0, dur, cv);
+                    const bm::Vec3 p1 = bm::position(type, s, tgt, t1, dur, cv);
+                    const bm::Vec3 v = (p1 - p0) * (1.f / ((t1 - t0) * dur));
+                    const float h = p0.y - tgt.y;
+                    const float speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
+                    const float speed = std::sqrt(speedSq);
+                    const float fallSec = bm::warheads::clusterFallSeconds(h, v.y);
+                    const float carry3D = speed * bm::warheads::clusterFallTravel(h, v.y);
+                    if (type == bm::Type::Oreshnik && (v.y >= 0.f || fallSec > 0.65f)) continue;
+                    if (bm::warheads::canOpenCluster(h, speedSq, v.y) && carry3D >= bm::warheads::clusterMinOpenCarry) {
+                        opened = true;
+                        break;
+                    }
+                }
+                if (!opened) {
+                    std::fprintf(stderr, "Cluster failed to open for type=%d range=%.0f\n", int(type), range);
+                    assert(opened);
+                }
+            }
+        }
     }
 
     // Reentry heating, guidance turn, and trail timing
