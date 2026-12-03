@@ -145,17 +145,18 @@ const impactPulse = new THREE.Mesh(
 impactPulse.rotation.x = -Math.PI / 2;
 scene.add(impactPulse);
 
-const airburstSphere = new THREE.Mesh(
-  new THREE.SphereGeometry(1, 20, 16),
-  new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0, wireframe: false })
+const airburstRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.82, 1.0, 48),
+  new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false })
 );
-scene.add(airburstSphere);
+scene.add(airburstRing);
 
-const nuclearFireball = new THREE.Mesh(
-  new THREE.SphereGeometry(1, 24, 18),
-  new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0 })
+const nuclearCoreRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.1, 1.0, 48),
+  new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false })
 );
-scene.add(nuclearFireball);
+nuclearCoreRing.rotation.x = -Math.PI / 2;
+scene.add(nuclearCoreRing);
 
 const nuclearWaveRing = new THREE.Mesh(
   new THREE.RingGeometry(0.92, 1.0, 64),
@@ -222,16 +223,64 @@ function makeVariation(index) {
 function getStart() { return { x: 0, y: 12, z: 0 }; }
 function getTarget() { return { x: state.targetX, y: state.targetY, z: state.targetZ }; }
 
+function createExhaustPlume(scale, colorHex = 0xfdba74) {
+  const geo = new THREE.ConeGeometry(0.42 * scale, 4.2 * scale, 10, 1, true);
+  // Point cone tip backward (-Z) from nozzle
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0, -2.1 * scale);
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
   const threatType = Type.Kinzhal;
   const threatDur = duration(threatType, threatStart, defensePos, threatVar);
-  const launchDelay = samType === Type.Patriot ? 0.25 : 0.35;
+  const launchDelay = samType === Type.Patriot ? 0.25 : 0.30;
   const samSpeed = profile(samType).speed * samVar.configuredSpeed;
-  const samAccel = (samType === Type.Patriot ? 1600 : 2800) * samVar.configuredAcceleration;
 
+  // Pantsir is radio-command line-of-sight (direct lead-point intercept, no self-homing curve).
+  if (samType === Type.Pantsir) {
+    let bestT = 0.55;
+    for (let s = 25; s <= 85; ++s) {
+      const t = s / 100;
+      const p = position(threatType, threatStart, defensePos, t, threatDur, threatVar);
+      const samDur = duration(samType, defensePos, p, samVar);
+      if (samDur <= t * threatDur - launchDelay) {
+        bestT = t;
+        break;
+      }
+    }
+    const interceptPt = position(threatType, threatStart, defensePos, bestT, threatDur, threatVar);
+    const interceptTime = bestT * threatDur;
+    const samDur = duration(samType, defensePos, interceptPt, samVar);
+    const actualDelay = Math.max(0.1, interceptTime - samDur);
+    const samPath = [];
+    for (let s = 0; s <= 60; ++s) {
+      const u = s / 60;
+      const tSec = actualDelay + u * samDur;
+      const pos = position(samType, defensePos, interceptPt, u, samDur, samVar);
+      const posNext = position(samType, defensePos, interceptPt, Math.min(1, u + 0.01), samDur, samVar);
+      const dtStep = Math.max(1e-4, 0.01 * samDur);
+      samPath.push({
+        t: tSec,
+        pos,
+        vel: { x: (posNext.x - pos.x) / dtStep, y: (posNext.y - pos.y) / dtStep, z: (posNext.z - pos.z) / dtStep },
+      });
+    }
+    return { threatType, threatDur, interceptPt, interceptTime, samDur, launchDelay: actualDelay, samPath };
+  }
+
+  // Patriot uses vertical/angled launch + guide() homing pursuit.
+  const samAccel = 1600 * samVar.configuredAcceleration;
   let samPos = { ...defensePos };
-  // Vertical/angled cold-launch boost so guide() carves a realistic curved SAM arc.
-  let samVel = samType === Type.Patriot ? { x: 0, y: 580, z: 60 } : { x: 0, y: 300, z: 160 };
+  let samVel = { x: 0, y: 580, z: 60 };
 
   const dt = 1 / 60;
   const samPath = [];
@@ -244,7 +293,6 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar) {
     const pThreat = position(threatType, threatStart, defensePos, tThreat, threatDur, threatVar);
 
     if (tSec >= launchDelay) {
-      // Lead pursuit: aim slightly ahead of the incoming threat based on closing time.
       const dist = mag({ x: pThreat.x - samPos.x, y: pThreat.y - samPos.y, z: pThreat.z - samPos.z });
       const leadSec = Math.min(0.45, dist / Math.max(200, samSpeed + 1200));
       const tLead = Math.min(1, (tSec + leadSec) / Math.max(0.01, threatDur));
@@ -282,8 +330,9 @@ function rebuildScenario() {
   inspectGroup.clear();
   state.missiles = [];
   state.elapsed = 0;
-  nuclearFireball.material.opacity = 0;
+  nuclearCoreRing.material.opacity = 0;
   nuclearWaveRing.material.opacity = 0;
+  airburstRing.material.opacity = 0;
   impactPulse.material.opacity = 0;
 
   const start = getStart();
@@ -340,15 +389,10 @@ function rebuildScenario() {
       const { mesh: threatMesh } = createMissileMesh(ic.threatType, visScale, false);
       salvoGroup.add(samMesh, threatMesh);
 
-      const flame = new THREE.Mesh(
-        new THREE.SphereGeometry(0.95 * visScale, 12, 12),
-        new THREE.MeshBasicMaterial({ color: 0xfdba74 })
-      );
-      const threatFlame = new THREE.Mesh(
-        new THREE.SphereGeometry(0.9 * visScale, 10, 10),
-        new THREE.MeshBasicMaterial({ color: 0xfb7185 })
-      );
-      salvoGroup.add(flame, threatFlame);
+      const flame = createExhaustPlume(visScale, 0xfdba74);
+      const threatFlame = createExhaustPlume(visScale, 0xfb7185);
+      samMesh.add(flame);
+      threatMesh.add(threatFlame);
 
       const trailLine = new THREE.Line(
         new THREE.BufferGeometry(),
@@ -405,11 +449,8 @@ function rebuildScenario() {
     const { mesh } = createMissileMesh(state.type, visScale, false);
     salvoGroup.add(mesh);
 
-    const flame = new THREE.Mesh(
-      new THREE.SphereGeometry(0.95 * visScale, 12, 12),
-      new THREE.MeshBasicMaterial({ color: 0xfdba74 })
-    );
-    salvoGroup.add(flame);
+    const flame = createExhaustPlume(visScale, 0xfdba74);
+    mesh.add(flame);
 
     const trailGeo = new THREE.BufferGeometry();
     const trailLine = new THREE.Line(
@@ -465,8 +506,8 @@ function applyCameraMode() {
   targetGroup.visible = !inspect && !airDef;
   ringsGroup.visible = !inspect;
   impactPulse.visible = !inspect && !airDef;
-  airburstSphere.visible = !inspect && airDef;
-  nuclearFireball.visible = !inspect && !airDef && state.warhead === WarheadKind.Nuclear;
+  airburstRing.visible = !inspect && airDef;
+  nuclearCoreRing.visible = !inspect && !airDef && state.warhead === WarheadKind.Nuclear;
   nuclearWaveRing.visible = !inspect && !airDef && state.warhead === WarheadKind.Nuclear;
   clusterGroup.visible = !inspect && !airDef && state.warhead === WarheadKind.Cluster;
   inspectGroup.visible = inspect;
@@ -903,7 +944,6 @@ function animate(now) {
       m.threatMesh.lookAt(pThreat.x + tFwd.x, pThreat.y + tFwd.y, pThreat.z + tFwd.z);
       m.threatMesh.visible = alive;
       m.threatFlame.visible = alive;
-      m.threatFlame.position.set(pThreat.x - tFwd.x * 5, pThreat.y - tFwd.y * 5, pThreat.z - tFwd.z * 5);
 
       const samElapsed = Math.max(0, state.elapsed - m.launchDelay);
       const samLaunched = state.elapsed >= m.launchDelay && alive;
@@ -919,7 +959,6 @@ function animate(now) {
       m.mesh.lookAt(pSam.x + sFwd.x, pSam.y + sFwd.y, pSam.z + sFwd.z);
       m.mesh.visible = samLaunched;
       m.flame.visible = samLaunched;
-      m.flame.position.set(pSam.x - sFwd.x * 4, pSam.y - sFwd.y * 4, pSam.z - sFwd.z * 4);
 
       if (alive && !state.paused) {
         m.threatTrailPts.push(new THREE.Vector3(pThreat.x, pThreat.y, pThreat.z));
@@ -942,12 +981,13 @@ function animate(now) {
         drawCharts(tSam);
 
         if (!alive) {
-          const burstAge = Math.min(1, (state.elapsed - m.interceptTime) / 0.9);
-          airburstSphere.position.set(m.interceptPt.x, m.interceptPt.y, m.interceptPt.z);
-          airburstSphere.scale.setScalar(12 + burstAge * 75);
-          airburstSphere.material.opacity = (1 - burstAge) * 0.85;
+          const burstAge = Math.min(1, (state.elapsed - m.interceptTime) / 0.85);
+          airburstRing.position.set(m.interceptPt.x, m.interceptPt.y, m.interceptPt.z);
+          airburstRing.lookAt(camera.position);
+          airburstRing.scale.setScalar(14 + burstAge * 110);
+          airburstRing.material.opacity = (1 - burstAge) * 0.85;
         } else {
-          airburstSphere.material.opacity = 0;
+          airburstRing.material.opacity = 0;
         }
 
         if (state.camMode === 'follow' && samLaunched) {
@@ -984,7 +1024,6 @@ function animate(now) {
     const active = state.elapsed < m.dur;
     m.mesh.visible = active;
     m.flame.visible = active && !(state.type === Type.Kalibr && state.elapsed < kalibrPivotStart(m.variation));
-    m.flame.position.set(p.x - forward.x * 5, p.y - forward.y * 5, p.z - forward.z * 5);
 
     if (active && !state.paused) {
       m.trailPts.push(new THREE.Vector3(p.x, p.y, p.z));
@@ -1005,10 +1044,10 @@ function animate(now) {
         const age = state.elapsed - m.dur;
         if (state.warhead === WarheadKind.Nuclear) {
           const yld = nuclearYieldForTier(state.nuclearTier);
-          const fireFrac = Math.min(1, age / 1.2);
-          nuclearFireball.position.set(target.x, Math.max(0, target.y) + yld.radius * 0.25 * fireFrac, target.z);
-          nuclearFireball.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * Math.sin(fireFrac * Math.PI * 0.5))));
-          nuclearFireball.material.opacity = Math.max(0, 1 - age / 2.2) * 0.75;
+          const fireFrac = Math.min(1, age / 1.4);
+          nuclearCoreRing.position.set(target.x, Math.max(0.7, target.y + 0.7), target.z);
+          nuclearCoreRing.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * fireFrac)));
+          nuclearCoreRing.material.opacity = Math.max(0, 1 - age / 2.2) * 0.7;
 
           const front = nuclearPressureFront(yld, age * 2.5);
           nuclearWaveRing.position.set(target.x, Math.max(0.6, target.y + 0.6), target.z);
@@ -1023,12 +1062,12 @@ function animate(now) {
           const pulseAge = Math.min(1, age / 1.0);
           impactPulse.scale.setScalar(1 + pulseAge * pulseScale);
           impactPulse.material.opacity = (1 - pulseAge) * 0.8;
-          nuclearFireball.material.opacity = 0;
+          nuclearCoreRing.material.opacity = 0;
           nuclearWaveRing.material.opacity = 0;
         }
       } else {
         impactPulse.material.opacity = 0;
-        nuclearFireball.material.opacity = 0;
+        nuclearCoreRing.material.opacity = 0;
         nuclearWaveRing.material.opacity = 0;
       }
 
