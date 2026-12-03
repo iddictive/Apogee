@@ -143,13 +143,15 @@ int main()
         assert(bm::warheads::canOpenCluster(18.f, 2000.f * 2000.f, -150.f));
     }
 
-    // Verify all 5 cluster-capable missiles reach a valid auto-open window across ranges
+    // Verify unified physics-driven auto-cluster release across all 5 missile types and ranges
     {
         const bm::Type clusterTypes[] = {
             bm::Type::Oreshnik, bm::Type::Kinzhal, bm::Type::Zircon, bm::Type::Kalibr, bm::Type::Shtorm
         };
-        const float ranges[] = { 600.f, 1400.f, 3200.f };
-        for (bm::Type type : clusterTypes) {
+        const char *typeNames[] = { "Oreshnik", "Kinzhal", "Zircon", "Kalibr", "Shtorm" };
+        const float ranges[] = { 500.f, 1400.f, 3200.f, 6000.f };
+        for (int ti = 0; ti < 5; ++ti) {
+            const bm::Type type = clusterTypes[ti];
             for (float range : ranges) {
                 const bm::Vec3 s{0.f, 12.f, 0.f};
                 const bm::Vec3 tgt{0.f, 4.f, range};
@@ -158,29 +160,35 @@ int main()
                 cv.cluster = true;
                 const float dur = bm::duration(type, s, tgt, cv);
                 bool opened = false;
-                for (int step = 35; step <= 98; ++step) {
-                    const float t0 = float(step) / 100.f;
-                    const float t1 = std::min(1.f, t0 + 0.005f);
+                float openDist = 0.f, openH = 0.f, openFall = 0.f, openSpd = 0.f;
+                for (int step = 350; step <= 995; ++step) {
+                    const float t0 = float(step) / 1000.f;
+                    const float t1 = std::min(1.f, t0 + 0.002f);
                     const bm::Vec3 p0 = bm::position(type, s, tgt, t0, dur, cv);
                     const bm::Vec3 p1 = bm::position(type, s, tgt, t1, dur, cv);
                     const bm::Vec3 v = (p1 - p0) * (1.f / ((t1 - t0) * dur));
-                    const float h = p0.y - tgt.y;
-                    const float speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
-                    const float speed = std::sqrt(speedSq);
-                    const float fallSec = bm::warheads::clusterFallSeconds(h, v.y);
-                    const float carry3D = speed * bm::warheads::clusterFallTravel(h, v.y);
-                    if (type == bm::Type::Oreshnik && (v.y >= 0.f || fallSec > 0.65f)) continue;
-                    if (bm::warheads::canOpenCluster(h, speedSq, v.y) && carry3D >= bm::warheads::clusterMinOpenCarry) {
+                    const float traveled = std::hypot(p0.x - s.x, p0.z - s.z);
+                    const auto check = bm::warheads::evaluateAutoClusterRelease(
+                        p0.x, p0.y, p0.z, v.x, v.y, v.z, tgt.x, tgt.y, tgt.z,
+                        0.f, range, traveled, false);
+                    if (check.ready) {
                         opened = true;
+                        openDist = bm::magnitude(tgt - p0);
+                        openH = p0.y - tgt.y;
+                        openFall = check.fallSeconds;
+                        openSpd = bm::magnitude(v);
                         break;
                     }
                 }
-                if (!opened) {
-                    std::fprintf(stderr, "Cluster failed to open for type=%d range=%.0f\n", int(type), range);
-                    assert(opened);
-                }
+                std::printf("  %-8s @ %4.0fm -> open=%d dist=%5.0fm h=%5.0fm tFall=%.2fs v=%4.0fm/s\n",
+                            typeNames[ti], range, int(opened), openDist, openH, openFall, openSpd);
+                assert(opened);
             }
         }
+        // Point-blank low-altitude shot must stay intact (not arm)
+        const auto pointBlank = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 20.f, 100.f, 0.f, -20.f, 300.f, 0.f, 4.f, 200.f, 0.f, 200.f, 100.f, false);
+        assert(!pointBlank.ready);
     }
 
     // Reentry heating, guidance turn, and trail timing
