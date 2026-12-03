@@ -47,6 +47,7 @@ const state = {
   warhead: WarheadKind.Conventional,
   nuclearTier: 1,
   camMode: 'overview',
+  showIslands: true,
   manualAim: false,
   paused: false,
   wireframe: false,
@@ -198,6 +199,37 @@ scene.add(aimPreviewLine);
 
 const salvoGroup = new THREE.Group();
 scene.add(salvoGroup);
+
+// 3D Sea Cliffs / Island Obstacles
+const islandsGroup = new THREE.Group();
+const islandMeshes = [];
+function buildCliffMesh(x, z, rx, height, rz, seed) {
+  const geo = new THREE.ConeGeometry(1, 1, 9, 3);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; ++i) {
+    const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+    if (vy < 0.45) {
+      const n = 0.78 + 0.36 * hash01(seed, i * 13 + 7);
+      pos.setXYZ(i, vx * n, vy, vz * n);
+    }
+  }
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.9,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.scale.set(rx, height, rz);
+  mesh.position.set(x, height * 0.45, z);
+  islandsGroup.add(mesh);
+  islandMeshes.push(mesh);
+}
+buildCliffMesh(-75, 1750, 210, 220, 150, 101);
+buildCliffMesh(290, 2450, 165, 165, 140, 202);
+buildCliffMesh(-340, 4200, 260, 250, 210, 303);
+scene.add(islandsGroup);
 
 const inspectGroup = new THREE.Group();
 inspectGroup.visible = false;
@@ -490,19 +522,49 @@ function rebuildScenario(reframeCamera = false) {
     };
 
     const dur = duration(state.type, start, missileTarget, variation);
-    maxDur = Math.max(maxDur, dur);
+    // Check if trajectory intersects any 3D island cliff
+    let effectiveDur = dur;
+    let impactPoint = missileTarget;
+    let hitTerrain = false;
+    if (state.showIslands && islandMeshes.length) {
+      const segRay = new THREE.Raycaster();
+      let prevPt = new THREE.Vector3(start.x, start.y, start.z);
+      for (let s = 1; s <= 100; ++s) {
+        const u = s / 100;
+        const p = position(state.type, start, missileTarget, u, dur, variation);
+        const curPt = new THREE.Vector3(p.x, p.y, p.z);
+        const seg = curPt.clone().sub(prevPt);
+        const segLen = seg.length();
+        if (segLen > 1e-3) {
+          segRay.set(prevPt, seg.divideScalar(segLen));
+          segRay.far = segLen;
+          const hits = segRay.intersectObjects(islandMeshes, false);
+          if (hits.length) {
+            const frac = ((s - 1) + hits[0].distance / segLen) / 100;
+            effectiveDur = Math.max(0.1, frac * dur);
+            impactPoint = { x: hits[0].point.x, y: hits[0].point.y, z: hits[0].point.z };
+            hitTerrain = true;
+            break;
+          }
+        }
+        prevPt = curPt;
+      }
+    }
+
+    maxDur = Math.max(maxDur, effectiveDur);
 
     const pts = [];
     const samples = 150;
+    const maxSampleT = effectiveDur / Math.max(0.01, dur);
     for (let s = 0; s <= samples; ++s) {
-      const p = position(state.type, start, missileTarget, s / samples, dur, variation);
+      const p = position(state.type, start, missileTarget, (s / samples) * maxSampleT, dur, variation);
       pts.push(new THREE.Vector3(p.x, p.y, p.z));
     }
     const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
     const lineMat = new THREE.LineBasicMaterial({
-      color: isMiss ? 0x94a3b8 : meta.color,
+      color: hitTerrain ? 0xf59e0b : isMiss ? 0x94a3b8 : meta.color,
       transparent: true,
-      opacity: i === 0 ? 0.55 : 0.22,
+      opacity: i === 0 ? 0.6 : 0.24,
     });
     salvoGroup.add(new THREE.Line(lineGeo, lineMat));
 
@@ -549,7 +611,7 @@ function rebuildScenario(reframeCamera = false) {
       }
     }
 
-    state.missiles.push({ airDef: false, missileTarget, isMiss, variation, dur, mesh, flame, trailLine, trailPts: [], submunitions });
+    state.missiles.push({ airDef: false, missileTarget, impactPoint, hitTerrain, isMiss, variation, dur, effectiveDur, mesh, flame, trailLine, trailPts: [], submunitions });
   }
   state.flightDuration = maxDur;
 
@@ -562,6 +624,7 @@ function applyCameraMode(reframe = true) {
   const inspect = state.camMode === 'inspect';
   const airDef = isAirDefense(state.type);
   salvoGroup.visible = !inspect;
+  islandsGroup.visible = !inspect && state.showIslands;
   launchDeck.visible = !inspect;
   targetGroup.visible = !inspect && !airDef;
   ringsGroup.visible = !inspect;
@@ -829,6 +892,11 @@ document.getElementById('btn-reset').onclick = () => {
   rebuildScenario(true);
 };
 
+document.getElementById('ctrl-islands').onchange = (e) => {
+  state.showIslands = e.target.checked;
+  rebuildScenario(false);
+};
+
 document.getElementById('ctrl-wireframe').onchange = (e) => {
   state.wireframe = e.target.checked;
   rebuildScenario(false);
@@ -890,11 +958,19 @@ function raycastAimPoint(clientX, clientY) {
   pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
   pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNDC, camera);
+  if (state.showIslands && islandMeshes.length) {
+    const cliffHits = raycaster.intersectObjects(islandMeshes, false);
+    if (cliffHits.length) {
+      const p = cliffHits[0].point;
+      const r = Math.hypot(p.x, p.z);
+      if (r >= 250 && r <= 12000) return { x: p.x, y: Math.max(0, p.y), z: p.z, range: r, onCliff: true };
+    }
+  }
   aimPlane.constant = -state.targetY;
   if (!raycaster.ray.intersectPlane(aimPlane, hitVec)) return null;
   const r = Math.hypot(hitVec.x, hitVec.z);
   if (r < 250 || r > 12000) return null;
-  return { x: hitVec.x, y: state.targetY, z: hitVec.z, range: r };
+  return { x: hitVec.x, y: state.targetY, z: hitVec.z, range: r, onCliff: false };
 }
 
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -941,12 +1017,17 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!pt) return;
   state.targetX = pt.x;
   state.targetZ = pt.z;
+  if (pt.onCliff) {
+    state.targetY = Math.min(300, Math.round(pt.y));
+    document.getElementById('ctrl-targetY').value = state.targetY;
+    document.getElementById('val-targetY').textContent = `${state.targetY} m`;
+  }
   state.range = Math.min(10000, Math.max(250, pt.range));
   document.getElementById('ctrl-range').value = Math.round(state.range);
   document.getElementById('val-range').textContent = `${Math.round(state.range)} m`;
   state.paused = false;
   document.getElementById('btn-pause').textContent = '⏸';
-  rebuildScenario();
+  rebuildScenario(false);
 });
 
 document.getElementById('btn-obj').onclick = () => {
@@ -1097,7 +1178,8 @@ function animate(now) {
     }
 
     const mTarget = m.missileTarget || target;
-    const t = Math.min(1, state.elapsed / Math.max(0.01, m.dur));
+    const effDur = m.effectiveDur || m.dur;
+    const t = Math.min(effDur / Math.max(0.01, m.dur), state.elapsed / Math.max(0.01, m.dur));
     const p = position(state.type, start, mTarget, t, m.dur, m.variation);
     const tNext = Math.min(1, t + 0.005);
     const pNext = position(state.type, start, mTarget, tNext, m.dur, m.variation);
@@ -1120,7 +1202,7 @@ function animate(now) {
     m.mesh.up.copy(upVec);
     m.mesh.lookAt(lookTarget);
 
-    const active = state.elapsed < m.dur;
+    const active = state.elapsed < effDur;
     m.mesh.visible = active;
     m.flame.visible = active && !(state.type === Type.Kalibr && state.elapsed < kalibrPivotStart(m.variation));
 
@@ -1133,29 +1215,31 @@ function animate(now) {
     if (idx === 0) {
       const dtSample = Math.max(1e-4, (tNext - tPrev) * m.dur);
       const spd = mag(sub(pNext, pPrev)) / dtSample;
-      document.getElementById('hud-phase').textContent = getPhaseLabel(state.type, state.elapsed, m.dur, m.variation);
-      document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, m.dur).toFixed(2)} / ${m.dur.toFixed(2)} s`;
+      const hitPt = m.impactPoint || mTarget;
+      const phase = !active ? (m.hitTerrain ? 'TERRAIN HIT' : 'IMPACT') : getPhaseLabel(state.type, state.elapsed, m.dur, m.variation);
+      document.getElementById('hud-phase').textContent = phase;
+      document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, effDur).toFixed(2)} / ${effDur.toFixed(2)} s`;
       document.getElementById('hud-alt').textContent = `${Math.max(0, p.y).toFixed(1)} m`;
       document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
       drawCharts(t);
 
-      if (state.elapsed >= m.dur) {
-        const age = state.elapsed - m.dur;
+      if (state.elapsed >= effDur) {
+        const age = state.elapsed - effDur;
         if (state.warhead === WarheadKind.Nuclear) {
           const yld = nuclearYieldForTier(state.nuclearTier);
           const fireFrac = Math.min(1, age / 1.4);
-          nuclearCoreRing.position.set(mTarget.x, Math.max(0.7, mTarget.y + 0.7), mTarget.z);
+          nuclearCoreRing.position.set(hitPt.x, Math.max(0.7, hitPt.y + 0.7), hitPt.z);
           nuclearCoreRing.scale.setScalar(Math.max(1, yld.radius * (0.2 + 0.8 * fireFrac)));
           nuclearCoreRing.material.opacity = Math.max(0, 1 - age / 2.2) * 0.7;
 
           const front = nuclearPressureFront(yld, age * 2.5);
-          nuclearWaveRing.position.set(mTarget.x, Math.max(0.6, mTarget.y + 0.6), mTarget.z);
+          nuclearWaveRing.position.set(hitPt.x, Math.max(0.6, hitPt.y + 0.6), hitPt.z);
           nuclearWaveRing.scale.setScalar(Math.max(1, front));
           nuclearWaveRing.material.opacity = Math.max(0, 1 - age / 2.0) * 0.65;
           impactPulse.material.opacity = 0;
         } else {
           const pulseScale = state.warhead === WarheadKind.Thermobaric ? 32 : state.warhead === WarheadKind.Focused ? 10 : 18;
-          impactPulse.position.set(mTarget.x, Math.max(0.6, mTarget.y + 0.6), mTarget.z);
+          impactPulse.position.set(hitPt.x, Math.max(0.6, hitPt.y + 0.6), hitPt.z);
           impactPulse.material.color.setHex(
             state.warhead === WarheadKind.Thermobaric ? 0xf97316 : state.warhead === WarheadKind.Focused ? 0x38bdf8 : 0xfb923c
           );
