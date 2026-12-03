@@ -575,7 +575,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
         const float traveled = travel * distance;
         Vec3 result = start + d * travel + right * lateralOffset(type, distance, travel, variation);
         const float arcFrac = std::isfinite(variation.arcScale) ? std::clamp((variation.arcScale - .3f) / 1.35f, 0.f, 1.f) : .5f;
-        const float cruiseSkim = 11.f + 4.f * arcFrac;
+        const float cruiseSkim = 16.f + 5.f * arcFrac;
         const float dropLen = start.y > cruiseSkim + 3.f ? (start.y - cruiseSkim) * 14.f : 0.f;
         const float settleLen = std::max(1.f, std::min(distance,
             std::max(std::min(start.y > cruiseSkim + 5.f ? 550.f : 220.f, distance * .35f), dropLen)));
@@ -602,11 +602,11 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
             skimProfileY = skimY + (target.y - skimY) * dive + bump;
         }
         // At short range (< ~900 m), blend from one clean low direct arc into the
-        // sea-skim + pop-up profile so close shots neither wobble nor level off.
+        // sea-skim + pop-up profile so close shots neither wobble nor dip into waves.
         const float directArcBase = start.y > target.y + 15.f
-            ? std::min(4.f, distance * .018f)
-            : std::clamp(distance * .045f, 3.5f, 12.f);
-        const float directArc = std::max(1.5f, directArcBase + (arcFrac - .5f) * 1.0f);
+            ? std::min(6.f, distance * .022f)
+            : std::clamp(distance * .055f, 9.f, 16.f);
+        const float directArc = std::max(3.f, directArcBase + (arcFrac - .5f) * 1.5f);
         const float directY = start.y + d.y * travel + 4.f * directArc * travel * (1.f - travel);
         const float skimBlendU = std::clamp((distance - 350.f) / 600.f, 0.f, 1.f);
         const float skimBlend = skimBlendU * skimBlendU * (3.f - 2.f * skimBlendU);

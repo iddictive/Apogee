@@ -68,6 +68,17 @@ int main()
         assert(-delta.y > 0.5f * horiz);
     }
 
+    // Zircon sea-skimming cruise clears ordinary swells while remaining low
+    {
+        const float dur = bm::duration(bm::Type::Zircon, start, target, var);
+        const bm::Vec3 pMid = bm::position(bm::Type::Zircon, start, target, 0.50f, dur, var);
+        assert(pMid.y >= 15.f && pMid.y <= 25.f);
+        const bm::Vec3 closeTarget{0.f, 4.f, 450.f};
+        const float closeDur = bm::duration(bm::Type::Zircon, start, closeTarget, var);
+        const bm::Vec3 pCloseMid = bm::position(bm::Type::Zircon, start, closeTarget, 0.50f, closeDur, var);
+        assert(pCloseMid.y >= 12.f);
+    }
+
     // Evasion selector
     {
         bm::evasion::State state;
