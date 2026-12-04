@@ -170,4 +170,4 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
 }
 }
 
-namespace ballistic_missiles::intercept { using namespace storm::air_intercept; }
+namespace apogee::intercept { using namespace storm::air_intercept; }

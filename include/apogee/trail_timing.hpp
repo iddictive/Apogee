@@ -17,4 +17,4 @@ inline ObservedTrailSpan observedTrailSpan(float frameSeconds, unsigned steps, u
 
 }
 
-namespace ballistic_missiles::trail { using namespace storm_metal; }
+namespace apogee::trail { using namespace storm_metal; }

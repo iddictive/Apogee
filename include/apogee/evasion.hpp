@@ -128,4 +128,4 @@ inline Result select(State &state, const Input &in, std::span<const Threat> thre
 }
 }
 
-namespace ballistic_missiles::evasion { using namespace storm::ship::phonk::evasion; }
+namespace apogee::evasion { using namespace storm::ship::phonk::evasion; }

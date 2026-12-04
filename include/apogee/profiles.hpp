@@ -837,4 +837,4 @@ template<class Emit> inline void geometry(Type type, Emit emit)
 
 }
 
-namespace ballistic_missiles { using namespace storm::ship::phonk::missile; }
+namespace apogee { using namespace storm::ship::phonk::missile; }

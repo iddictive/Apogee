@@ -1,11 +1,11 @@
-#include <ballistic_missiles/missiles.hpp>
+#include <apogee/missiles.hpp>
 
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
-namespace bm = ballistic_missiles;
+namespace bm = apogee;
 
 static bool isFinite(bm::Vec3 v)
 {
@@ -277,6 +277,6 @@ int main()
         assert(span.duration > 0.f && span.endLag > 0.f);
     }
 
-    std::printf("All ballistic_missiles tests passed.\n");
+    std::printf("All apogee tests passed.\n");
     return 0;
 }

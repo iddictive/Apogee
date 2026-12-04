@@ -1235,12 +1235,12 @@ document.getElementById('btn-obj').onclick = () => {
 document.getElementById('btn-cpp').onclick = async () => {
   const meta = TYPE_META.find((m) => m.id === state.type);
   const snippet =
-`ballistic_missiles::FlightVariation var{};
+`apogee::FlightVariation var{};
 var.configuredSpeed = ${state.configuredSpeed.toFixed(2)}f;
 var.configuredAcceleration = ${state.configuredAcceleration.toFixed(2)}f;
 var.arcScale = ${state.arcScale.toFixed(2)}f;
 var.arcPattern = ${state.arcPattern}u;
-const float dur = ballistic_missiles::duration(ballistic_missiles::Type::${meta.name}, start, target, var);`;
+const float dur = apogee::duration(apogee::Type::${meta.name}, start, target, var);`;
   try {
     await navigator.clipboard.writeText(snippet);
     const toast = document.getElementById('copy-toast');

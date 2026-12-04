@@ -1,11 +1,11 @@
-#include <ballistic_missiles/missiles.hpp>
+#include <apogee/missiles.hpp>
 
 #include <cstdio>
 #include <vector>
 
 int main()
 {
-    namespace bm = ballistic_missiles;
+    namespace bm = apogee;
 
     const bm::Vec3 start{0.f, 12.f, 0.f};
     const bm::Vec3 target{0.f, 0.f, 3500.f};
@@ -23,7 +23,7 @@ int main()
     };
     const char *names[] = {"Kinzhal", "Kalibr", "Oreshnik", "Zircon", "Shtorm", "Patriot", "Pantsir"};
 
-    std::printf("=== Ballistic Missiles Trajectory Summary (range = 3500 m) ===\n");
+    std::printf("=== Apogee Trajectory Summary (range = 3500 m) ===\n");
     for (int i = 0; i < 7; ++i) {
         const float dur = bm::duration(types[i], start, target, variation);
         const bm::Vec3 mid = bm::position(types[i], start, target, 0.5f, dur, variation);
