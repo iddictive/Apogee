@@ -197,27 +197,36 @@ int main()
             0.f, 20.f, 100.f, 0.f, -20.f, 300.f, 0.f, 4.f, 200.f, 0.f, 200.f, 100.f, false);
         assert(!pointBlank.ready);
 
-        // Zircon must crest early and dive monotonically onto target (no late hump in front of ship)
+        // Zircon must hold flat sea-skim cruise without any late terminal upward hump,
+        // pitch gently downward onto the target, and climb smoothly for uphill island targets.
         const bm::Vec3 zs{0.f, 8.f, 0.f}, zt{0.f, 0.f, 3200.f};
         const float zdur = bm::duration(bm::Type::Zircon, zs, zt);
-        float zApexY = -1e9f, zApexRem = 0.f, zApexT = 0.f;
-        int zApexIdx = 0;
         constexpr int zSteps = 400;
         bm::Vec3 zPts[zSteps + 1];
+        float zMaxY = -1e9f;
         for (int i = 0; i <= zSteps; ++i) {
             zPts[i] = bm::position(bm::Type::Zircon, zs, zt, float(i) / float(zSteps), zdur);
-            if (zPts[i].y > zApexY) {
-                zApexY = zPts[i].y;
-                zApexRem = zt.z - zPts[i].z;
-                zApexT = zdur * float(i) / float(zSteps);
-                zApexIdx = i;
-            }
+            zMaxY = std::max(zMaxY, zPts[i].y);
         }
-        assert(zApexRem >= 1000.f);
-        assert((zdur - zApexT) >= 0.45f);
-        for (int i = zApexIdx + 1; i <= zSteps; ++i) {
+        assert(zMaxY <= 27.f);
+        for (int i = zSteps / 2; i <= zSteps; ++i) {
             assert(zPts[i].y <= zPts[i - 1].y + 1e-3f);
         }
+        // Horizontal/shallow approach into a steep island cliff opens cleanly along 3D projection
+        bm::warheads::ClusterSurfaceProjection cliffHit{true, true, true, 0.22f, 0.f, 32.f, 1200.f};
+        const auto cliffOpen = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 32.f, 800.f, 0.f, 0.f, 1800.f, 0.f, 35.f, 1210.f, 0.f, 1210.f, 800.f, false, cliffHit);
+        assert(cliffOpen.ready && cliffOpen.surfaceProjected);
+        // Ship target in front of a more distant cliff resolves to the ship floor first (not cliff behind)
+        bm::warheads::ClusterSurfaceProjection cliffBehind{true, true, false, 0.45f, 0.f, 10.f, 1250.f};
+        const auto shipInFront = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 55.f, 900.f, 0.f, -350.f, 1100.f, 0.f, 2.f, 1050.f, 0.f, 1050.f, 900.f, false, cliffBehind);
+        assert(shipInFront.ready && !shipInFront.surfaceProjected);
+        // Intermediate island ridge far short of distant aim without imminent carrier crash must not dump early
+        bm::warheads::ClusterSurfaceProjection distantRidge{true, true, false, 0.45f, 0.f, 30.f, 1400.f};
+        const auto overRidge = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 45.f, 800.f, 0.f, 40.f, 1200.f, 0.f, 0.f, 3200.f, 0.f, 3200.f, 800.f, false, distantRidge);
+        assert(!overRidge.ready);
     }
 
     // Reentry heating, guidance turn, and trail timing

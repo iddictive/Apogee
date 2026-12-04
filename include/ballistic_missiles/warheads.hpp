@@ -71,18 +71,33 @@ inline bool canOpenCluster(float height, float speedSquared, float verticalSpeed
            clusterFallSeconds(height, verticalSpeed) >= clusterMinOpenFallSeconds;
 }
 
+struct ClusterSurfaceProjection
+{
+    bool hasHit = false;
+    bool isLand = false;
+    bool carrierImminent = false;
+    float hitSeconds = 0.f;
+    float hitX = 0.f;
+    float hitY = 0.f;
+    float hitZ = 0.f;
+};
+
 struct ClusterReleaseCheck
 {
     bool ready = false;
+    bool surfaceProjected = false;
     float fallSeconds = 0.f;
     float fallTravel = 0.f;
     float missDistance = 0.f;
+    float impactX = 0.f;
+    float impactY = 0.f;
+    float impactZ = 0.f;
 };
 
 // Unified physics-driven automatic cluster release evaluator for all missile types.
-// No per-missile hardcoded release radii: a carrier opens once it is armed, fast enough,
-// past its climb and closing on the target inside [clusterMinOpenFallSeconds, clusterMaxOpenFallSeconds],
-// and its unguided ballistic landing point aligns stably with the target aim point.
+// Evaluates both horizontal water/target-floor fall AND forward 3D ballistic projection
+// onto elevated/sloped terrain (islands, cliffs), so shallow/perpendicular mountain
+// strikes open cleanly onto the projected rock surface instead of slamming unopened.
 inline ClusterReleaseCheck evaluateAutoClusterRelease(
     float px, float py, float pz,
     float vx, float vy, float vz,
@@ -90,16 +105,16 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     float floorY,
     float flightDistance,
     float traveledDistance,
-    bool bypassArmRange = false)
+    bool bypassArmRange = false,
+    ClusterSurfaceProjection surface = {})
 {
     ClusterReleaseCheck out{};
     const float speedSq = vx * vx + vy * vy + vz * vz;
     if (!canOpenManualCluster(speedSq)) return out;
     const float speed = std::sqrt(speedSq);
-    const float effectiveFloor = std::max(floorY, ay);
-    const float h = py - effectiveFloor;
-    if (!std::isfinite(h) || h < clusterMinOpenHeight) return out;
-    if (!bypassArmRange && h < 120.f &&
+    const float seaClearance = py - floorY;
+    if (!std::isfinite(seaClearance) || seaClearance < 4.f) return out;
+    if (!bypassArmRange && seaClearance < 120.f &&
         (flightDistance < clusterMinArmRange || traveledDistance < clusterMinArmTraveled))
         return out;
 
@@ -107,40 +122,92 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     const float distSq = dx * dx + dy * dy + dz * dz;
     if (!std::isfinite(distSq) || distSq <= 1.f) return out;
     const float dist = std::sqrt(distSq);
-    // Must be actively descending toward the target: releasing while level or
-    // climbing (e.g. Zircon riding up its pop-up crest) sends unguided submunitions
-    // sailing kilometers past the target.
-    if (dx * vx + dy * vy + dz * vz <= 0.f) return out;
-    if (h > 60.f ? (vy > -speed * .12f) : (vy >= -.5f)) return out;
 
-    // Evaluate at the TRUE unguided surface impact time fallSec (never a fake slant-range
-    // shortcut): submunitions only stop when they actually reach floorY.
-    const float fallSec = clusterFallSeconds(h, vy);
-    const float maxFallSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * h) / speed);
-    if (!std::isfinite(fallSec) || fallSec < clusterMinOpenFallSeconds || fallSec > maxFallSec)
+    // 1) Standard downward fall to horizontal effectiveFloor = max(floorY, ay)
+    bool floorReady = false;
+    float floorFallSec = 0.f;
+    float floorTravel = 0.f;
+    float floorMissDist = 0.f;
+    float floorLandX = ax;
+    float floorLandZ = az;
+    const float effectiveFloor = std::max(floorY, ay);
+    const float h = py - effectiveFloor;
+    const bool closingOnTarget = (dx * vx + dy * vy + dz * vz) > 0.f;
+    if (closingOnTarget && std::isfinite(h) && h >= clusterMinOpenHeight &&
+        (h > 60.f ? (vy <= -speed * .12f) : (vy < -.5f))) {
+        const float fallSec = clusterFallSeconds(h, vy);
+        const float maxFallSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * h) / speed);
+        if (std::isfinite(fallSec) && fallSec >= clusterMinOpenFallSeconds && fallSec <= maxFallSec) {
+            const float travel = dragTravelTime(clusterAirDrag, fallSec);
+            if (std::isfinite(travel) && travel > .01f && speed * travel >= clusterMinOpenCarry) {
+                const float landX = px + vx * travel;
+                const float landZ = pz + vz * travel;
+                const float missDist = std::hypot(ax - landX, az - landZ);
+                const float vCorr = missDist / travel;
+                const float timeFrac = std::clamp((fallSec - .12f) / (clusterMaxOpenFallSeconds - .12f), 0.f, 1.f);
+                const float maxMissRatio = .42f - .28f * timeFrac;
+                const float maxMissMeters = std::min(160.f, std::max(36.f, dist * maxMissRatio));
+                const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.38f - .20f * timeFrac) * speed;
+                if (missDist <= maxMissMeters && vCorr <= maxCorrSpeed) {
+                    floorReady = true;
+                    floorFallSec = fallSec;
+                    floorTravel = travel;
+                    floorMissDist = missDist;
+                    floorLandX = landX;
+                    floorLandZ = landZ;
+                }
+            }
+        }
+    }
+
+    // 2) 3D Terrain surface projection along submunition ballistic trajectory
+    bool projReady = false;
+    float projTravel = 0.f;
+    float projMiss3D = 0.f;
+    if (surface.hasHit && surface.isLand && std::isfinite(surface.hitSeconds) &&
+        surface.hitSeconds >= clusterMinOpenFallSeconds) {
+        const float sx = surface.hitX - px, sy = surface.hitY - py, sz = surface.hitZ - pz;
+        const float projDist = std::sqrt(sx * sx + sy * sy + sz * sz);
+        const float effectiveClearance = std::max(seaClearance, projDist * .35f);
+        const float maxProjSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * effectiveClearance) / speed);
+        if (surface.hitSeconds <= maxProjSec && (sx * vx + sy * vy + sz * vz) > 0.f) {
+            projTravel = dragTravelTime(clusterAirDrag, surface.hitSeconds);
+            if (std::isfinite(projTravel) && projTravel > .01f && speed * projTravel >= clusterMinOpenCarry) {
+                projMiss3D = std::sqrt((surface.hitX - ax) * (surface.hitX - ax) +
+                                       (surface.hitY - ay) * (surface.hitY - ay) +
+                                       (surface.hitZ - az) * (surface.hitZ - az));
+                const float maxTerrainMiss = std::max(140.f, dist * .45f);
+                const bool nearAim = projMiss3D <= maxTerrainMiss;
+                const bool imminent = surface.carrierImminent && surface.hitSeconds <= std::min(.28f, maxProjSec);
+                if (nearAim || imminent) projReady = true;
+            }
+        }
+    }
+
+    // Pick whichever genuine physical contact happens first (e.g. a ship in front of
+    // a cliff uses floorReady; an island cliff/slope rising before water uses projReady).
+    if (projReady && (!floorReady || surface.hitSeconds <= floorFallSec + .02f)) {
+        out.ready = true;
+        out.surfaceProjected = true;
+        out.fallSeconds = surface.hitSeconds;
+        out.fallTravel = projTravel;
+        out.missDistance = projMiss3D;
+        out.impactX = surface.hitX;
+        out.impactY = surface.hitY;
+        out.impactZ = surface.hitZ;
         return out;
-    const float travel = dragTravelTime(clusterAirDrag, fallSec);
-    if (!std::isfinite(travel) || travel <= .01f || speed * travel < clusterMinOpenCarry)
+    }
+    if (floorReady) {
+        out.ready = true;
+        out.surfaceProjected = false;
+        out.fallSeconds = floorFallSec;
+        out.fallTravel = floorTravel;
+        out.missDistance = floorMissDist;
+        out.impactX = floorLandX;
+        out.impactY = effectiveFloor;
+        out.impactZ = floorLandZ;
         return out;
-
-    // Predict the EXACT horizontal landing center of the unguided submunition cloud
-    // when it hits effectiveFloor, and verify it actually lands on the target.
-    const float landX = px + vx * travel;
-    const float landZ = pz + vz * travel;
-    const float missDist = std::hypot(ax - landX, az - landZ);
-    const float vCorr = missDist / travel;
-
-    // Strict landing accuracy: submunitions must genuinely impact the target footprint
-    // without relying on huge artificial velocity corrections or overshooting past it.
-    const float timeFrac = std::clamp((fallSec - .12f) / (clusterMaxOpenFallSeconds - .12f), 0.f, 1.f);
-    const float maxMissRatio = .42f - .28f * timeFrac;          // 0.42 near -> 0.14 far
-    const float maxMissMeters = std::min(160.f, std::max(36.f, dist * maxMissRatio));
-    const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.38f - .20f * timeFrac) * speed;
-
-    out.fallSeconds = fallSec;
-    out.fallTravel = travel;
-    out.missDistance = missDist;
-    out.ready = (missDist <= maxMissMeters && vCorr <= maxCorrSpeed);
+    }
     return out;
 }
 
