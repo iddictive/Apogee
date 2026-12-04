@@ -577,53 +577,42 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
         const float traveled = travel * distance;
         Vec3 result = start + d * travel + right * lateralOffset(type, distance, travel, variation);
         const float arcFrac = std::isfinite(variation.arcScale) ? std::clamp((variation.arcScale - .3f) / 1.35f, 0.f, 1.f) : .5f;
-        const float cruiseSkim = 16.f + 5.f * arcFrac;
-        const float dropLen = start.y > cruiseSkim + 3.f ? (start.y - cruiseSkim) * 14.f : 0.f;
-        const float settleLen = std::max(1.f, std::min(distance,
-            std::max(std::min(start.y > cruiseSkim + 5.f ? 550.f : 220.f, distance * .35f), dropLen)));
+        // Low hypersonic sea-skimming cruise (22-26 m above water) with zero terminal
+        // upward pop-up hump: smooth boost settle, flat skim, then shallow monotonic dive.
+        const float cruiseSkim = 22.f + 4.f * arcFrac;
+        const float settleLen = std::max(1.f, std::min(distance * .42f,
+            std::max(240.f, std::abs(cruiseSkim - start.y) * 14.f)));
         const float settle = std::clamp(traveled / settleLen, 0.f, 1.f);
         const float sSmooth = settle * settle * settle * (10.f - 15.f * settle + 6.f * settle * settle);
         const float skimY = start.y + (cruiseSkim - start.y) * sSmooth;
-        const float climbNeeded = std::max(0.f, target.y - skimY);
-        // Start the terminal pop-up early enough for hypersonic speed so the missile
-        // crests well before the target and executes a long, steady straight dive
-        // (instead of a late hump right in front of the ship).
-        float popLen = std::min(distance * .68f, 2100.f);
-        if (climbNeeded > 15.f) {
-            popLen = std::max(popLen, std::min(distance * .85f, 2100.f + climbNeeded * 12.f));
+        float diveLen = std::min(distance * .52f, 520.f);
+        if (start.y > target.y + 15.f) {
+            diveLen = std::max(diveLen, std::min(distance * .65f, (start.y - target.y) * 12.f));
         }
-        const float popRange = std::clamp((distance - 350.f) / 1050.f, 0.f, 1.f);
-        const float popScale = popRange * popRange * (3.f - 2.f * popRange);
-        const float basePop = climbNeeded >= 30.f ? (22.f + 6.f * arcFrac) : (38.f + 12.f * arcFrac);
-        const float popAmp = std::min(basePop * popScale, popLen * .036f);
-        const float apexY = std::max(skimY, target.y) + popAmp;
         const float rem = distance - traveled;
-        float skimProfileY = skimY;
-        if (rem < popLen && popLen > 1.f) {
-            const float u = 1.f - rem / popLen;
-            constexpr float uPeak = .36f;
-            if (u <= uPeak) {
-                // C1-smooth climb from sea-skim cruise to early pop-up crest.
-                const float w = u / uPeak;
-                const float s = w * w * (3.f - 2.f * w);
-                skimProfileY = skimY + (apexY - skimY) * s;
-            } else {
-                // C1-smooth pitch-over from crest into a steady straight terminal dive onto target.y.
-                const float w = (u - uPeak) / (1.f - uPeak);
-                constexpr float kPitch = .28f;
-                const float denom = 1.f - .5f * kPitch;
-                const float diveFrac = w < kPitch ? (.5f * w * w / kPitch) / denom : (w - .5f * kPitch) / denom;
-                skimProfileY = apexY + (target.y - apexY) * diveFrac;
-            }
+        float flatProfileY = skimY;
+        if (rem < diveLen && diveLen > 1.f) {
+            const float w = 1.f - rem / diveLen;
+            // C1-smooth pitch-over from cruise altitude into a steady downward glide onto target.y.
+            constexpr float kPitch = .35f;
+            const float denom = 1.f - .5f * kPitch;
+            const float diveFrac = w < kPitch ? (.5f * w * w / kPitch) / denom : (w - .5f * kPitch) / denom;
+            flatProfileY = skimY + (target.y - skimY) * diveFrac;
         }
-        // At short range (< ~850 m), blend from one clean low direct arc into the
-        // sea-skim + early pop-up profile so close shots neither wobble nor dip into waves.
+        // When shooting uphill toward an elevated island or fort, climb smoothly along the
+        // chord with a gentle upper arch instead of dipping to sea level and spiking up late.
+        const float uphillArch = std::min(38.f, std::max(12.f, distance * .014f)) + (arcFrac - .5f) * 2.f;
+        const float uphillY = start.y + d.y * travel + 4.f * uphillArch * travel * (1.f - travel);
+        const float uphillU = std::clamp((target.y - (cruiseSkim - 4.f)) / 16.f, 0.f, 1.f);
+        const float uphillBlend = uphillU * uphillU * (3.f - 2.f * uphillU);
+        const float skimProfileY = flatProfileY + (uphillY - flatProfileY) * uphillBlend;
+        // At short range (< ~750 m), blend from one clean low direct arc into the sea-skim profile.
         const float directArcBase = start.y > target.y + 15.f
             ? std::min(6.f, distance * .022f)
-            : std::clamp(distance * .045f, 11.f, 22.f);
-        const float directArc = std::max(3.f, directArcBase + (arcFrac - .5f) * 2.f);
+            : std::clamp(distance * .045f, 11.f, 16.f);
+        const float directArc = std::max(3.f, directArcBase + (arcFrac - .5f) * 1.5f);
         const float directY = start.y + d.y * travel + 4.f * directArc * travel * (1.f - travel);
-        const float skimBlendU = std::clamp((distance - 300.f) / 550.f, 0.f, 1.f);
+        const float skimBlendU = std::clamp((distance - 300.f) / 450.f, 0.f, 1.f);
         const float skimBlend = skimBlendU * skimBlendU * (3.f - 2.f * skimBlendU);
         result.y = directY + (skimProfileY - directY) * skimBlend;
         return result;
