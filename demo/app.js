@@ -1023,12 +1023,9 @@ bindSlider('ctrl-miss', 'val-miss', 'missChance', (v) => `${Math.round(v)}%`);
 
 const setTimeScale = (v) => {
   state.timeScale = v;
-  document.getElementById('ctrl-timescale').value = v;
-  document.getElementById('val-timescale').textContent = `${v.toFixed(2)}×`;
   document.getElementById('ctrl-quick-speed').value = v;
   document.getElementById('val-quick-speed').textContent = `${v.toFixed(1)}×`;
 };
-document.getElementById('ctrl-timescale').oninput = (e) => setTimeScale(parseFloat(e.target.value));
 document.getElementById('ctrl-quick-speed').oninput = (e) => setTimeScale(parseFloat(e.target.value));
 
 bindSlider('ctrl-tier', 'val-tier', 'nuclearTier', (v) => `${Math.round(v)}×`);
