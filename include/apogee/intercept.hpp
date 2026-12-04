@@ -184,4 +184,4 @@ Result find(const std::vector<Interceptor> &interceptors, const std::vector<Body
 }
 }
 
-namespace ballistic_missiles::intercept { using namespace storm::air_intercept; }
+namespace apogee::intercept { using namespace storm::air_intercept; }

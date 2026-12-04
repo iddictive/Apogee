@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace ballistic_missiles::reentry
+namespace apogee::reentry
 {
 // Visual response to aerodynamic load, not a physical temperature model.
 inline float advanceHeat(float heat, Vec3 velocity, float altitude, float dt, bool carrier)

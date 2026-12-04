@@ -292,4 +292,4 @@ inline float nuclearFireStrength(const NuclearYield &yield, float distance)
 }
 }
 
-namespace ballistic_missiles::warheads { using namespace storm::ship::phonk; }
+namespace apogee::warheads { using namespace storm::ship::phonk; }

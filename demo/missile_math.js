@@ -1,4 +1,4 @@
-// Exact 1:1 JavaScript port of include/ballistic_missiles/profiles.hpp
+// Exact 1:1 JavaScript port of include/apogee/profiles.hpp
 // Used by the interactive web demo to mirror the C++17 simulation & procedural geometry.
 
 export const Type = Object.freeze({
@@ -834,8 +834,8 @@ export function buildGeometryBuffers(type) {
 
 export function exportOBJ(type, name) {
   const { positions } = buildGeometryBuffers(type);
-  let out = `# Ballistic Missiles - Procedural 3D Model (${name})\n`;
-  out += `# Generated from ballistic_missiles::geometry()\n`;
+  let out = `# Apogee - Procedural 3D Model (${name})\n`;
+  out += `# Generated from apogee::geometry()\n`;
   for (let i = 0; i < positions.length; i += 3) {
     out += `v ${positions[i].toFixed(4)} ${positions[i + 1].toFixed(4)} ${positions[i + 2].toFixed(4)}\n`;
   }
