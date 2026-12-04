@@ -229,6 +229,40 @@ int main()
         assert(!overRidge.ready);
     }
 
+    // Launch speeds and early boost profiles must stay invariant across firing ranges
+    // and curve patterns for every offensive missile type (including Oreshnik and Kinzhal).
+    {
+        const bm::Type launchTypes[] = {
+            bm::Type::Oreshnik, bm::Type::Kinzhal, bm::Type::Shtorm, bm::Type::Kalibr, bm::Type::Zircon
+        };
+        const float launchRanges[] = {600.f, 1500.f, 2600.f, 3500.f, 5000.f, 7000.f, 12000.f, 18000.f};
+        for (bm::Type type : launchTypes) {
+            for (unsigned pattern : {0u, 1u}) {
+                if (pattern != 0u && type != bm::Type::Kinzhal) continue;
+                float minEarly = 1e9f, maxEarly = -1e9f;
+                float prevDur = 0.f;
+                for (float range : launchRanges) {
+                    bm::FlightVariation lv{};
+                    lv.approachSeed = 12345u;
+                    lv.arcScale = type == bm::Type::Oreshnik ? 1.65f : 1.0f;
+                    lv.arcPattern = pattern;
+                    const bm::Vec3 ls{0.f, 2.f, 0.f}, lt{range, 2.f, 0.f};
+                    const float ldur = bm::duration(type, ls, lt, lv);
+                    if (prevDur > 0.f) assert(ldur >= prevDur - 1e-3f);
+                    if (range >= 1500.f) prevDur = ldur;
+                    const float dt = 0.05f;
+                    const float probeAt = type == bm::Type::Kalibr ? 0.0f : 0.8f;
+                    const bm::Vec3 p0 = bm::position(type, ls, lt, probeAt / ldur, ldur, lv);
+                    const bm::Vec3 p1 = bm::position(type, ls, lt, (probeAt + dt) / ldur, ldur, lv);
+                    const float earlySpd = bm::magnitude(p1 - p0) / dt;
+                    minEarly = std::min(minEarly, earlySpd);
+                    maxEarly = std::max(maxEarly, earlySpd);
+                }
+                assert(maxEarly <= minEarly * 1.04f);
+            }
+        }
+    }
+
     // Reentry heating, guidance turn, and trail timing
     {
         float heat = 0.f;

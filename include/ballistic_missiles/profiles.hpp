@@ -321,6 +321,50 @@ inline float oreshnikParameter(const OreshnikCurve &c, float fraction)
     }
     return float(u);
 }
+// Parameterize arched 3D ballistic paths by true arc length so launch speed
+// and acceleration depend only on time since ignition, never target distance.
+inline double arcCurveSpeed(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation)
+{
+    const float uf = float(u);
+    const float eps = 1.e-3f;
+    const float u0 = std::max(0.f, uf - eps), u1 = std::min(1.f, uf + eps);
+    const float span = std::max(1.e-5f, u1 - u0);
+    const float a0 = arcProgress(type, u0, variation, horizontal);
+    const float a1 = arcProgress(type, u1, variation, horizontal);
+    const Vec3 p0 = d * u0 + Vec3{0.f, 4.f * altitude * a0 * (1.f - a0), 0.f} + right * lateralOffset(type, horizontal, u0, variation);
+    const Vec3 p1 = d * u1 + Vec3{0.f, 4.f * altitude * a1 * (1.f - a1), 0.f} + right * lateralOffset(type, horizontal, u1, variation);
+    return double(magnitude(p1 - p0)) / double(span);
+}
+inline double arcCurveLength(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation)
+{
+    constexpr double x[] = {.1834346424956498, .5255324099163290, .7966664774136267, .9602898564975363};
+    constexpr double w[] = {.3626837833783620, .3137066458778873, .2223810344533745, .1012285362903763};
+    double length = 0.;
+    for (unsigned panel = 0; panel < 4; ++panel) {
+        const double midpoint = u * (double(panel) + .5) * .25, half = u * .125;
+        for (unsigned i = 0; i < 4; ++i)
+            length += half * w[i] * (arcCurveSpeed(type, d, right, horizontal, altitude, midpoint - half*x[i], variation) +
+                                     arcCurveSpeed(type, d, right, horizontal, altitude, midpoint + half*x[i], variation));
+    }
+    return length;
+}
+inline float arcCurveParameter(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, float fraction, FlightVariation variation)
+{
+    if (fraction <= 0.f || fraction >= 1.f) return fraction;
+    const double length = arcCurveLength(type, d, right, horizontal, altitude, 1., variation);
+    if (length <= .001) return fraction;
+    const double desired = length * fraction;
+    double lo = 0., hi = 1., u = fraction;
+    for (unsigned i = 0; i < 8; ++i) {
+        const double error = arcCurveLength(type, d, right, horizontal, altitude, u, variation) - desired;
+        if (std::abs(error) <= length * 1.e-6) break;
+        if (error < 0.) lo = u; else hi = u;
+        const double derivative = arcCurveSpeed(type, d, right, horizontal, altitude, u, variation);
+        const double next = derivative > .001 ? u - error / derivative : (lo + hi) * .5;
+        u = next > lo && next < hi ? next : (lo + hi) * .5;
+    }
+    return float(u);
+}
 // Arcade drag: approximate density along arc length with a bounded quadratic
 // fitted to endpoint heights and an estimated midpoint. This is a time warp, not a
 // force integration; in particular it does not model v^2 drag or gravity.
@@ -409,65 +453,26 @@ inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variat
     }
     const auto p = profile(type);
     const float altitude = arcAltitude(type, horizontal, variation);
-    // Approximate the actual 3D curve at launch, including its chosen arc and lateral approach.
-    // A separate derivative bound limits instantaneous 3D speed without
-    // treating the steepest part of the trajectory as the entire path.
-    float distance = 0.f;
-    float maxLatSlope = 0.f;
-    Vec3 previous{0.f, 0.f, 0.f};
-    for (unsigned i = 1; i <= 24; ++i) {
-        const float u = float(i) / 24.f;
-        const float lat = lateralOffset(type, horizontal, u, variation);
-        const float prevLat = lateralOffset(type, horizontal, float(i - 1) / 24.f, variation);
-        maxLatSlope = std::max(maxLatSlope, std::abs(lat - prevLat) * 24.f);
-        if (type == Type::Oreshnik) continue;
-        const float arc = arcProgress(type, u, variation, horizontal);
-        const Vec3 point = d*u + Vec3{0.f, 4.f*altitude*arc*(1.f-arc), 0.f} + right * lat;
-        distance += magnitude(point - previous);
-        previous = point;
-    }
     float cruiseSpeed = variedCruise(type, variation);
-    float oreshnikTurnCap = std::numeric_limits<float>::infinity();
+    float distance = 0.f;
     if (type == Type::Oreshnik) {
         const auto curve = oreshnikCurve(horizontal, d.y, altitude, variation);
         const double baseLen = oreshnikLength(curve, 1.);
-        distance = float(std::hypot(baseLen, double(maxLatSlope * .5f)));
-        if (variation.approachSeed != 0 && horizontal > 10.f) {
-            constexpr float pi = 3.14159265358979323846f;
-            const float fx = horizontal > .001f ? d.x / horizontal : 1.f;
-            const float fz = horizontal > .001f ? d.z / horizontal : 0.f;
-            float full3d = 0.f;
-            Vec3 prevO{0.f, 0.f, 0.f};
-            for (unsigned i = 1; i <= 24; ++i) {
-                const float u = float(i) / 24.f;
-                const float lat = curve.loopWidth * std::sin(pi * u) + lateralOffset(type, horizontal, u, variation);
-                const float sweep = -curve.loopSweep * std::sin(2.f * pi * u);
-                const Vec3 pt{d.x * u + fx * sweep + right.x * lat,
-                              d.y * u + 4.f * curve.altitude * u * (1.f - u),
-                              d.z * u + fz * sweep + right.z * lat};
-                full3d += magnitude(pt - prevO);
-                prevO = pt;
-            }
-            distance = std::max(distance, full3d);
-        }
-        distance *= oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1.f);
+        distance = float(baseLen) * oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1.f);
         // The final time-warp slope grows by at most this factor; reserve it
         // in the cruise cap instead of allowing descent to exceed that cap.
         cruiseSpeed /= 1.f + oreshnikDescentBias;
-        // Bound turning acceleration at the apex without throttling launch
-        // acceleration on short flights that never reach the turn-speed cap.
-        const double radius = oreshnikMinimumRadius(curve);
-        const float turnAcceleration = 10000.f * settingScale(variation.configuredAcceleration);
-        if (std::isfinite(radius)) oreshnikTurnCap = float(std::sqrt(std::max(0., radius * turnAcceleration)));
+    } else if (type == Type::Zircon) {
+        Vec3 previous{0.f, 0.f, 0.f};
+        for (unsigned i = 1; i <= 24; ++i) {
+            const float u = float(i) / 24.f;
+            const float lat = lateralOffset(type, horizontal, u, variation);
+            const Vec3 point = d*u + right * lat;
+            distance += magnitude(point - previous);
+            previous = point;
+        }
     } else {
-        const float kinzhalBlend = type == Type::Kinzhal ? kinzhalPatternBlend(horizontal) : 0.f;
-        const float patternFactor = type == Type::Kinzhal && variation.arcPattern == 1 ? (1.f + 2.f * kinzhalBlend) :
-                                    type == Type::Kinzhal && variation.arcPattern == 2 ? (1.f + kinzhalBlend) : 1.f;
-        const float arcSlope = 4.f * altitude * patternFactor;
-        const float slopeBound = std::sqrt(horizontal*horizontal + maxLatSlope*maxLatSlope + (std::abs(d.y) + arcSlope)*(std::abs(d.y) + arcSlope));
-        const float speedLimit = trajectorySpeedLimit(type) *
-                                 flightScale(variation.speedScale) * settingScale(variation.configuredSpeed);
-        distance = std::max(distance, slopeBound * variedCruise(type, variation) / speedLimit);
+        distance = float(arcCurveLength(type, d, right, horizontal, altitude, 1., variation));
     }
     const float ramp = variedRamp(type, variation), initial = variedInitial(type, variation);
     const auto solveFlight = [ramp, initial](float dist, float speed) {
@@ -484,12 +489,6 @@ inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variat
         return flight;
     };
     float flight = solveFlight(distance, cruiseSpeed);
-    if (type == Type::Oreshnik && std::isfinite(oreshnikTurnCap) && oreshnikTurnCap < cruiseSpeed) {
-        const float uEnd = std::clamp(flight / std::max(.001f, ramp), 0.f, 1.f);
-        const float peakNominalSpeed = cruiseSpeed * (initial + (1.f - initial) * (3.f * uEnd * uEnd - 2.f * uEnd * uEnd * uEnd));
-        if (peakNominalSpeed > oreshnikTurnCap)
-            flight = solveFlight(distance, oreshnikTurnCap);
-    }
     if (type == Type::Oreshnik)
         flight = flight < 1.2f ? (std::sqrt(1.f + 20.f * flight) - 1.f) * .5f : flight + .8f;
     return std::max(p.minDuration, flight);
@@ -618,6 +617,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
         return result;
     }
     if (type != Type::Kalibr) {
+        travel = arcCurveParameter(type, d, right, distance, altitude, travel, variation);
         const float arc = arcProgress(type, travel, variation, distance);
         return start + d*travel + Vec3{0.f, 4.f*altitude*arc*(1.f-arc), 0.f} +
             right * lateralOffset(type, distance, travel, variation);

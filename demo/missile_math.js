@@ -375,6 +375,47 @@ function oreshnikParameter(c, fraction) {
   return u;
 }
 
+function arcCurveSpeed(type, d, right, horizontal, altitude, u, variation) {
+  const eps = 1e-3;
+  const u0 = Math.max(0, u - eps), u1 = Math.min(1, u + eps);
+  const span = Math.max(1e-5, u1 - u0);
+  const a0 = arcProgress(type, u0, variation, horizontal);
+  const a1 = arcProgress(type, u1, variation, horizontal);
+  const p0 = add(add(mul(d, u0), v3(0, 4 * altitude * a0 * (1 - a0), 0)), mul(right, lateralOffset(type, horizontal, u0, variation)));
+  const p1 = add(add(mul(d, u1), v3(0, 4 * altitude * a1 * (1 - a1), 0)), mul(right, lateralOffset(type, horizontal, u1, variation)));
+  return mag(sub(p1, p0)) / span;
+}
+
+function arcCurveLength(type, d, right, horizontal, altitude, u, variation) {
+  const x = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363];
+  const w = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
+  let length = 0;
+  for (let panel = 0; panel < 4; ++panel) {
+    const midpoint = u * (panel + 0.5) * 0.25, half = u * 0.125;
+    for (let i = 0; i < 4; ++i)
+      length += half * w[i] * (arcCurveSpeed(type, d, right, horizontal, altitude, midpoint - half * x[i], variation) +
+                               arcCurveSpeed(type, d, right, horizontal, altitude, midpoint + half * x[i], variation));
+  }
+  return length;
+}
+
+function arcCurveParameter(type, d, right, horizontal, altitude, fraction, variation) {
+  if (fraction <= 0 || fraction >= 1) return fraction;
+  const length = arcCurveLength(type, d, right, horizontal, altitude, 1, variation);
+  if (length <= 0.001) return fraction;
+  const desired = length * fraction;
+  let lo = 0, hi = 1, u = fraction;
+  for (let i = 0; i < 8; ++i) {
+    const error = arcCurveLength(type, d, right, horizontal, altitude, u, variation) - desired;
+    if (Math.abs(error) <= length * 1e-6) break;
+    if (error < 0) lo = u; else hi = u;
+    const derivative = arcCurveSpeed(type, d, right, horizontal, altitude, u, variation);
+    const next = derivative > 0.001 ? u - error / derivative : (lo + hi) * 0.5;
+    u = (next > lo && next < hi) ? next : (lo + hi) * 0.5;
+  }
+  return u;
+}
+
 const oreshnikDrag = 0.08;
 const oreshnikDescentBias = 0.08;
 
@@ -456,57 +497,23 @@ export function duration(type, start, target, variation = defaultVariation()) {
   const p = profile(type);
   const altitude = arcAltitude(type, horizontal, variation);
   let distance = 0;
-  let maxLatSlope = 0;
-  let previous = v3(0, 0, 0);
-  for (let i = 1; i <= 24; ++i) {
-    const u = i / 24;
-    const lat = lateralOffset(type, horizontal, u, variation);
-    const prevLat = lateralOffset(type, horizontal, (i - 1) / 24, variation);
-    maxLatSlope = Math.max(maxLatSlope, Math.abs(lat - prevLat) * 24);
-    if (type === Type.Oreshnik) continue;
-    const arc = arcProgress(type, u, variation, horizontal);
-    const point = add(add(mul(d, u), v3(0, 4 * altitude * arc * (1 - arc), 0)), mul(right, lat));
-    distance += mag(sub(point, previous));
-    previous = point;
-  }
   let cruiseSpeed = variedCruise(type, variation);
-  let oreshnikTurnCap = Infinity;
   if (type === Type.Oreshnik) {
     const curve = oreshnikCurve(horizontal, d.y, altitude, variation);
     const baseLen = oreshnikLength(curve, 1);
-    distance = Math.hypot(baseLen, maxLatSlope * 0.5);
-    if (variation.approachSeed !== 0 && horizontal > 10) {
-      const fx = horizontal > 0.001 ? d.x / horizontal : 1;
-      const fz = horizontal > 0.001 ? d.z / horizontal : 0;
-      let full3d = 0;
-      let prevO = v3(0, 0, 0);
-      for (let i = 1; i <= 24; ++i) {
-        const u = i / 24;
-        const lat = curve.loopWidth * Math.sin(Math.PI * u) + lateralOffset(type, horizontal, u, variation);
-        const sweep = -curve.loopSweep * Math.sin(2 * Math.PI * u);
-        const pt = v3(
-          d.x * u + fx * sweep + right.x * lat,
-          d.y * u + 4 * curve.altitude * u * (1 - u),
-          d.z * u + fz * sweep + right.z * lat
-        );
-        full3d += mag(sub(pt, prevO));
-        prevO = pt;
-      }
-      distance = Math.max(distance, full3d);
-    }
-    distance *= oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1);
+    distance = baseLen * oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1);
     cruiseSpeed /= 1 + oreshnikDescentBias;
-    const radius = oreshnikMinimumRadius(curve);
-    const turnAcceleration = 10000 * settingScale(variation.configuredAcceleration);
-    if (Number.isFinite(radius)) oreshnikTurnCap = Math.sqrt(Math.max(0, radius * turnAcceleration));
+  } else if (type === Type.Zircon) {
+    let previous = v3(0, 0, 0);
+    for (let i = 1; i <= 24; ++i) {
+      const u = i / 24;
+      const lat = lateralOffset(type, horizontal, u, variation);
+      const point = add(mul(d, u), mul(right, lat));
+      distance += mag(sub(point, previous));
+      previous = point;
+    }
   } else {
-    const kinzhalBlend = type === Type.Kinzhal ? kinzhalPatternBlend(horizontal) : 0;
-    const patternFactor = (type === Type.Kinzhal && variation.arcPattern === 1) ? (1 + 2 * kinzhalBlend) :
-                          (type === Type.Kinzhal && variation.arcPattern === 2) ? (1 + kinzhalBlend) : 1;
-    const arcSlope = 4 * altitude * patternFactor;
-    const slopeBound = Math.sqrt(horizontal * horizontal + maxLatSlope * maxLatSlope + (Math.abs(d.y) + arcSlope) * (Math.abs(d.y) + arcSlope));
-    const speedLimit = trajectorySpeedLimit(type) * flightScale(variation.speedScale) * settingScale(variation.configuredSpeed);
-    distance = Math.max(distance, slopeBound * variedCruise(type, variation) / speedLimit);
+    distance = arcCurveLength(type, d, right, horizontal, altitude, 1, variation);
   }
   const ramp = variedRamp(type, variation);
   const initial = variedInitial(type, variation);
@@ -524,11 +531,6 @@ export function duration(type, start, target, variation = defaultVariation()) {
     return flight;
   };
   let flight = solveFlight(distance, cruiseSpeed);
-  if (type === Type.Oreshnik && Number.isFinite(oreshnikTurnCap) && oreshnikTurnCap < cruiseSpeed) {
-    const uEnd = clamp(flight / Math.max(0.001, ramp), 0, 1);
-    const peakNominalSpeed = cruiseSpeed * (initial + (1 - initial) * (3 * uEnd * uEnd - 2 * uEnd * uEnd * uEnd));
-    if (peakNominalSpeed > oreshnikTurnCap) flight = solveFlight(distance, oreshnikTurnCap);
-  }
   if (type === Type.Oreshnik) {
     flight = flight < 1.2 ? (Math.sqrt(1 + 20 * flight) - 1) * 0.5 : flight + 0.8;
   }
@@ -640,6 +642,7 @@ export function position(type, start, target, t, flightDuration = 0, variation =
     return result;
   }
   if (type !== Type.Kalibr) {
+    travel = arcCurveParameter(type, d, right, distance, altitude, travel, variation);
     const arc = arcProgress(type, travel, variation, distance);
     return add(add(add(start, mul(d, travel)), v3(0, 4 * altitude * arc * (1 - arc), 0)), mul(right, lateralOffset(type, distance, travel, variation)));
   }
