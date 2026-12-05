@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Apogee — Interactive 3D Missile Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=10" />
+  <link rel="stylesheet" href="./style.css?v=15" />
   <script type="importmap">
     {
       "imports": {
@@ -18,19 +18,22 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Brand + Missile Selector -->
+    <!-- Top-Left: Brand + Compact Selector Trigger -->
     <header class="floating-top-left glass">
-      <div class="header-row">
-        <div class="title-group">
-          <span class="pill-badge">C++20</span>
-          <h1>Apogee</h1>
-        </div>
-        <a class="gh-link" href="https://github.com/iddictive/Apogee" target="_blank" rel="noopener" title="GitHub Repository">
-          GitHub ↗
-        </a>
+      <div class="title-group">
+        <span class="pill-badge">C++20</span>
+        <h1>Apogee</h1>
       </div>
-      <div id="type-grid" class="type-groups" role="tablist" aria-label="Missile type"></div>
-      <div id="type-role" class="type-subtitle"></div>
+      <span class="header-sep" aria-hidden="true"></span>
+      <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
+        <span id="type-picker-dot" class="dot"></span>
+        <span id="type-picker-name">Kinzhal</span>
+        <span class="picker-chev" aria-hidden="true">▾</span>
+      </button>
+      <span class="header-sep" aria-hidden="true"></span>
+      <a class="gh-link" href="https://github.com/iddictive/Apogee" target="_blank" rel="noopener" title="GitHub Repository">
+        GitHub ↗
+      </a>
     </header>
 
     <!-- Top-Right: Camera & Actions -->
@@ -48,18 +51,8 @@
           <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
         </label>
         <button id="btn-obj" class="icon-btn" title="Download 3D .OBJ mesh">↓ .OBJ</button>
-        <button id="btn-cpp" class="icon-btn" title="Copy C++ FlightVariation snippet">{} C++</button>
+        <button id="btn-cpp" class="icon-btn" title="Open C++20 FlightVariation snippet">{} C++</button>
       </div>
-      <div id="copy-toast" class="toast glass" hidden>Copied C++ config</div>
-    </div>
-
-    <!-- Bottom-Center: Fire Mode & Manual Aim Bar -->
-    <div class="floating-fire-bar glass" id="fire-bar">
-      <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Fire manual targeting">
-        <span class="fire-dot"></span>
-        <span id="fire-label">Click-to-Fire: Off</span>
-      </button>
-      <span id="aim-readout" class="aim-readout">Hold Shift + Click sea anytime, or enable Click-to-Fire</span>
     </div>
 
     <!-- Right: Floating Parameter Inspector -->
@@ -74,14 +67,14 @@
 
       <div id="flight-controls" class="controls-stack">
         <div class="control-group">
-          <div class="group-label">Trajectory &amp; Environment</div>
+          <div class="group-label">Trajectory</div>
           <div class="slider-grid">
             <label class="slider-row">
               <div class="slider-meta"><span>Range</span><output id="val-range">3500 m</output></div>
               <input id="ctrl-range" type="range" min="250" max="10000" step="50" value="3500" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Target Elev</span><output id="val-targetY">0 m</output></div>
+              <div class="slider-meta"><span>Elevation</span><output id="val-targetY">0 m</output></div>
               <input id="ctrl-targetY" type="range" min="0" max="300" step="5" value="0" />
             </label>
             <label class="slider-row">
@@ -89,18 +82,18 @@
               <input id="ctrl-arc" type="range" min="0.30" max="1.65" step="0.05" value="1.0" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Arc Pattern</span><output id="val-pattern">0</output></div>
+              <div class="slider-meta"><span>Pattern</span><output id="val-pattern">0</output></div>
               <input id="ctrl-pattern" type="range" min="0" max="2" step="1" value="0" />
             </label>
           </div>
-          <label class="toggle-row" style="padding-top:2px;">
-            <span>Sea Cliffs / Obstacles</span>
+          <label class="toggle-tile" style="margin-top:2px;">
             <input id="ctrl-islands" type="checkbox" checked />
+            <span class="toggle-ui"><span>Sea Cliffs</span><span class="toggle-switch" aria-hidden="true"></span></span>
           </label>
         </div>
 
         <div class="control-group">
-          <div class="group-label">Propulsion &amp; Salvo</div>
+          <div class="group-label">Salvo</div>
           <div class="slider-grid">
             <label class="slider-row">
               <div class="slider-meta"><span>Speed</span><output id="val-speed">1.00×</output></div>
@@ -111,15 +104,15 @@
               <input id="ctrl-accel" type="range" min="0.25" max="4.0" step="0.05" value="1.0" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Salvo</span><output id="val-salvo">3</output></div>
+              <div class="slider-meta"><span>Missiles</span><output id="val-salvo">3</output></div>
               <input id="ctrl-salvo" type="range" min="1" max="6" step="1" value="3" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Dispersion</span><output id="val-disp">40 m</output></div>
+              <div class="slider-meta"><span>Spread</span><output id="val-disp">40 m</output></div>
               <input id="ctrl-disp" type="range" min="0" max="250" step="10" value="40" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Miss Chance</span><output id="val-miss">0%</output></div>
+              <div class="slider-meta"><span>Miss %</span><output id="val-miss">0%</output></div>
               <input id="ctrl-miss" type="range" min="0" max="50" step="5" value="0" />
             </label>
           </div>
@@ -143,60 +136,93 @@
 
       <div id="inspect-controls" class="controls-stack" hidden>
         <div class="control-group">
-          <div class="group-label">Procedural Mesh</div>
+          <div class="group-label">Mesh</div>
           <div class="spec-grid">
             <div class="spec-item"><span>Triangles</span><strong id="spec-tris">128</strong></div>
             <div class="spec-item"><span>Length</span><strong id="spec-len">10.3 u</strong></div>
-            <div class="spec-item"><span>Body Radius</span><strong id="spec-body">0.72 u</strong></div>
+            <div class="spec-item"><span>Radius</span><strong id="spec-body">0.72 u</strong></div>
             <div class="spec-item"><span>Fin Span</span><strong id="spec-span">1.25 u</strong></div>
           </div>
-          <div class="toggles-group">
-            <label class="toggle-row">
-              <span>Wireframe Overlay</span>
+          <div class="toggles-grid">
+            <label class="toggle-tile">
               <input id="ctrl-wireframe" type="checkbox" />
+              <span class="toggle-ui"><span>Wireframe</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
-            <label class="toggle-row">
-              <span>Auto-Rotate</span>
+            <label class="toggle-tile">
               <input id="ctrl-autorotate" type="checkbox" checked />
+              <span class="toggle-ui"><span>Auto-Rotate</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- Bottom-Left: Live Telemetry & Profile Charts -->
-    <section class="floating-telemetry glass" id="telemetry-card">
-      <div class="telem-row">
-        <div class="telem-item">
-          <span class="telem-label">Phase</span>
-          <span id="hud-phase" class="phase-pill">CRUISE</span>
+    <!-- Bottom Dock: Telemetry + Aim Bar (non-overlapping flex layout) -->
+    <div class="bottom-dock">
+      <section class="floating-telemetry glass" id="telemetry-card">
+        <div class="telem-row">
+          <div class="telem-item">
+            <span class="telem-label">Phase</span>
+            <span id="hud-phase" class="phase-pill">CRUISE</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Flight Time</span>
+            <span id="hud-time" class="telem-val">0.00 / 0.00 s</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Altitude</span>
+            <span id="hud-alt" class="telem-val">0.0 m</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Speed</span>
+            <span id="hud-speed" class="telem-val">0 m/s</span>
+          </div>
         </div>
-        <div class="telem-item">
-          <span class="telem-label">Flight Time</span>
-          <span id="hud-time" class="telem-val">0.00 / 0.00 s</span>
+        <div class="charts-row">
+          <div class="chart-box">
+            <div class="chart-head"><span>Altitude</span><span id="chart-alt-max" class="chart-max">0 m</span></div>
+            <canvas id="chart-alt" width="192" height="62"></canvas>
+          </div>
+          <div class="chart-box">
+            <div class="chart-head"><span>Speed</span><span id="chart-spd-max" class="chart-max">0 m/s</span></div>
+            <canvas id="chart-spd" width="192" height="62"></canvas>
+          </div>
         </div>
-        <div class="telem-item">
-          <span class="telem-label">Altitude</span>
-          <span id="hud-alt" class="telem-val">0.0 m</span>
-        </div>
-        <div class="telem-item">
-          <span class="telem-label">Speed</span>
-          <span id="hud-speed" class="telem-val">0 m/s</span>
+      </section>
+
+      <div class="bottom-aim-slot">
+        <div class="floating-fire-bar glass" id="fire-bar">
+          <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Fire manual targeting">
+            <span class="fire-dot"></span>
+            <span id="fire-label">Click-to-Fire: Off</span>
+          </button>
+          <span id="aim-readout" class="aim-readout">Shift + Click sea to fire</span>
         </div>
       </div>
-      <div class="charts-row">
-        <div class="chart-box">
-          <div class="chart-head"><span>Altitude</span><span id="chart-alt-max" class="chart-max">0 m</span></div>
-          <canvas id="chart-alt" width="220" height="68"></canvas>
-        </div>
-        <div class="chart-box">
-          <div class="chart-head"><span>Speed</span><span id="chart-spd-max" class="chart-max">0 m/s</span></div>
-          <canvas id="chart-spd" width="220" height="68"></canvas>
-        </div>
-      </div>
-    </section>
+    </div>
   </div>
 
-  <script type="module" src="./app.js?v=12"></script>
+  <!-- Top-Layer Body Portal Root (above all glass panels & backdrop-filter contexts) -->
+  <div id="portal-root">
+    <div id="type-portal-menu" class="portal-popover glass" role="listbox" aria-label="Missile type" hidden></div>
+    <div id="cpp-modal-backdrop" class="portal-backdrop" hidden>
+      <div class="portal-modal glass" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
+        <div class="portal-head">
+          <div>
+            <span class="pill-badge">C++20 Header-Only</span>
+            <h2 id="cpp-modal-title">Apogee Snippet</h2>
+          </div>
+          <div class="portal-actions">
+            <button id="btn-cpp-copy" class="icon-btn primary">Copy C++20</button>
+            <button id="btn-cpp-close" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <pre class="portal-code"><code id="cpp-modal-code"></code></pre>
+      </div>
+    </div>
+    <div id="copy-toast" class="portal-toast glass" hidden>Copied C++ config</div>
+  </div>
+
+  <script type="module" src="./app.js?v=15"></script>
 </body>
 </html>

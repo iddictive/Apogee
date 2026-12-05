@@ -67,8 +67,8 @@ export const TYPE_META = [
   { id: Type.Oreshnik, name: 'Oreshnik', role: 'Heavy Ballistic + Steep Loop Dive', color: '#f97316' },
   { id: Type.Zircon, name: 'Zircon', role: 'Hypersonic Sea-Skimmer + Pop-Up', color: '#a78bfa' },
   { id: Type.Shtorm, name: 'Shtorm', role: 'Heavy High-Arc Salvo', color: '#f43f5e' },
-  { id: Type.Patriot, name: 'Patriot', role: 'Long-Range Air Defense · Mid-Air Intercept Demo', color: '#facc15' },
-  { id: Type.Pantsir, name: 'Pantsir', role: 'Point-Defense SAM · Mid-Air Intercept Demo', color: '#22d3ee' },
+  { id: Type.Patriot, name: 'Patriot', role: 'Long-range SAM interceptor', color: '#facc15' },
+  { id: Type.Pantsir, name: 'Pantsir', role: 'Short-range point defense', color: '#22d3ee' },
 ];
 
 export function isAirDefense(type) {
