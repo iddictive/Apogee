@@ -788,6 +788,8 @@ function applyCameraMode(reframe = true) {
   document.getElementById('inspect-controls').hidden = !inspect;
   document.getElementById('telemetry-card').hidden = inspect;
   document.getElementById('fire-bar').hidden = inspect;
+  btnMobileAim.hidden = inspect;
+  mobileLiveHud.hidden = inspect;
 
   if (!reframe) return;
 
@@ -798,7 +800,7 @@ function applyCameraMode(reframe = true) {
     camera.updateProjectionMatrix();
     const len = Math.max(6, noseTip(state.type) - tailTip(state.type));
     const midZ = (noseTip(state.type) + tailTip(state.type)) * 0.5;
-    const dist = len * 1.38;
+    const dist = len * Math.max(1.38, 1.15 / Math.max(0.35, camera.aspect));
     const goalT = new THREE.Vector3(0, 0, midZ);
     const goalP = new THREE.Vector3(dist * 0.72, dist * 0.32, midZ + dist * 0.72);
     if (wasFar) {
@@ -839,7 +841,7 @@ function applyCameraMode(reframe = true) {
       const fx = dx / horiz, fz = dz / horiz;
       const sx = -fz, sz = fx;
       const fovRad = (camera.fov * Math.PI) / 180;
-      const aspect = Math.max(0.6, camera.aspect);
+      const aspect = Math.max(0.35, camera.aspect);
       const spanHoriz = Math.max(400, Math.hypot(size.x, size.z));
       const spanVert = Math.max(120, size.y);
       const fitDist = Math.max(
@@ -986,10 +988,46 @@ const pickerDot = document.getElementById('type-picker-dot');
 const pickerName = document.getElementById('type-picker-name');
 const typePortalMenu = document.getElementById('type-portal-menu');
 
+const inspectorEl = document.getElementById('inspector');
+const btnParams = document.getElementById('btn-params');
+const btnMobileAim = document.getElementById('btn-mobile-aim');
+const btnCollapse = document.getElementById('btn-collapse');
+const mobileLiveHud = document.getElementById('mobile-live-hud');
+const mobHudPhase = document.getElementById('mob-hud-phase');
+const mobHudMetrics = document.getElementById('mob-hud-metrics');
+const isMobileViewport = () => window.matchMedia('(max-width: 900px)').matches;
+
+let lastMobHudMetrics = '0.0s · 0m · 0 m/s';
+
+function setMobileParamsOpen(open) {
+  inspectorEl.classList.toggle('mobile-open', open);
+  document.body.classList.toggle('mobile-sheet-open', open);
+  btnParams.classList.toggle('active', open);
+  btnParams.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function syncCollapseLabel() {
+  if (isMobileViewport()) {
+    btnCollapse.textContent = '✕ Done';
+    btnCollapse.title = 'Close parameters';
+  } else {
+    btnCollapse.textContent = inspectorEl.classList.contains('collapsed') ? '+' : '−';
+    btnCollapse.title = 'Collapse / Expand';
+  }
+}
+
 function positionTypeMenu() {
   const rect = pickerBtn.getBoundingClientRect();
-  typePortalMenu.style.top = `${Math.round(rect.bottom + 8)}px`;
-  typePortalMenu.style.left = `${Math.round(rect.left)}px`;
+  const pad = 12;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const menuW = Math.min(344, vw - pad * 2);
+  typePortalMenu.style.width = `${menuW}px`;
+  const left = Math.max(pad, Math.min(rect.left, vw - menuW - pad));
+  const top = Math.round(rect.bottom + 8);
+  typePortalMenu.style.left = `${Math.round(left)}px`;
+  typePortalMenu.style.top = `${top}px`;
+  typePortalMenu.style.maxHeight = `${Math.max(160, vh - top - pad)}px`;
 }
 
 function closeTypeMenu() {
@@ -1038,6 +1076,7 @@ pickerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const willOpen = typePortalMenu.hidden;
   if (willOpen) {
+    setMobileParamsOpen(false);
     positionTypeMenu();
     typePortalMenu.hidden = false;
     pickerBtn.setAttribute('aria-expanded', 'true');
@@ -1085,10 +1124,16 @@ bindSlider('ctrl-miss', 'val-miss', 'missChance', (v) => `${Math.round(v)}%`);
 
 const setTimeScale = (v) => {
   state.timeScale = v;
+  const label = `${v.toFixed(1)}×`;
   document.getElementById('ctrl-quick-speed').value = v;
-  document.getElementById('val-quick-speed').textContent = `${v.toFixed(1)}×`;
+  document.getElementById('val-quick-speed').textContent = label;
+  const mobCtrl = document.getElementById('ctrl-mobile-speed');
+  const mobVal = document.getElementById('val-mobile-speed');
+  if (mobCtrl) mobCtrl.value = v;
+  if (mobVal) mobVal.textContent = label;
 };
 document.getElementById('ctrl-quick-speed').oninput = (e) => setTimeScale(parseFloat(e.target.value));
+document.getElementById('ctrl-mobile-speed').oninput = (e) => setTimeScale(parseFloat(e.target.value));
 
 bindSlider('ctrl-tier', 'val-tier', 'nuclearTier', (v) => `${Math.round(v)}×`);
 
@@ -1101,11 +1146,21 @@ document.querySelectorAll('.wh-btn').forEach((btn) => {
   };
 });
 
-document.getElementById('btn-collapse').onclick = (e) => {
-  const inspector = document.getElementById('inspector');
-  const collapsed = inspector.classList.toggle('collapsed');
-  e.target.textContent = collapsed ? '+' : '−';
+btnParams.onclick = (e) => {
+  e.stopPropagation();
+  closeTypeMenu();
+  setMobileParamsOpen(!inspectorEl.classList.contains('mobile-open'));
 };
+
+btnCollapse.onclick = () => {
+  if (isMobileViewport()) {
+    setMobileParamsOpen(false);
+    return;
+  }
+  inspectorEl.classList.toggle('collapsed');
+  syncCollapseLabel();
+};
+syncCollapseLabel();
 
 document.getElementById('btn-reset').onclick = () => {
   state.range = 3500;
@@ -1180,8 +1235,10 @@ function updateManualAimBtn() {
   const lbl = document.getElementById('fire-label');
   const readout = document.getElementById('aim-readout');
   btn.classList.toggle('active', state.manualAim);
+  btnMobileAim.classList.toggle('active', state.manualAim);
   container.classList.toggle('aiming', state.manualAim);
   lbl.textContent = state.manualAim ? 'Click-to-Fire: On' : 'Click-to-Fire: Off';
+  mobHudMetrics.textContent = state.manualAim ? 'Tap sea or cliff to fire' : lastMobHudMetrics;
   if (!state.manualAim) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
@@ -1193,6 +1250,11 @@ function updateManualAimBtn() {
 
 document.getElementById('btn-manual').onclick = () => {
   state.manualAim = !state.manualAim;
+  updateManualAimBtn();
+};
+btnMobileAim.onclick = () => {
+  state.manualAim = !state.manualAim;
+  setMobileParamsOpen(false);
   updateManualAimBtn();
 };
 
@@ -1261,7 +1323,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   downXY = { x: e.clientX, y: e.clientY };
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!downXY || Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) > 5) return;
+  if (!downXY || Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) > 10) return;
   if (state.camMode === 'inspect' || (!state.manualAim && !e.shiftKey)) return;
   const pt = raycastAimPoint(e.clientX, e.clientY);
   if (!pt) return;
@@ -1281,7 +1343,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   rebuildScenario(false);
 });
 
-document.getElementById('btn-obj').onclick = () => {
+const downloadObj = () => {
   const meta = TYPE_META.find((m) => m.id === state.type);
   const obj = exportOBJ(state.type, meta.name);
   const blob = new Blob([obj], { type: 'text/plain' });
@@ -1290,6 +1352,8 @@ document.getElementById('btn-obj').onclick = () => {
   a.download = `${meta.name.toLowerCase()}.obj`;
   a.click();
 };
+document.getElementById('btn-obj').onclick = downloadObj;
+document.getElementById('btn-mobile-obj').onclick = downloadObj;
 
 function buildApogeeCppSnippet() {
   const meta = TYPE_META.find((m) => m.id === state.type);
@@ -1340,6 +1404,8 @@ const cppTitle = document.getElementById('cpp-modal-title');
 const cppCode = document.getElementById('cpp-modal-code');
 
 document.getElementById('btn-cpp').onclick = () => {
+  closeTypeMenu();
+  setMobileParamsOpen(false);
   const meta = TYPE_META.find((m) => m.id === state.type);
   cppTitle.textContent = `C++20 FlightVariation · ${meta.name}`;
   cppCode.textContent = buildApogeeCppSnippet();
@@ -1358,9 +1424,14 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  camera.aspect = container.clientWidth / container.clientHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(container.clientWidth, container.clientHeight);
+  if (!isMobileViewport()) setMobileParamsOpen(false);
+  syncCollapseLabel();
+  if (!typePortalMenu.hidden) positionTypeMenu();
+  if (container.clientWidth > 0 && container.clientHeight > 0) {
+    camera.aspect = container.clientWidth / container.clientHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(container.clientWidth, container.clientHeight);
+  }
 });
 
 // --- Animation Loop ---
@@ -1512,6 +1583,9 @@ function animate(now) {
         document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, threatStopTime).toFixed(2)} / ${threatStopTime.toFixed(2)} s`;
         document.getElementById('hud-alt').textContent = `${Math.max(0, pSam.y).toFixed(1)} m`;
         document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
+        mobHudPhase.textContent = phase;
+        lastMobHudMetrics = `${Math.min(state.elapsed, threatStopTime).toFixed(1)}s · ${Math.round(Math.max(0, pSam.y))}m · ${Math.round(spd)} m/s`;
+        mobHudMetrics.textContent = state.manualAim ? 'Tap sea or cliff to fire' : lastMobHudMetrics;
         drawCharts(tSam);
 
         if (state.camMode === 'follow' && samLaunched) {
@@ -1589,6 +1663,11 @@ function animate(now) {
       document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, effDur).toFixed(2)} / ${effDur.toFixed(2)} s`;
       document.getElementById('hud-alt').textContent = `${Math.max(0, p.y).toFixed(1)} m`;
       document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
+      mobHudPhase.textContent = phase;
+      lastMobHudMetrics = `${Math.min(state.elapsed, effDur).toFixed(1)}s · ${Math.round(Math.max(0, p.y))}m · ${Math.round(spd)} m/s`;
+      mobHudMetrics.textContent = state.manualAim
+        ? 'Tap sea or cliff to fire'
+        : lastMobHudMetrics;
       drawCharts(t);
 
       if (state.elapsed >= effDur && state.warhead === WarheadKind.Nuclear) {
@@ -1616,5 +1695,5 @@ function animate(now) {
 }
 
 renderTypeButtons();
-rebuildScenario();
+rebuildScenario(true);
 requestAnimationFrame(animate);
