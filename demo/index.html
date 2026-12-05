@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Apogee — Interactive 3D Missile Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=15" />
+  <link rel="stylesheet" href="./style.css?v=18" />
   <script type="importmap">
     {
       "imports": {
@@ -36,7 +36,13 @@
       </a>
     </header>
 
-    <!-- Top-Right: Camera & Actions -->
+    <!-- Mobile live telemetry / tap-aim pill (above bottom dock) -->
+    <div id="mobile-live-hud" class="mobile-live-hud glass mobile-only" aria-live="polite">
+      <span id="mob-hud-phase" class="phase-pill">CRUISE</span>
+      <span id="mob-hud-metrics" class="mob-hud-metrics">0.0s · 0 m · 0 m/s</span>
+    </div>
+
+    <!-- Top-Right (Desktop) / Bottom Dock (Mobile): Camera & Actions -->
     <div class="floating-top-right">
       <div class="glass seg-group" role="group" aria-label="Camera mode">
         <button class="seg-btn active" data-cam="overview">Overview</button>
@@ -45,12 +51,14 @@
       </div>
       <div class="glass action-group">
         <button id="btn-replay" class="icon-btn primary" title="Replay Salvo">↻ Replay</button>
-        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
-        <label class="speed-pill" title="Simulation Time Scale">
+        <button id="btn-pause" class="icon-btn" title="Pause / Resume" aria-label="Pause or resume">⏸</button>
+        <label class="speed-pill desktop-only" title="Simulation Time Scale">
           <span id="val-quick-speed">1.0×</span>
           <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
         </label>
-        <button id="btn-obj" class="icon-btn" title="Download 3D .OBJ mesh">↓ .OBJ</button>
+        <button id="btn-mobile-aim" class="icon-btn mobile-only" title="Toggle Tap sea to fire">⌖ Aim</button>
+        <button id="btn-params" class="icon-btn mobile-only" aria-expanded="false" aria-controls="inspector" title="Open parameters sheet">⚙ Params</button>
+        <button id="btn-obj" class="icon-btn desktop-only" title="Download 3D .OBJ mesh">↓ .OBJ</button>
         <button id="btn-cpp" class="icon-btn" title="Open C++20 FlightVariation snippet">{} C++</button>
       </div>
     </div>
@@ -132,6 +140,14 @@
             <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
           </label>
         </div>
+
+        <div class="control-group mobile-only" id="mobile-speed-group">
+          <div class="group-label">Playback</div>
+          <label class="slider-row">
+            <div class="slider-meta"><span>Time Scale</span><output id="val-mobile-speed">1.0×</output></div>
+            <input id="ctrl-mobile-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+          </label>
+        </div>
       </div>
 
       <div id="inspect-controls" class="controls-stack" hidden>
@@ -153,6 +169,7 @@
               <span class="toggle-ui"><span>Auto-Rotate</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
           </div>
+          <button id="btn-mobile-obj" class="icon-btn primary mobile-only" type="button" style="width:100%;justify-content:center;margin-top:4px;">↓ Download 3D .OBJ Mesh</button>
         </div>
       </div>
     </aside>
@@ -223,6 +240,6 @@
     <div id="copy-toast" class="portal-toast glass" hidden>Copied C++ config</div>
   </div>
 
-  <script type="module" src="./app.js?v=15"></script>
+  <script type="module" src="./app.js?v=17"></script>
 </body>
 </html>
