@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 520" width="1120" height="520">
+  <defs>
+    <linearGradient id="bgA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0d1526"/>
+    </linearGradient>
+    <radialGradient id="plumeA" cx="85%" cy="50%" r="85%">
+      <stop offset="0%" stop-color="#fef08a" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#f97316" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1120" height="520" rx="16" fill="url(#bgA)" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="36" y="42" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="18" font-weight="700">Exploded Procedural Geometry &amp; Flight Archetypes</text>
+  <text x="36" y="62" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="12.5">Single header generates both UV-less 3D airframe triangles (+Z forward) and deterministic arrival trajectories</text>
+
+  <!-- LEFT PANEL: Exploded Procedural Missile -->
+  <rect x="32" y="84" width="564" height="404" rx="12" fill="#0b1322" stroke="#1e293b"/>
+  <text x="52" y="112" fill="#38bdf8" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">PROCEDURAL AIRFRAME · apogee::geometry()</text>
+
+  <!-- Centerline axis -->
+  <line x1="68" y1="266" x2="564" y2="266" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 5"/>
+  <text x="556" y="218" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10">+Z forward →</text>
+
+  <!-- 1. Plume + Recessed Nozzle -->
+  <polygon points="88,266 146,246 146,286" fill="url(#plumeA)"/>
+  <ellipse cx="152" cy="266" rx="10" ry="20" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+  <ellipse cx="150" cy="266" rx="5" ry="11" fill="#091016"/>
+
+  <!-- 2. Exploded Cruciform Fins -->
+  <polygon points="212,240 248,240 222,202 204,202" fill="#64748b" stroke="#cbd5e1" stroke-width="1.2"/>
+  <polygon points="212,292 248,292 222,330 204,330" fill="#475569" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="200" y="252" width="56" height="28" rx="4" fill="#334155" stroke="#64748b"/>
+
+  <!-- 3. 12-Facet Fuselage Body -->
+  <rect x="292" y="242" width="128" height="48" rx="6" fill="#94a3b8" stroke="#e2e8f0" stroke-width="1.4"/>
+  <line x1="292" y1="254" x2="420" y2="254" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="292" y1="266" x2="420" y2="266" stroke="#64748b" stroke-width="1.2"/>
+  <line x1="292" y1="278" x2="420" y2="278" stroke="#475569" stroke-width="1"/>
+
+  <!-- 4. Exploded Aerodynamic Nose + Reentry Glow -->
+  <polygon points="458,242 458,290 532,266" fill="#cbd5e1" stroke="#f8fafc" stroke-width="1.4"/>
+  <polygon points="502,256 502,276 534,266" fill="#fb923c" opacity="0.88"/>
+
+  <!-- Callouts Bottom -->
+  <line x1="152" y1="290" x2="152" y2="368" stroke="#f97316" stroke-width="1.2"/>
+  <text x="152" y="386" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="12" font-weight="600">Recessed Nozzle</text>
+  <text x="152" y="402" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10">tailTip() cavity</text>
+
+  <line x1="226" y1="332" x2="226" y2="422" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="226" y="440" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="12" font-weight="600">Cruciform Fins</text>
+  <text x="226" y="456" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10">outerRadius() span</text>
+
+  <line x1="356" y1="292" x2="356" y2="368" stroke="#94a3b8" stroke-width="1.2"/>
+  <text x="356" y="386" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="12" font-weight="600">12-Sided Fuselage</text>
+  <text x="356" y="402" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10">128–164 vertex-lit tris</text>
+
+  <line x1="504" y1="286" x2="504" y2="422" stroke="#fb923c" stroke-width="1.2"/>
+  <text x="504" y="440" text-anchor="middle" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="12" font-weight="600">Reentry Heat Nose</text>
+  <text x="504" y="456" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10">heatedBodyColor()</text>
+
+  <!-- RIGHT PANEL: Separated Flight Archetypes -->
+  <rect x="614" y="84" width="474" height="404" rx="12" fill="#0b1322" stroke="#1e293b"/>
+  <text x="634" y="112" fill="#34d399" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">FLIGHT ARCHETYPES · position() &amp; guide()</text>
+
+  <!-- Track 1: Oreshnik High Ballistic -->
+  <g transform="translate(634, 130)">
+    <rect width="434" height="72" rx="8" fill="#101a2e" stroke="#1e293b"/>
+    <text x="14" y="20" fill="#f97316" font-family="-apple-system,Inter,sans-serif" font-size="12.5" font-weight="700">High Ballistic &amp; Steep Dive</text>
+    <text x="420" y="20" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">Oreshnik · 3800 u/s</text>
+    <text x="14" y="36" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="10.5">3D loop over short ranges · terminal dive ≥ 33°</text>
+    <path d="M 18 63 Q 210 42 414 63" fill="none" stroke="#f97316" stroke-width="2.2"/>
+    <circle cx="414" cy="63" r="3.5" fill="#f97316"/>
+  </g>
+
+  <!-- Track 2: Kinzhal Aeroballistic -->
+  <g transform="translate(634, 214)">
+    <rect width="434" height="72" rx="8" fill="#101a2e" stroke="#1e293b"/>
+    <text x="14" y="20" fill="#38bdf8" font-family="-apple-system,Inter,sans-serif" font-size="12.5" font-weight="700">Aeroballistic &amp; Lateral S-Weave</text>
+    <text x="420" y="20" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">Kinzhal · Shtorm</text>
+    <text x="14" y="36" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="10.5">Shape climb/dive (arcPattern) + seeded weave (approachSeed)</text>
+    <path d="M 18 63 C 125 46, 265 46, 414 63" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
+    <circle cx="414" cy="63" r="3.5" fill="#38bdf8"/>
+  </g>
+
+  <!-- Track 3: Kalibr / Zircon Sea-Skimming -->
+  <g transform="translate(634, 298)">
+    <rect width="434" height="72" rx="8" fill="#101a2e" stroke="#1e293b"/>
+    <text x="14" y="20" fill="#34d399" font-family="-apple-system,Inter,sans-serif" font-size="12.5" font-weight="700">VLS Ejection &amp; Sea-Skimming</text>
+    <text x="420" y="20" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">Kalibr · Zircon</text>
+    <text x="14" y="36" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="10.5">Vertical cold-launch pivot · scramjet cruise · pop-up strike</text>
+    <path d="M 18 64 L 22 49 Q 36 45 58 58 L 368 58 Q 392 49 414 63" fill="none" stroke="#34d399" stroke-width="2.2"/>
+    <circle cx="414" cy="63" r="3.5" fill="#34d399"/>
+  </g>
+
+  <!-- Track 4: Air Defense SAM Interception -->
+  <g transform="translate(634, 382)">
+    <rect width="434" height="72" rx="8" fill="#101a2e" stroke="#1e293b"/>
+    <text x="14" y="20" fill="#facc15" font-family="-apple-system,Inter,sans-serif" font-size="12.5" font-weight="700">Air-Defense Pursuit &amp; Splashes</text>
+    <text x="420" y="20" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">Patriot · Pantsir</text>
+    <text x="14" y="36" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="10.5">Bounded-G homing + stateless sweep-and-prune contact check</text>
+    <path d="M 18 64 Q 160 63 262 53" fill="none" stroke="#facc15" stroke-width="2.2"/>
+    <path d="M 414 48 L 262 53" fill="none" stroke="#f43f5e" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <circle cx="262" cy="53" r="5" fill="none" stroke="#facc15" stroke-width="1.8"/>
+  </g>
+</svg>

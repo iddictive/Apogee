@@ -85,6 +85,7 @@ controls.minDistance = 8;
 
 let camGoalPos = null;
 let camGoalTarget = null;
+let hasFramedOnce = false;
 controls.addEventListener('start', () => {
   camGoalPos = null;
   camGoalTarget = null;
@@ -175,13 +176,29 @@ const aimPreviewLine = new THREE.Line(
 aimPreviewLine.visible = false;
 scene.add(aimPreviewLine);
 
-// 3D Particle + Puff + Shockwave Explosion System
+// 3D Particle + Volumetric Billboard Puff + Shockwave Explosion System
 const explosionsGroup = new THREE.Group();
 scene.add(explosionsGroup);
 const activeExplosions = [];
-const puffGeo = new THREE.IcosahedronGeometry(1, 1);
 const sparkGeo = new THREE.BoxGeometry(1, 1, 1);
-const ringGeo = new THREE.RingGeometry(0.82, 1.0, 40);
+const ringGeo = new THREE.RingGeometry(0.84, 1.0, 48);
+
+function createSoftGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  g.addColorStop(0.28, 'rgba(255, 235, 200, 0.78)');
+  g.addColorStop(0.64, 'rgba(255, 200, 140, 0.24)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+const softGlowTex = createSoftGlowTexture();
 
 function alignObjectToNormal(obj, normalVec) {
   const n = new THREE.Vector3(normalVec.x, normalVec.y, normalVec.z).normalize();
@@ -197,16 +214,16 @@ function spawnExplosion(pos, normal, warhead, tier = 1, scaleBoost = 1.0) {
   const isAir = warhead === 'airburst';
 
   const baseScale = isNuke
-    ? (16 + tier * 4)
-    : isThermo ? 18 : isFocused ? 7 : isAir ? 12 : 11 * scaleBoost;
-  const life = isNuke ? 2.4 : isThermo ? 1.5 : 1.05;
+    ? (18 + tier * 4.5)
+    : isThermo ? 20 : isFocused ? 8 : isAir ? 14 : 13 * scaleBoost;
+  const life = isNuke ? 2.4 : isThermo ? 1.5 : 1.1;
 
   // Shockwave ring aligned to surface normal (or camera for airburst)
   const ringMat = new THREE.MeshBasicMaterial({
-    color: isNuke ? 0xfef08a : isFocused ? 0x38bdf8 : isAir ? 0xfef08a : 0xfb923c,
+    color: isNuke ? 0xfde68a : isFocused ? 0x38bdf8 : isAir ? 0xfef08a : 0xfb923c,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.78,
     depthWrite: false,
   });
   const ring = new THREE.Mesh(ringGeo, ringMat);
@@ -214,21 +231,23 @@ function spawnExplosion(pos, normal, warhead, tier = 1, scaleBoost = 1.0) {
   if (!isAir) alignObjectToNormal(ring, n);
   explosionsGroup.add(ring);
 
-  // Fireball / smoke puffs
+  // Soft billboard fireball & soot sprites (replaces faceted icosahedrons)
   const puffs = [];
-  const puffCount = isNuke ? 12 : isFocused ? 4 : 7;
+  const puffCount = isNuke ? 14 : isFocused ? 5 : 9;
   for (let i = 0; i < puffCount; ++i) {
-    const isSmoke = i >= Math.ceil(puffCount * 0.55);
-    const mat = new THREE.MeshBasicMaterial({
-      color: isSmoke ? 0x475569 : (isNuke ? 0xfef08a : isFocused ? 0x7dd3fc : 0xf97316),
+    const isSmoke = i >= Math.ceil(puffCount * 0.52);
+    const mat = new THREE.SpriteMaterial({
+      map: softGlowTex,
+      color: isSmoke ? 0x334155 : (isNuke ? 0xfde047 : isFocused ? 0x7dd3fc : 0xf97316),
       transparent: true,
-      opacity: isSmoke ? 0.55 : 0.85,
+      opacity: isSmoke ? 0.58 : 0.92,
+      blending: isSmoke ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(puffGeo, mat);
-    const ox = (Math.random() - 0.5) * baseScale * 0.8;
-    const oy = Math.random() * baseScale * 0.6;
-    const oz = (Math.random() - 0.5) * baseScale * 0.8;
+    const mesh = new THREE.Sprite(mat);
+    const ox = (Math.random() - 0.5) * baseScale * 0.75;
+    const oy = Math.random() * baseScale * 0.55;
+    const oz = (Math.random() - 0.5) * baseScale * 0.75;
     mesh.position.set(pos.x + ox, pos.y + oy, pos.z + oz);
     explosionsGroup.add(mesh);
     puffs.push({
@@ -238,8 +257,8 @@ function spawnExplosion(pos, normal, warhead, tier = 1, scaleBoost = 1.0) {
         n.y * baseScale * 1.1 + Math.random() * baseScale * 1.2 + (isNuke ? 22 : 6),
         n.z * baseScale * 0.8 + (Math.random() - 0.5) * baseScale * 0.7
       ),
-      startScale: baseScale * (0.35 + Math.random() * 0.35),
-      endScale: baseScale * (1.2 + Math.random() * 0.9),
+      startScale: baseScale * (0.95 + Math.random() * 0.55),
+      endScale: baseScale * (2.4 + Math.random() * 1.4),
       isSmoke,
     });
   }
@@ -825,16 +844,17 @@ function applyCameraMode(reframe = true) {
       const spanVert = Math.max(120, size.y);
       const fitDist = Math.max(
         (spanVert * 0.65) / Math.tan(fovRad * 0.5),
-        (spanHoriz * 0.58) / (Math.tan(fovRad * 0.5) * aspect)
-      ) * 1.12;
+        (spanHoriz * 0.68) / (Math.tan(fovRad * 0.5) * aspect)
+      ) * 1.14;
 
-      const goalT = new THREE.Vector3(center.x, Math.max(18, center.y * 0.85), center.z);
+      const goalT = new THREE.Vector3(center.x, Math.max(18, center.y * 0.72), center.z);
       const goalP = new THREE.Vector3(
-        center.x + (sx * 0.86 - fx * 0.34) * fitDist,
-        Math.max(90, center.y + Math.max(spanVert * 0.55, fitDist * 0.32)),
-        center.z + (sz * 0.86 - fz * 0.34) * fitDist
+        center.x + (sx * 0.94 - fx * 0.14) * fitDist,
+        Math.max(120, center.y + Math.max(spanVert * 0.60, fitDist * 0.34)),
+        center.z + (sz * 0.94 - fz * 0.14) * fitDist
       );
-      if (wasInspect) {
+      if (wasInspect || !hasFramedOnce) {
+        hasFramedOnce = true;
         controls.target.copy(goalT);
         camera.position.copy(goalP);
         camGoalTarget = null;
@@ -961,39 +981,81 @@ function drawCharts(progress) {
 }
 
 // --- UI Binding ---
-const typeGrid = document.getElementById('type-grid');
-const typeRole = document.getElementById('type-role');
+const pickerBtn = document.getElementById('type-picker-btn');
+const pickerDot = document.getElementById('type-picker-dot');
+const pickerName = document.getElementById('type-picker-name');
+const typePortalMenu = document.getElementById('type-portal-menu');
+
+function positionTypeMenu() {
+  const rect = pickerBtn.getBoundingClientRect();
+  typePortalMenu.style.top = `${Math.round(rect.bottom + 8)}px`;
+  typePortalMenu.style.left = `${Math.round(rect.left)}px`;
+}
+
+function closeTypeMenu() {
+  typePortalMenu.hidden = true;
+  pickerBtn.setAttribute('aria-expanded', 'false');
+}
 
 function renderTypeButtons() {
-  typeGrid.innerHTML = '';
+  const current = TYPE_META.find((m) => m.id === state.type);
+  pickerDot.style.background = current.color;
+  pickerName.textContent = current.name;
+
+  typePortalMenu.innerHTML = '';
   const groups = [
-    { label: 'Strike', items: TYPE_META.filter((m) => !isAirDefense(m.id)) },
+    { label: 'Strike Missiles', items: TYPE_META.filter((m) => !isAirDefense(m.id)) },
     { label: 'Air Defense', items: TYPE_META.filter((m) => isAirDefense(m.id)) },
   ];
   groups.forEach((g) => {
-    const row = document.createElement('div');
-    row.className = 'type-row';
-    const lbl = document.createElement('span');
-    lbl.className = 'type-group-label';
+    const grp = document.createElement('div');
+    grp.className = 'portal-menu-group';
+    const lbl = document.createElement('div');
+    lbl.className = 'portal-menu-label';
     lbl.textContent = g.label;
-    const pills = document.createElement('div');
-    pills.className = 'type-pills';
+    grp.appendChild(lbl);
     g.items.forEach((m) => {
       const btn = document.createElement('button');
-      btn.className = `type-btn${m.id === state.type ? ' active' : ''}`;
-      btn.innerHTML = `<span class="dot" style="background:${m.color}"></span>${m.name}`;
+      btn.type = 'button';
+      btn.role = 'option';
+      btn.dataset.type = String(m.id);
+      btn.ariaSelected = m.id === state.type ? 'true' : 'false';
+      btn.className = `portal-menu-item${m.id === state.type ? ' active' : ''}`;
+      btn.innerHTML = `<span class="portal-item-main"><span class="dot" style="background:${m.color}"></span>${m.name}</span><span class="portal-item-role">${m.role}</span>`;
       btn.onclick = () => {
         state.type = m.id;
+        closeTypeMenu();
         renderTypeButtons();
         rebuildScenario(true);
       };
-      pills.appendChild(btn);
+      grp.appendChild(btn);
     });
-    row.append(lbl, pills);
-    typeGrid.appendChild(row);
+    typePortalMenu.appendChild(grp);
   });
-  typeRole.textContent = TYPE_META.find((m) => m.id === state.type).role;
 }
+
+pickerBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = typePortalMenu.hidden;
+  if (willOpen) {
+    positionTypeMenu();
+    typePortalMenu.hidden = false;
+    pickerBtn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeTypeMenu();
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!typePortalMenu.hidden && !typePortalMenu.contains(e.target) && !pickerBtn.contains(e.target)) {
+    closeTypeMenu();
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !typePortalMenu.hidden) closeTypeMenu();
+});
+window.addEventListener('resize', () => {
+  if (!typePortalMenu.hidden) positionTypeMenu();
+});
 
 function bindSlider(id, valId, key, fmt, rebuild = true) {
   const el = document.getElementById(id);
@@ -1123,9 +1185,9 @@ function updateManualAimBtn() {
   if (!state.manualAim) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    readout.textContent = 'Hold Shift + Click sea anytime, or enable Click-to-Fire';
+    readout.textContent = 'Shift + Click sea to fire';
   } else {
-    readout.textContent = 'Move over sea to preview trajectory · Click to launch';
+    readout.textContent = 'Click sea or cliff to launch';
   }
 }
 
@@ -1229,22 +1291,71 @@ document.getElementById('btn-obj').onclick = () => {
   a.click();
 };
 
-document.getElementById('btn-cpp').onclick = async () => {
+function buildApogeeCppSnippet() {
   const meta = TYPE_META.find((m) => m.id === state.type);
-  const snippet =
-`apogee::FlightVariation var{};
+  return `#include <apogee/apogee.hpp>
+
+apogee::FlightVariation var{};
 var.configuredSpeed = ${state.configuredSpeed.toFixed(2)}f;
 var.configuredAcceleration = ${state.configuredAcceleration.toFixed(2)}f;
 var.arcScale = ${state.arcScale.toFixed(2)}f;
 var.arcPattern = ${state.arcPattern}u;
-const float dur = apogee::duration(apogee::Type::${meta.name}, start, target, var);`;
+
+const float dur = apogee::duration(
+    apogee::Type::${meta.name}, start, target, var);
+const apogee::Vec3 pos = apogee::position(
+    apogee::Type::${meta.name}, start, target, /*t=*/0.5f, dur, var);`;
+}
+
+async function copyApogeeText(text) {
   try {
-    await navigator.clipboard.writeText(snippet);
-    const toast = document.getElementById('copy-toast');
-    toast.hidden = false;
-    setTimeout(() => { toast.hidden = true; }, 1800);
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
   } catch {}
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+
+function showApogeeToast(msg) {
+  const toast = document.getElementById('copy-toast');
+  toast.textContent = msg;
+  toast.hidden = false;
+  clearTimeout(showApogeeToast._timer);
+  showApogeeToast._timer = setTimeout(() => { toast.hidden = true; }, 2000);
+}
+
+const cppBackdrop = document.getElementById('cpp-modal-backdrop');
+const cppTitle = document.getElementById('cpp-modal-title');
+const cppCode = document.getElementById('cpp-modal-code');
+
+document.getElementById('btn-cpp').onclick = () => {
+  const meta = TYPE_META.find((m) => m.id === state.type);
+  cppTitle.textContent = `C++20 FlightVariation · ${meta.name}`;
+  cppCode.textContent = buildApogeeCppSnippet();
+  cppBackdrop.hidden = false;
 };
+document.getElementById('btn-cpp-close').onclick = () => { cppBackdrop.hidden = true; };
+cppBackdrop.addEventListener('click', (e) => {
+  if (e.target === cppBackdrop) cppBackdrop.hidden = true;
+});
+document.getElementById('btn-cpp-copy').onclick = async () => {
+  const ok = await copyApogeeText(cppCode.textContent || '');
+  showApogeeToast(ok ? 'Copied C++20 snippet' : 'Select code to copy');
+};
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !cppBackdrop.hidden) cppBackdrop.hidden = true;
+});
 
 window.addEventListener('resize', () => {
   camera.aspect = container.clientWidth / container.clientHeight;
