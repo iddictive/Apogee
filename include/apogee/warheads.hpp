@@ -318,19 +318,20 @@ struct WaterRicochetResult
     float speedRetention = 1.f;
 };
 
-// Deterministic wave-normal water ricochet for shallow grazing impacts.
-// Uses the real local 3D wave normal (nx, ny, nz) so opposing wave faces catch
-// and plunge the missile while shallow troughs/back-slopes cleanly deflect it.
+// Deterministic surface-normal ricochet for shallow grazing impacts on water or solid rock/cliffs.
+// Uses the real local 3D surface normal (nx, ny, nz) so opposing slopes/waves catch
+// and plunge/detonate the missile while shallow faces cleanly deflect it.
 inline WaterRicochetResult evaluateWaterRicochet(
     float vx, float vy, float vz,
     float nx, float ny, float nz,
     uint32_t warhead,
     uint32_t ricochetCount,
-    float dragVariation = 0.5f)
+    float dragVariation = 0.5f,
+    bool solidSurface = false)
 {
     WaterRicochetResult out{};
-    // Bounce count is naturally bounded by speed loss, angle, and wave normals (only guard against degenerate loops).
-    if (ricochetCount >= 8u || vy >= -0.5f) return out;
+    // Bounce count is naturally bounded by speed loss, angle, and surface normals (only guard against degenerate loops).
+    if (ricochetCount >= 8u || (!solidSurface && vy >= -0.5f)) return out;
     const float speedSq = vx * vx + vy * vy + vz * vz;
     if (!std::isfinite(speedSq) || speedSq < 260.f * 260.f) return out;
     const float speed = std::sqrt(speedSq);
@@ -339,30 +340,30 @@ inline WaterRicochetResult evaluateWaterRicochet(
     const float uy = nLen > 1e-4f ? ny / nLen : 1.f;
     const float uz = nLen > 1e-4f ? nz / nLen : 0.f;
     const float vn = vx * ux + vy * uy + vz * uz;
-    if (vn >= 0.f) return out; // moving away from wave surface
+    if (vn >= 0.f) return out; // moving away from surface
     const float sinTheta = -vn / speed;
     const float speedFactor = std::clamp((speed - 220.f) / 780.f, .35f, 1.f);
-    // Above Mach ~3.2 hydrodynamic impact pressure rises as v^2, plunging hypersonic
-    // airframes unless the grazing angle is genuinely razor-shallow.
+    // Above Mach ~3.2 impact pressure rises as v^2, plunging/shattering hypersonic
+    // airframes unless the grazing angle is genuinely shallow.
     const float hypersonicPlunge = std::clamp(1.f - (speed - 1100.f) / 2000.f, .42f, 1.f);
     const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
     const bool tandem = warhead == uint32_t(WarheadKind::Focused);
-    // Kinetic rods skip up to ~11.2 deg at Mach 3 (~5-7 deg hypersonic);
-    // HE/frag/thermobaric/nuclear skip up to ~7.7 deg at Mach 3 (~3.5-4.8 deg hypersonic);
-    // shaped-charge tandem warheads detonate almost on touch (< ~3.5 deg extreme graze only).
-    const float baseSin = kinetic ? .195f : tandem ? .062f : .135f;
+    const float baseSin = solidSurface
+        ? (kinetic ? .26f : tandem ? .05f : .15f)
+        : (kinetic ? .195f : tandem ? .062f : .135f);
     const float critSin = baseSin * speedFactor * hypersonicPlunge;
     if (sinTheta <= 0.f || sinTheta >= critSin) return out;
     const float stress = sinTheta / critSin;
-    // Violent slap on a live explosive casing or repeated high-speed bounce breaks it up on impact.
-    if (!kinetic && ((stress > .78f && speed > 750.f) || (ricochetCount >= 1u && stress > .55f))) {
+    // Violent slap on a live explosive casing or hard rock breaks it up on impact.
+    const float shatterStress = solidSurface ? .62f : .78f;
+    if (!kinetic && ((stress > shatterStress && speed > 650.f) || (ricochetCount >= 1u && stress > .55f))) {
         out.shattered = true;
         out.damageHits = 2u;
         return out;
     }
     const float u = 1.f - stress;
-    // Reflect across local 3D wave normal with inelastic vertical damping & random water drag (~15-38% speed loss).
-    const float restitution = .42f + .26f * u;
+    // Reflect across local 3D surface normal with inelastic normal damping & random tangential drag (~15-38% speed loss).
+    const float restitution = (solidSurface ? .48f : .42f) + .26f * u;
     const float baseRetain = (kinetic ? .86f : .78f) - .90f * sinTheta;
     const float dragJitter = .78f + .24f * std::clamp(dragVariation, 0.f, 1.f);
     const float tangentialRetain = std::clamp(baseRetain * dragJitter, .62f, .86f);
@@ -371,9 +372,9 @@ inline WaterRicochetResult evaluateWaterRicochet(
     out.vx = tx * tangentialRetain + ux * outVn;
     out.vy = ty * tangentialRetain + uy * outVn;
     out.vz = tz * tangentialRetain + uz * outVn;
-    if (out.vy < 6.f) out.vy = 6.f;
+    if (!solidSurface && out.vy < 6.f) out.vy = 6.f;
     out.ricochet = true;
-    out.damageHits = (stress > .58f || speed > 1350.f || ricochetCount > 0u) ? 2u : 1u;
+    out.damageHits = (solidSurface || stress > .58f || speed > 1350.f || ricochetCount > 0u) ? 2u : 1u;
     out.speedRetention = std::sqrt(out.vx * out.vx + out.vy * out.vy + out.vz * out.vz) / speed;
     return out;
 }
