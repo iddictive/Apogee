@@ -85,6 +85,18 @@ int main()
         assert(s1Tris >= 80 && s2Tris >= 80);
     }
 
+    // Shallow-angle water ricochet checks
+    {
+        const auto hit = bm::warheads::evaluateWaterRicochet(900.f, -80.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.10f, 0.2f);
+        assert(hit.ricochet && hit.vy > 0.f && hit.vx > 0.f && hit.speedRetention < 1.f);
+        const auto steep = bm::warheads::evaluateWaterRicochet(400.f, -800.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.0f, 0.f);
+        assert(!steep.ricochet);
+        const auto slow = bm::warheads::evaluateWaterRicochet(120.f, -10.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.0f, 0.f);
+        assert(!slow.ricochet);
+        const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 2u, 0.0f, 0.f);
+        assert(!capped.ricochet);
+    }
+
     // Zircon sea-skimming cruise clears ordinary swells while remaining low
     {
         const float dur = bm::duration(bm::Type::Zircon, start, target, var);
