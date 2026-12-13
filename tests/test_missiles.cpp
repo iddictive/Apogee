@@ -319,6 +319,14 @@ int main()
 
         const auto span = bm::trail::observedTrailSpan(0.016f, 4, 1, 0.5f);
         assert(span.duration > 0.f && span.endLag > 0.f);
+        // Oreshnik manual launch ramp must match its slow heavy deck-clear curve (< 150 m/s at 1s),
+        // not jump to full linear 33G acceleration (~400 m/s at 1s).
+        const float oreshnikV05 = bm::manualProfileSpeed(bm::Type::Oreshnik, 0.5f);
+        const float oreshnikV10 = bm::manualProfileSpeed(bm::Type::Oreshnik, 1.0f);
+        const float oreshnikV14 = bm::manualProfileSpeed(bm::Type::Oreshnik, 14.0f);
+        assert(oreshnikV05 > 10.f && oreshnikV05 < 90.f);
+        assert(oreshnikV10 > oreshnikV05 && oreshnikV10 < 170.f);
+        assert(oreshnikV14 >= bm::profile(bm::Type::Oreshnik).speed * 0.99f);
     }
 
     // Water ricochet regime matrix (hypersonic Zircon must plunge on normal 6 deg approaches,
