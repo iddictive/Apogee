@@ -85,15 +85,22 @@ int main()
         assert(s1Tris >= 80 && s2Tris >= 80);
     }
 
-    // Shallow-angle water ricochet checks
+    // Deterministic wave-normal water ricochet checks
     {
-        const auto hit = bm::warheads::evaluateWaterRicochet(900.f, -80.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.10f, 0.2f);
+        // Grazing flat-water skip succeeds
+        const auto hit = bm::warheads::evaluateWaterRicochet(900.f, -80.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
         assert(hit.ricochet && hit.vy > 0.f && hit.vx > 0.f && hit.speedRetention < 1.f);
-        const auto steep = bm::warheads::evaluateWaterRicochet(400.f, -800.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.0f, 0.f);
+        // Opposing steep wave face catches the same shallow missile (no ricochet)
+        const auto caught = bm::warheads::evaluateWaterRicochet(900.f, -80.f, 0.f, -0.35f, 0.936f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
+        assert(!caught.ricochet);
+        // Steep dive plunges
+        const auto steep = bm::warheads::evaluateWaterRicochet(400.f, -800.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
         assert(!steep.ricochet);
-        const auto slow = bm::warheads::evaluateWaterRicochet(120.f, -10.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.0f, 0.f);
+        // Low speed plunges
+        const auto slow = bm::warheads::evaluateWaterRicochet(120.f, -10.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
         assert(!slow.ricochet);
-        const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 2u, 0.0f, 0.f);
+        // Max 2 skips
+        const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 2u);
         assert(!capped.ricochet);
     }
 
