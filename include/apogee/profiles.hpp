@@ -407,6 +407,28 @@ inline float zirconTraveled(float seconds, FlightVariation v)
     const float tScram = std::max(0.f, t - .45f * ramp);
     return vBase * travelTime(t, ramp, init) + gain * ((tScram + 1.f / k) * std::log1p(k * tScram) - tScram);
 }
+// Instantaneous powered speed matching each missile's automatic launch/boost curve,
+// so manual flight preserves the exact heavy deck-clear ramp (e.g. Oreshnik, Zircon)
+// instead of jumping immediately to full linear cruise acceleration.
+inline float manualProfileSpeed(Type type, float elapsed, FlightVariation v = {})
+{
+    const float t = std::max(0.f, elapsed);
+    const float cruise = variedCruise(type, v);
+    const float ramp = std::max(.05f, variedRamp(type, v));
+    const float init = variedInitial(type, v);
+    if (type == Type::Oreshnik) {
+        const float pt = oreshnikPoweredTime(t);
+        const float dpt = t < 2.f ? (.2f + .4f * t) : 1.f;
+        const float frac = init + (1.f - init) * std::clamp(pt / ramp, 0.f, 1.f);
+        return cruise * frac * dpt;
+    }
+    if (type == Type::Zircon) {
+        constexpr float h = .01f;
+        return std::min(trajectorySpeedLimit(Type::Zircon),
+                        (zirconTraveled(t + h, v) - zirconTraveled(t, v)) / h);
+    }
+    return cruise * (init + (1.f - init) * std::clamp(t / ramp, 0.f, 1.f));
+}
 inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variation = {})
 {
     const auto d = target - start;
