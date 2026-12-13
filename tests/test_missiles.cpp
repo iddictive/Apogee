@@ -313,6 +313,35 @@ int main()
         assert(span.duration > 0.f && span.endLag > 0.f);
     }
 
+    // Water ricochet regime matrix (hypersonic Zircon must plunge on normal 6 deg approaches,
+    // and only skip on genuinely razor-shallow grazing hits or kinetic rods).
+    {
+        // Explosive Zircon at 2000 m/s, 6 deg dive -> must plunge (no ricochet)
+        const auto zirconNormal = bm::warheads::evaluateWaterRicochet(
+            0.f, -2000.f * 0.105f, 2000.f * 0.994f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
+        assert(!zirconNormal.ricochet);
+        // Explosive Zircon at 2000 m/s, 1.8 deg grazing -> ricochets
+        const auto zirconGraze = bm::warheads::evaluateWaterRicochet(
+            0.f, -2000.f * 0.031f, 2000.f * 0.9995f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
+        assert(zirconGraze.ricochet && zirconGraze.vy >= 6.f);
+        // Kinetic rod at 1800 m/s: 4.5 deg grazes & skips, 10 deg plunges
+        const auto kineticGraze = bm::warheads::evaluateWaterRicochet(
+            0.f, -1800.f * 0.078f, 1800.f * 0.997f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
+        assert(kineticGraze.ricochet);
+        const auto kineticDive = bm::warheads::evaluateWaterRicochet(
+            0.f, -1800.f * 0.174f, 1800.f * 0.985f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
+        assert(!kineticDive.ricochet);
+        // Opposing wave face plunges even a 1.8 deg grazing shot
+        const auto opposingWave = bm::warheads::evaluateWaterRicochet(
+            0.f, -2000.f * 0.031f, 2000.f * 0.9995f, 0.f, 0.995f, -0.10f,
+            uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
+        assert(!opposingWave.ricochet);
+    }
+
     std::printf("All apogee tests passed.\n");
     return 0;
 }

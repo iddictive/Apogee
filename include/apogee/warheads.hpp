@@ -337,9 +337,13 @@ inline WaterRicochetResult evaluateWaterRicochet(
     if (vn >= 0.f) return out; // moving away from wave surface
     const float sinTheta = -vn / speed;
     const float speedFactor = std::clamp((speed - 220.f) / 780.f, .35f, 1.f);
+    // Above Mach ~3.2 hydrodynamic impact pressure rises as v^2, plunging hypersonic
+    // airframes unless the grazing angle is genuinely razor-shallow.
+    const float hypersonicPlunge = std::clamp(1.f - (speed - 1100.f) / 2000.f, .42f, 1.f);
     const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
-    // Kinetic rods skip up to ~15 deg at high speed; explosive warheads only under ~8.3 deg.
-    const float critSin = (kinetic ? .260f : .145f) * speedFactor * (ricochetCount == 0u ? 1.f : .72f);
+    // Kinetic rods skip up to ~11.2 deg at Mach 3 (~5-7 deg at hypersonic speed);
+    // explosive warheads only under ~6 deg at Mach 3 (~2.5-3.8 deg at hypersonic speed).
+    const float critSin = (kinetic ? .195f : .105f) * speedFactor * hypersonicPlunge * (ricochetCount == 0u ? 1.f : .72f);
     if (sinTheta <= 0.f || sinTheta >= critSin) return out;
     const float u = 1.f - sinTheta / critSin;
     // Reflect across local 3D wave normal with inelastic vertical damping & tangential water drag.
