@@ -12,6 +12,7 @@ enum class WarheadKind : uint32_t {
     Cluster = 4,
     Thermobaric = 6,
     Focused = 7,
+    Kinetic = 8,
 };
 
 inline constexpr float nuclearRange = 9000.f;
@@ -289,6 +290,22 @@ struct NuclearPressureContact
 inline float nuclearFireStrength(const NuclearYield &yield, float distance)
 {
     return std::clamp((yield.fireRadius - distance) / (yield.fireRadius * .5f), 0.f, 1.f);
+}
+
+inline float warheadMassScale(uint32_t warhead, float balance)
+{
+    const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
+    if (balance < 0.f) return kinetic ? .85f : 1.f;
+    const float b = std::clamp(balance, 0.f, 1.f);
+    // For kinetic rod, slider scales actual rod mass (0.40x light .. 1.80x heavy).
+    // For explosive warheads, total warhead mass stays fixed while explosive<->casing ratio shifts.
+    return kinetic ? (.40f + 1.40f * b) : 1.f;
+}
+
+inline float coastGravityFor(bool isBallisticSub, bool isFragment)
+{
+    if (isBallisticSub) return 9.81f;
+    return isFragment ? 34.f : 28.f;
 }
 }
 
