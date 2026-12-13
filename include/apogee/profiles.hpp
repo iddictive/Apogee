@@ -750,8 +750,11 @@ inline MassSpec massSpec(Type type)
 inline float oreshnikStageSeparationAge(float duration, FlightVariation variation = {})
 {
     const float ramp = variedRamp(Type::Oreshnik, variation);
-    const float target = std::min(ramp * .68f, duration * .40f);
-    return std::clamp(target, 1.8f, std::max(1.8f, duration * .52f));
+    const float sepVar = variation.approachSeed
+        ? (.78f + .44f * variationBit(variation.approachSeed, 7u))
+        : 1.f;
+    const float target = std::min(ramp * .68f * sepVar, duration * .40f * sepVar);
+    return std::clamp(target, 1.8f, std::max(1.8f, duration * .56f));
 }
 
 inline float oreshnikStage2NozzleZ() { return 4.2f; }

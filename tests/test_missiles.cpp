@@ -342,11 +342,20 @@ int main()
             0.f, -2000.f * 0.031f, 2000.f * 0.9995f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
         assert(zirconGraze.ricochet && !zirconGraze.shattered && zirconGraze.damageHits >= 1u && zirconGraze.vy >= 6.f);
-        // Violent borderline explosive slap (2000 m/s, 2.8 deg) -> hydro-shatters instead of clean skip
+        // Violent borderline explosive slap (2000 m/s, 3.6 deg) -> hydro-shatters instead of clean skip
         const auto zirconShatter = bm::warheads::evaluateWaterRicochet(
-            0.f, -2000.f * 0.049f, 2000.f * 0.9988f, 0.f, 1.f, 0.f,
+            0.f, -2000.f * 0.063f, 2000.f * 0.9980f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
         assert(zirconShatter.shattered && !zirconShatter.ricochet && zirconShatter.damageHits >= 2u);
+        // Tandem shaped-charge warhead at 2000 m/s, 2.5 deg -> must NOT skip (extreme graze only)
+        const auto tandemNormal = bm::warheads::evaluateWaterRicochet(
+            0.f, -2000.f * 0.044f, 2000.f * 0.9990f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Focused), 0u);
+        assert(!tandemNormal.ricochet);
+        // Oreshnik Stage-1 separation age varies across distinct shot seeds
+        bm::FlightVariation vA{}; vA.approachSeed = 0x13579bdfu;
+        bm::FlightVariation vB{}; vB.approachSeed = 0x2468ace0u;
+        assert(std::abs(bm::oreshnikStageSeparationAge(24.f, vA) - bm::oreshnikStageSeparationAge(24.f, vB)) > 0.25f);
         // Kinetic rod at 1800 m/s: 4.5 deg grazes & skips with damageHits, 10 deg plunges
         const auto kineticGraze = bm::warheads::evaluateWaterRicochet(
             0.f, -1800.f * 0.078f, 1800.f * 0.997f, 0.f, 1.f, 0.f,

@@ -344,9 +344,12 @@ inline WaterRicochetResult evaluateWaterRicochet(
     // airframes unless the grazing angle is genuinely razor-shallow.
     const float hypersonicPlunge = std::clamp(1.f - (speed - 1100.f) / 2000.f, .42f, 1.f);
     const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
-    // Kinetic rods skip up to ~11.2 deg at Mach 3 (~5-7 deg at hypersonic speed);
-    // explosive warheads only under ~6 deg at Mach 3 (~2.5-3.8 deg at hypersonic speed).
-    const float critSin = (kinetic ? .195f : .105f) * speedFactor * hypersonicPlunge * (ricochetCount == 0u ? 1.f : .72f);
+    const bool tandem = warhead == uint32_t(WarheadKind::Focused);
+    // Kinetic rods skip up to ~11.2 deg at Mach 3 (~5-7 deg hypersonic);
+    // HE/frag/thermobaric/nuclear skip up to ~7.7 deg at Mach 3 (~3.5-4.8 deg hypersonic);
+    // shaped-charge tandem warheads detonate almost on touch (< ~3.5 deg extreme graze only).
+    const float baseSin = kinetic ? .195f : tandem ? .062f : .135f;
+    const float critSin = baseSin * speedFactor * hypersonicPlunge * (ricochetCount == 0u ? 1.f : .72f);
     if (sinTheta <= 0.f || sinTheta >= critSin) return out;
     const float stress = sinTheta / critSin;
     // Violent slap on a live explosive casing or repeated high-speed bounce breaks it up on impact.
