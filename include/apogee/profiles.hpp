@@ -63,7 +63,7 @@ inline float travelTime(float seconds, float ramp, float initial)
     const float u = std::max(0.f, seconds) / ramp;
     return ramp * (initial*u + (1.f-initial)*(u*u*u - .5f*u*u*u*u));
 }
-inline float rampTime(Type type) { return type == Type::Oreshnik ? 11.5f : type == Type::Shtorm ? 3.5f : type == Type::Kalibr ? 27.1f : type == Type::Patriot ? 2.2f : type == Type::Pantsir ? .75f : type == Type::Zircon ? 2.15f : 2.7f; }
+inline float rampTime(Type type) { return type == Type::Oreshnik ? 11.5f : type == Type::Shtorm ? 3.5f : type == Type::Kalibr ? 27.1f : type == Type::Patriot ? 2.2f : type == Type::Pantsir ? .75f : type == Type::Zircon ? 3.35f : 2.7f; }
 inline float initialSpeed(Type type) { return type == Type::Oreshnik ? .02f : type == Type::Shtorm ? .05f : type == Type::Kalibr ? 0.f : type == Type::Patriot ? .05f : type == Type::Zircon ? .015f : .1f; }
 // A heavy carrier clears the deck before entering its normal acceleration ramp.
 // The time warp joins the powered phase with matching position and speed.
@@ -702,6 +702,38 @@ constexpr std::array<uint32_t, 12> materialShades(uint32_t color)
     }
     return shades;
 }
+struct MassSpec
+{
+    float shellKg;
+    float warheadKg;
+    float fuelKg;
+    float stage1ShellKg;
+    float stage1FuelKg;
+};
+
+inline MassSpec massSpec(Type type)
+{
+    switch (type) {
+    // Oreshnik is a 2-stage IRBM: Stage 1 (3700 kg shell + 6400 kg propellant) lifts the stack
+    // almost to apogee, then detaches; Stage 2 retains 1500 kg bus/fairing + 1800 kg upper burn + warhead.
+    case Type::Oreshnik: return {5200.f, 1600.f, 8200.f, 3700.f, 6400.f};
+    case Type::Shtorm:   return {420.f,  220.f,  260.f,  0.f,    0.f};
+    case Type::Zircon:   return {1350.f, 400.f,  1750.f, 0.f,    0.f};
+    case Type::Kinzhal:  return {1400.f, 500.f,  1900.f, 0.f,    0.f};
+    case Type::Kalibr:
+    default:             return {780.f,  450.f,  550.f,  0.f,    0.f};
+    }
+}
+
+inline float oreshnikStageSeparationAge(float duration, FlightVariation variation = {})
+{
+    const float ramp = variedRamp(Type::Oreshnik, variation);
+    const float target = std::min(ramp * .68f, duration * .40f);
+    return std::clamp(target, 1.8f, std::max(1.8f, duration * .52f));
+}
+
+inline float oreshnikStage2NozzleZ() { return 4.2f; }
+
 inline float noseTip(Type type)
 {
     return type == Type::Oreshnik ? 15.f : type == Type::Zircon ? 6.8f : type == Type::Shtorm ? 6.f : type == Type::Kalibr ? 4.5f : type == Type::Patriot ? 4.6f : type == Type::Pantsir ? 3.6f : 5.3f;
@@ -820,6 +852,30 @@ template<class Emit> inline void geometry(Type type, Emit emit)
             const Vertex c0{radial*span+Vec3{0.f,0.f,-4.1f}, 0xff9aa8b6u};
             emit(a0,b0,c0); emit(c0,b0,a0);
         }
+    } else if (ballistic) {
+        // Dark scorched interstage separation collar between Stage 1 (z=-5..5) and Stage 2 (z=5..15)
+        // plus 4 stubby aft booster stabilizer fins.
+        for (unsigned side = 0; side < sides; ++side) {
+            const float a0 = tau * float(side) / float(sides);
+            const float a1 = tau * float((side + 1u) % sides) / float(sides);
+            const float rCollar = body * 1.02f;
+            const Vec3 p0{rCollar * std::cos(a0), rCollar * std::sin(a0), 4.65f};
+            const Vec3 p1{rCollar * std::cos(a1), rCollar * std::sin(a1), 4.65f};
+            const Vec3 p2{rCollar * std::cos(a1), rCollar * std::sin(a1), 5.35f};
+            const Vec3 p3{rCollar * std::cos(a0), rCollar * std::sin(a0), 5.35f};
+            constexpr uint32_t collarDark = 0xff222826u;
+            constexpr uint32_t collarEdge = 0xff343c38u;
+            emit(Vertex{p0, collarDark}, Vertex{p1, collarDark}, Vertex{p2, collarEdge});
+            emit(Vertex{p0, collarDark}, Vertex{p2, collarEdge}, Vertex{p3, collarEdge});
+        }
+        for (unsigned fin = 0; fin < 4u; ++fin) {
+            const float a = tau * float(fin) / 4.f + tau * .125f;
+            const Vec3 radial{std::cos(a), std::sin(a), 0.f};
+            const Vertex fa{radial * (body * .96f) + Vec3{0.f, 0.f, -2.4f}, 0xff464f42u};
+            const Vertex fb{radial * (body * .96f) + Vec3{0.f, 0.f, -4.6f}, 0xff2f362du};
+            const Vertex fc{radial * (body * 1.38f) + Vec3{0.f, 0.f, -4.4f}, 0xff626c5du};
+            emit(fa, fb, fc); emit(fc, fb, fa);
+        }
     } else for (unsigned fin=0; fin<(ballistic ? 0u : 4u); ++fin) {
         const float a = tau * float(fin) / 4.f;
         const Vec3 radial{std::cos(a),std::sin(a),0.f};
@@ -832,6 +888,80 @@ template<class Emit> inline void geometry(Type type, Emit emit)
         const Vertex b0{radial*root+Vec3{0.f,0.f,aft},heavy ? 0xff465967u : 0xff6c7674u};
         const Vertex c0{radial*span+Vec3{0.f,0.f,tip},heavy ? 0xff91a6b1u : 0xffbec6bfu};
         emit(a0,b0,c0); emit(c0,b0,a0);
+    }
+}
+
+// Detached Oreshnik Stage 1 booster (z = -5.0 .. +5.0) with scorched hollow interstage cavity.
+template<class Emit> inline void oreshnikStage1Geometry(Emit emit)
+{
+    constexpr unsigned sides = 12;
+    constexpr float tau = 6.283185307179586f;
+    const float body = bodyRadius(Type::Oreshnik);
+    const std::array<float, 4> z{-5.f, -4.5f, 4.65f, 5.15f};
+    const std::array<float, 4> radius{1.2f, body, body, body * .98f};
+    static constexpr auto tail = materialShades(0xff667072u);
+    static constexpr auto aft = materialShades(0xff5c6455u);
+    static constexpr auto collar = materialShades(0xff252b28u);
+    const auto pt = [&](unsigned ring, unsigned side) {
+        const float a = tau * float(side % sides) / float(sides);
+        return Vec3{radius[ring] * std::cos(a), radius[ring] * std::sin(a), z[ring]};
+    };
+    for (unsigned ring = 0; ring + 1 < z.size(); ++ring) {
+        const auto &sh = ring == 0 ? tail : ring == 2 ? collar : aft;
+        for (unsigned side = 0; side < sides; ++side) {
+            const uint32_t c0 = sh[side], c1 = sh[(side + 1u) % sides];
+            const Vertex a{pt(ring, side), c0}, b{pt(ring, side + 1u), c1};
+            const Vertex c{pt(ring + 1u, side + 1u), c1}, d{pt(ring + 1u, side), c0};
+            emit(a, b, c);
+            emit(a, c, d);
+        }
+    }
+    constexpr uint32_t inside = 0xff091016u, rim = 0xff40484au;
+    for (unsigned side = 0; side < sides; ++side) {
+        // Aft nozzle cavity
+        emit(Vertex{{0.f, 0.f, -4.42f}, inside}, Vertex{pt(0, side + 1u), rim}, Vertex{pt(0, side), rim});
+        // Forward interstage hollow cavity
+        emit(Vertex{{0.f, 0.f, 4.15f}, inside}, Vertex{pt(3, side), rim}, Vertex{pt(3, side + 1u), rim});
+    }
+    for (unsigned fin = 0; fin < 4u; ++fin) {
+        const float a = tau * float(fin) / 4.f + tau * .125f;
+        const Vec3 radial{std::cos(a), std::sin(a), 0.f};
+        const Vertex fa{radial * (body * .96f) + Vec3{0.f, 0.f, -2.4f}, 0xff464f42u};
+        const Vertex fb{radial * (body * .96f) + Vec3{0.f, 0.f, -4.6f}, 0xff2f362du};
+        const Vertex fc{radial * (body * 1.38f) + Vec3{0.f, 0.f, -4.4f}, 0xff626c5du};
+        emit(fa, fb, fc); emit(fc, fb, fa);
+    }
+}
+
+// Detached Oreshnik Stage 2 upper bus & warhead fairing (z = +4.2 .. +15.0, nose stays at +15.0).
+template<class Emit> inline void oreshnikStage2Geometry(Emit emit)
+{
+    constexpr unsigned sides = 12;
+    constexpr float tau = 6.283185307179586f;
+    const std::array<float, 5> z{oreshnikStage2NozzleZ(), 5.0f, 9.0f, 12.5f, noseTip(Type::Oreshnik)};
+    const std::array<float, 5> radius{.95f, 1.50f, 1.48f, .90f, 0.f};
+    static constexpr auto nozzle = materialShades(0xff5a6365u);
+    static constexpr auto bodySh = materialShades(0xff777d6bu);
+    static constexpr auto noseSh = materialShades(0xff60695du);
+    const auto pt = [&](unsigned ring, unsigned side) {
+        const float a = tau * float(side % sides) / float(sides);
+        return Vec3{radius[ring] * std::cos(a), radius[ring] * std::sin(a), z[ring]};
+    };
+    for (unsigned ring = 0; ring + 1 < z.size(); ++ring) {
+        const auto &sh = ring == 0 ? nozzle : ring >= 2 ? noseSh : bodySh;
+        for (unsigned side = 0; side < sides; ++side) {
+            const uint32_t c0 = sh[side], c1 = sh[(side + 1u) % sides];
+            const Vertex a{pt(ring, side), c0}, b{pt(ring, side + 1u), c1};
+            const Vertex c{pt(ring + 1u, side + 1u), c1}, d{pt(ring + 1u, side), c0};
+            emit(a, b, c);
+            if (ring + 2 < z.size()) {
+                emit(a, c, d);
+            } else {
+                constexpr uint32_t inside = 0xff091016u, rim = 0xff465052u;
+                emit(Vertex{{0.f, 0.f, z.front() + radius.front() * .42f}, inside},
+                     Vertex{pt(0, side + 1u), rim}, Vertex{pt(0, side), rim});
+            }
+        }
     }
 }
 

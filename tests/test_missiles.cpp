@@ -58,7 +58,7 @@ int main()
         assert(tris >= 100);
     }
 
-    // Oreshnik must achieve steep terminal descent
+    // Oreshnik must achieve steep terminal descent and valid 2-stage separation/mass/geometry
     {
         const float dur = bm::duration(bm::Type::Oreshnik, start, target, var);
         const bm::Vec3 pPre = bm::position(bm::Type::Oreshnik, start, target, 0.98f, dur, var);
@@ -66,6 +66,23 @@ int main()
         const bm::Vec3 delta = pEnd - pPre;
         const float horiz = std::hypot(delta.x, delta.z);
         assert(-delta.y > 0.5f * horiz);
+
+        const auto ms = bm::massSpec(bm::Type::Oreshnik);
+        assert(ms.stage1ShellKg > 0.f && ms.stage1ShellKg < ms.shellKg);
+        assert(ms.stage1FuelKg > 0.f && ms.stage1FuelKg < ms.fuelKg);
+        const float sepAge = bm::oreshnikStageSeparationAge(dur, var);
+        assert(sepAge >= 1.8f && sepAge < dur * 0.6f);
+
+        std::size_t s1Tris = 0, s2Tris = 0;
+        bm::oreshnikStage1Geometry([&](bm::Vertex a, bm::Vertex b, bm::Vertex c) {
+            assert(isFinite(a.position) && isFinite(b.position) && isFinite(c.position));
+            ++s1Tris;
+        });
+        bm::oreshnikStage2Geometry([&](bm::Vertex a, bm::Vertex b, bm::Vertex c) {
+            assert(isFinite(a.position) && isFinite(b.position) && isFinite(c.position));
+            ++s2Tris;
+        });
+        assert(s1Tris >= 80 && s2Tris >= 80);
     }
 
     // Zircon sea-skimming cruise clears ordinary swells while remaining low
