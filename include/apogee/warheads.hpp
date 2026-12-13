@@ -29,8 +29,8 @@ inline constexpr float clusterMinOpenHeight = 8.f;
 inline constexpr float clusterMinOpenFallSeconds = .06f;
 inline constexpr float clusterMaxOpenFallSeconds = .70f;
 inline constexpr float clusterMinOpenCarry = 45.f;
-inline constexpr float clusterMinArmRange = 320.f;
-inline constexpr float clusterMinArmTraveled = 180.f;
+inline constexpr float clusterMinArmRange = 180.f;
+inline constexpr float clusterMinArmTraveled = 90.f;
 inline constexpr float interceptionFragmentAirDrag = .08f;
 inline constexpr float kalibrEvasionRamp = .7f;
 inline constexpr float kalibrEvasionDuration = 1.7f;
@@ -138,9 +138,10 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
         (h > 60.f ? (vy <= -speed * .12f) : (vy < -.5f))) {
         const float fallSec = clusterFallSeconds(h, vy);
         const float maxFallSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * h) / speed);
-        if (std::isfinite(fallSec) && fallSec >= clusterMinOpenFallSeconds && fallSec <= maxFallSec) {
+        const bool imminentFloor = fallSec > 0.005f && fallSec < clusterMinOpenFallSeconds && h >= 6.f;
+        if (std::isfinite(fallSec) && (fallSec >= clusterMinOpenFallSeconds || imminentFloor) && fallSec <= maxFallSec) {
             const float travel = dragTravelTime(clusterAirDrag, fallSec);
-            if (std::isfinite(travel) && travel > .01f && speed * travel >= clusterMinOpenCarry) {
+            if (std::isfinite(travel) && travel > .005f && (speed * travel >= clusterMinOpenCarry || imminentFloor)) {
                 const float landX = px + vx * travel;
                 const float landZ = pz + vz * travel;
                 const float missDist = std::hypot(ax - landX, az - landZ);
@@ -149,7 +150,7 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
                 const float maxMissRatio = .42f - .28f * timeFrac;
                 const float maxMissMeters = std::min(160.f, std::max(36.f, dist * maxMissRatio));
                 const float maxCorrSpeed = (45.f - 15.f * timeFrac) + (.38f - .20f * timeFrac) * speed;
-                if (missDist <= maxMissMeters && vCorr <= maxCorrSpeed) {
+                if ((missDist <= maxMissMeters && vCorr <= maxCorrSpeed) || (imminentFloor && missDist <= 75.f)) {
                     floorReady = true;
                     floorFallSec = fallSec;
                     floorTravel = travel;

@@ -263,6 +263,14 @@ int main()
         const auto overRidge = bm::warheads::evaluateAutoClusterRelease(
             0.f, 45.f, 800.f, 0.f, 40.f, 1200.f, 0.f, 0.f, 3200.f, 0.f, 3200.f, 800.f, false, distantRidge);
         assert(!overRidge.ready);
+        // Fast steep Kinzhal dive near target (short fallSec < 0.06s) must still open instead of slamming intact
+        const auto kinzhalLate = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 38.f, 960.f, 0.f, -1400.f, 1200.f, 0.f, 2.f, 990.f, 0.f, 1000.f, 960.f, false);
+        assert(kinzhalLate.ready);
+        // Short-range cluster (240 m) must still arm and open cleanly
+        const auto shortCluster = bm::warheads::evaluateAutoClusterRelease(
+            0.f, 55.f, 160.f, 0.f, -350.f, 500.f, 0.f, 2.f, 240.f, 0.f, 240.f, 160.f, false);
+        assert(shortCluster.ready);
     }
 
     // Launch speeds and early boost profiles must stay invariant across firing ranges
