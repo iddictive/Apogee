@@ -856,31 +856,31 @@ template<class Emit> inline void geometry(Type type, Emit emit)
                      Vertex{point(0,side+1),rim}, Vertex{point(0,side),rim});
             }
         }
+    // 3D beveled wedge fin (non-coplanar left/right faces + aft edge) to eliminate
+    // double-sided z-fighting flicker and bright flat-strip appearance.
+    const auto emitWedgeFin = [&](float angle, float root, float span,
+                                  float zFwd, float zAft, float zTip, float halfThick,
+                                  uint32_t cFwd, uint32_t cAft, uint32_t cTip) {
+        const Vec3 rad{std::cos(angle), std::sin(angle), 0.f};
+        const Vec3 tan{-std::sin(angle), std::cos(angle), 0.f};
+        const Vec3 pFwd = rad * root + Vec3{0.f, 0.f, zFwd};
+        const Vec3 pAftL = rad * root + tan * halfThick + Vec3{0.f, 0.f, zAft};
+        const Vec3 pAftR = rad * root - tan * halfThick + Vec3{0.f, 0.f, zAft};
+        const Vec3 pTip = rad * span + Vec3{0.f, 0.f, zTip};
+        emit(Vertex{pFwd, cFwd}, Vertex{pAftL, cAft}, Vertex{pTip, cTip});
+        emit(Vertex{pFwd, cFwd}, Vertex{pTip, cTip}, Vertex{pAftR, cAft});
+        emit(Vertex{pAftR, cAft}, Vertex{pTip, cTip}, Vertex{pAftL, cAft});
+    };
     if (pantsir) {
         for (unsigned fin = 0; fin < 4u; ++fin) {
             const float a = tau * float(fin) / 4.f;
-            const Vec3 radial{std::cos(a), std::sin(a), 0.f};
-            // Booster aft fins
-            const Vertex a0{radial*.41f+Vec3{0.f,0.f,-1.55f}, 0xff5a665eu};
-            const Vertex b0{radial*.41f+Vec3{0.f,0.f,-2.72f}, 0xff3b443eu};
-            const Vertex c0{radial*.72f+Vec3{0.f,0.f,-2.65f}, 0xff7b8880u};
-            emit(a0,b0,c0); emit(c0,b0,a0);
-            // Forward dart canards
-            const Vertex ca{radial*.21f+Vec3{0.f,0.f,2.42f}, 0xff9ea8a4u};
-            const Vertex cb{radial*.21f+Vec3{0.f,0.f,1.92f}, 0xff6e7774u};
-            const Vertex cc{radial*.38f+Vec3{0.f,0.f,1.98f}, 0xffc6cfccu};
-            emit(ca,cb,cc); emit(cc,cb,ca);
+            emitWedgeFin(a, .41f, .72f, -1.55f, -2.72f, -2.65f, .025f, 0xff5a665eu, 0xff3b443eu, 0xff6b7870u);
+            emitWedgeFin(a, .21f, .38f, 2.42f, 1.92f, 1.98f, .018f, 0xff808a86u, 0xff5a6360u, 0xff949e9au);
         }
     } else if (waverider) {
         for (unsigned fin = 0; fin < 4u; ++fin) {
             const float a = tau * float(fin) / 4.f + tau * .125f;
-            const Vec3 radial{std::cos(a), std::sin(a), 0.f};
-            const float root = body * .86f;
-            const float span = outerRadius(type);
-            const Vertex a0{radial*root+Vec3{0.f,0.f,-2.5f}, 0xff6e7b88u};
-            const Vertex b0{radial*root+Vec3{0.f,0.f,-4.3f}, 0xff404b56u};
-            const Vertex c0{radial*span+Vec3{0.f,0.f,-4.1f}, 0xff9aa8b6u};
-            emit(a0,b0,c0); emit(c0,b0,a0);
+            emitWedgeFin(a, body * .86f, outerRadius(type), -2.5f, -4.3f, -4.1f, .032f, 0xff586572u, 0xff36404au, 0xff6e7c8au);
         }
     } else if (ballistic) {
         // Dark scorched interstage separation collar between Stage 1 (z=-5..5) and Stage 2 (z=5..15)
@@ -900,24 +900,20 @@ template<class Emit> inline void geometry(Type type, Emit emit)
         }
         for (unsigned fin = 0; fin < 4u; ++fin) {
             const float a = tau * float(fin) / 4.f + tau * .125f;
-            const Vec3 radial{std::cos(a), std::sin(a), 0.f};
-            const Vertex fa{radial * (body * .96f) + Vec3{0.f, 0.f, -2.4f}, 0xff464f42u};
-            const Vertex fb{radial * (body * .96f) + Vec3{0.f, 0.f, -4.6f}, 0xff2f362du};
-            const Vertex fc{radial * (body * 1.38f) + Vec3{0.f, 0.f, -4.4f}, 0xff626c5du};
-            emit(fa, fb, fc); emit(fc, fb, fa);
+            emitWedgeFin(a, body * .96f, body * 1.38f, -2.4f, -4.6f, -4.4f, .055f, 0xff464f42u, 0xff2f362du, 0xff586254u);
         }
     } else for (unsigned fin=0; fin<(ballistic ? 0u : 4u); ++fin) {
         const float a = tau * float(fin) / 4.f;
-        const Vec3 radial{std::cos(a),std::sin(a),0.f};
         const float root = heavy ? .96f : cruise ? .54f : patriot ? .48f : .65f;
         const float span = outerRadius(type);
         const float forward = heavy ? -3.1f : cruise ? -.2f : patriot ? -2.2f : -2.7f;
         const float aft = heavy ? -5.2f : patriot ? -3.6f : -3.9f;
         const float tip = heavy ? -4.9f : patriot ? -3.3f : -3.5f;
-        const Vertex a0{radial*root+Vec3{0.f,0.f,forward},heavy ? 0xff697c89u : 0xff8e9996u};
-        const Vertex b0{radial*root+Vec3{0.f,0.f,aft},heavy ? 0xff465967u : 0xff6c7674u};
-        const Vertex c0{radial*span+Vec3{0.f,0.f,tip},heavy ? 0xff91a6b1u : 0xffbec6bfu};
-        emit(a0,b0,c0); emit(c0,b0,a0);
+        const float thick = heavy ? .065f : .042f;
+        emitWedgeFin(a, root, span, forward, aft, tip, thick,
+                     heavy ? 0xff4e5f6bu : 0xff6d7774u,
+                     heavy ? 0xff364550u : 0xff525b59u,
+                     heavy ? 0xff627480u : 0xff808a86u);
     }
 }
 
@@ -955,11 +951,15 @@ template<class Emit> inline void oreshnikStage1Geometry(Emit emit)
     }
     for (unsigned fin = 0; fin < 4u; ++fin) {
         const float a = tau * float(fin) / 4.f + tau * .125f;
-        const Vec3 radial{std::cos(a), std::sin(a), 0.f};
-        const Vertex fa{radial * (body * .96f) + Vec3{0.f, 0.f, -2.4f}, 0xff464f42u};
-        const Vertex fb{radial * (body * .96f) + Vec3{0.f, 0.f, -4.6f}, 0xff2f362du};
-        const Vertex fc{radial * (body * 1.38f) + Vec3{0.f, 0.f, -4.4f}, 0xff626c5du};
-        emit(fa, fb, fc); emit(fc, fb, fa);
+        const Vec3 rad{std::cos(a), std::sin(a), 0.f};
+        const Vec3 tan{-std::sin(a), std::cos(a), 0.f};
+        const Vec3 pFwd = rad * (body * .96f) + Vec3{0.f, 0.f, -2.4f};
+        const Vec3 pAftL = rad * (body * .96f) + tan * .055f + Vec3{0.f, 0.f, -4.6f};
+        const Vec3 pAftR = rad * (body * .96f) - tan * .055f + Vec3{0.f, 0.f, -4.6f};
+        const Vec3 pTip = rad * (body * 1.38f) + Vec3{0.f, 0.f, -4.4f};
+        emit(Vertex{pFwd, 0xff464f42u}, Vertex{pAftL, 0xff2f362du}, Vertex{pTip, 0xff586254u});
+        emit(Vertex{pFwd, 0xff464f42u}, Vertex{pTip, 0xff586254u}, Vertex{pAftR, 0xff2f362du});
+        emit(Vertex{pAftR, 0xff2f362du}, Vertex{pTip, 0xff586254u}, Vertex{pAftL, 0xff2f362du});
     }
 }
 
