@@ -325,7 +325,8 @@ inline WaterRicochetResult evaluateWaterRicochet(
     float vx, float vy, float vz,
     float nx, float ny, float nz,
     uint32_t warhead,
-    uint32_t ricochetCount)
+    uint32_t ricochetCount,
+    float dragVariation = 0.5f)
 {
     WaterRicochetResult out{};
     if (ricochetCount >= 2u || vy >= -0.5f) return out;
@@ -359,9 +360,11 @@ inline WaterRicochetResult evaluateWaterRicochet(
         return out;
     }
     const float u = 1.f - stress;
-    // Reflect across local 3D wave normal with inelastic vertical damping & tangential water drag.
+    // Reflect across local 3D wave normal with inelastic vertical damping & noticeable random water drag (~22-62% loss).
     const float restitution = .42f + .26f * u;
-    const float tangentialRetain = std::clamp((kinetic ? .88f : .80f) - 1.05f * sinTheta, .54f, .88f);
+    const float baseRetain = (kinetic ? .76f : .68f) - 1.15f * sinTheta;
+    const float dragJitter = .70f + .38f * std::clamp(dragVariation, 0.f, 1.f);
+    const float tangentialRetain = std::clamp(baseRetain * dragJitter, .38f, .78f);
     const float tx = vx - vn * ux, ty = vy - vn * uy, tz = vz - vn * uz;
     const float outVn = std::max(-vn * restitution, speed * (.035f + .035f * u));
     out.vx = tx * tangentialRetain + ux * outVn;
