@@ -329,7 +329,8 @@ inline WaterRicochetResult evaluateWaterRicochet(
     float dragVariation = 0.5f)
 {
     WaterRicochetResult out{};
-    if (ricochetCount >= 2u || vy >= -0.5f) return out;
+    // Bounce count is naturally bounded by speed loss, angle, and wave normals (only guard against degenerate loops).
+    if (ricochetCount >= 8u || vy >= -0.5f) return out;
     const float speedSq = vx * vx + vy * vy + vz * vz;
     if (!std::isfinite(speedSq) || speedSq < 260.f * 260.f) return out;
     const float speed = std::sqrt(speedSq);
@@ -350,7 +351,7 @@ inline WaterRicochetResult evaluateWaterRicochet(
     // HE/frag/thermobaric/nuclear skip up to ~7.7 deg at Mach 3 (~3.5-4.8 deg hypersonic);
     // shaped-charge tandem warheads detonate almost on touch (< ~3.5 deg extreme graze only).
     const float baseSin = kinetic ? .195f : tandem ? .062f : .135f;
-    const float critSin = baseSin * speedFactor * hypersonicPlunge * (ricochetCount == 0u ? 1.f : .72f);
+    const float critSin = baseSin * speedFactor * hypersonicPlunge;
     if (sinTheta <= 0.f || sinTheta >= critSin) return out;
     const float stress = sinTheta / critSin;
     // Violent slap on a live explosive casing or repeated high-speed bounce breaks it up on impact.
@@ -360,11 +361,11 @@ inline WaterRicochetResult evaluateWaterRicochet(
         return out;
     }
     const float u = 1.f - stress;
-    // Reflect across local 3D wave normal with inelastic vertical damping & noticeable random water drag (~22-62% loss).
+    // Reflect across local 3D wave normal with inelastic vertical damping & random water drag (~15-38% speed loss).
     const float restitution = .42f + .26f * u;
-    const float baseRetain = (kinetic ? .76f : .68f) - 1.15f * sinTheta;
-    const float dragJitter = .70f + .38f * std::clamp(dragVariation, 0.f, 1.f);
-    const float tangentialRetain = std::clamp(baseRetain * dragJitter, .38f, .78f);
+    const float baseRetain = (kinetic ? .86f : .78f) - .90f * sinTheta;
+    const float dragJitter = .78f + .24f * std::clamp(dragVariation, 0.f, 1.f);
+    const float tangentialRetain = std::clamp(baseRetain * dragJitter, .62f, .86f);
     const float tx = vx - vn * ux, ty = vy - vn * uy, tz = vz - vn * uz;
     const float outVn = std::max(-vn * restitution, speed * (.035f + .035f * u));
     out.vx = tx * tangentialRetain + ux * outVn;

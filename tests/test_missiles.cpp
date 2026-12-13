@@ -99,8 +99,10 @@ int main()
         // Low speed plunges
         const auto slow = bm::warheads::evaluateWaterRicochet(120.f, -10.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
         assert(!slow.ricochet);
-        // Max 2 skips
-        const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 2u);
+        // High-speed 3rd skip is allowed if speed & angle still permit; degenerate cap stops at 8
+        const auto third = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 2u);
+        assert(third.ricochet && third.speedRetention < 0.88f && third.speedRetention > 0.55f);
+        const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 8u);
         assert(!capped.ricochet);
     }
 
