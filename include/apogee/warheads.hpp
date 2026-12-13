@@ -315,44 +315,44 @@ struct WaterRicochetResult
     float speedRetention = 1.f;
 };
 
-// Evaluates shallow grazing-angle water skip/ricochet for warheads & missiles.
-// randomUnit in [0, 1), lateralUnit in [-1, 1].
+// Deterministic wave-normal water ricochet for shallow grazing impacts.
+// Uses the real local 3D wave normal (nx, ny, nz) so opposing wave faces catch
+// and plunge the missile while shallow troughs/back-slopes cleanly deflect it.
 inline WaterRicochetResult evaluateWaterRicochet(
     float vx, float vy, float vz,
+    float nx, float ny, float nz,
     uint32_t warhead,
-    uint32_t ricochetCount,
-    float randomUnit,
-    float lateralUnit = 0.f)
+    uint32_t ricochetCount)
 {
     WaterRicochetResult out{};
     if (ricochetCount >= 2u || vy >= -0.5f) return out;
     const float speedSq = vx * vx + vy * vy + vz * vz;
-    if (!std::isfinite(speedSq) || speedSq < 240.f * 240.f) return out;
+    if (!std::isfinite(speedSq) || speedSq < 260.f * 260.f) return out;
     const float speed = std::sqrt(speedSq);
-    const float sinAngle = -vy / speed; // sine of entry grazing angle below horizontal
+    const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+    const float ux = nLen > 1e-4f ? nx / nLen : 0.f;
+    const float uy = nLen > 1e-4f ? ny / nLen : 1.f;
+    const float uz = nLen > 1e-4f ? nz / nLen : 0.f;
+    const float vn = vx * ux + vy * uy + vz * uz;
+    if (vn >= 0.f) return out; // moving away from wave surface
+    const float sinTheta = -vn / speed;
+    const float speedFactor = std::clamp((speed - 220.f) / 780.f, .35f, 1.f);
     const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
-    // Kinetic rods skip up to ~16 deg (sin ~0.275); explosive warheads up to ~11 deg (sin ~0.19).
-    const float maxSin = kinetic ? .275f : .190f;
-    if (sinAngle <= 0.f || sinAngle >= maxSin) return out;
-    const float u = 1.f - sinAngle / maxSin;
-    const float maxChance = (kinetic ? .75f : .42f) * (ricochetCount == 0u ? 1.f : .55f);
-    const float chance = maxChance * u * (2.f - u);
-    if (randomUnit >= chance) return out;
-    const float retain = (kinetic ? .74f : .66f) + .10f * u;
-    const float horiz = std::hypot(vx, vz);
-    if (horiz < 1.f) return out;
-    const float hx = vx / horiz, hz = vz / horiz;
-    const float sideYaw = lateralUnit * .035f;
-    const float rx = hx - hz * sideYaw, rz = hz + hx * sideYaw;
-    const float rLen = std::hypot(rx, rz);
-    const float nx = rx / rLen, nz = rz / rLen;
-    const float outHoriz = horiz * retain;
-    const float outVy = std::clamp(-vy * .55f + speed * .045f, 9.f, speed * .26f);
+    // Kinetic rods skip up to ~15 deg at high speed; explosive warheads only under ~8.3 deg.
+    const float critSin = (kinetic ? .260f : .145f) * speedFactor * (ricochetCount == 0u ? 1.f : .72f);
+    if (sinTheta <= 0.f || sinTheta >= critSin) return out;
+    const float u = 1.f - sinTheta / critSin;
+    // Reflect across local 3D wave normal with inelastic vertical damping & tangential water drag.
+    const float restitution = .42f + .26f * u;
+    const float tangentialRetain = std::clamp((kinetic ? .88f : .80f) - 1.05f * sinTheta, .54f, .88f);
+    const float tx = vx - vn * ux, ty = vy - vn * uy, tz = vz - vn * uz;
+    const float outVn = std::max(-vn * restitution, speed * (.035f + .035f * u));
+    out.vx = tx * tangentialRetain + ux * outVn;
+    out.vy = ty * tangentialRetain + uy * outVn;
+    out.vz = tz * tangentialRetain + uz * outVn;
+    if (out.vy < 6.f) out.vy = 6.f;
     out.ricochet = true;
-    out.vx = nx * outHoriz;
-    out.vy = outVy;
-    out.vz = nz * outHoriz;
-    out.speedRetention = retain;
+    out.speedRetention = std::sqrt(out.vx * out.vx + out.vy * out.vy + out.vz * out.vz) / speed;
     return out;
 }
 }
