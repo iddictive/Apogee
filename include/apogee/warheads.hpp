@@ -312,6 +312,8 @@ inline float coastGravityFor(bool isBallisticSub, bool isFragment)
 struct WaterRicochetResult
 {
     bool ricochet = false;
+    bool shattered = false;
+    uint8_t damageHits = 0;
     float vx = 0.f, vy = 0.f, vz = 0.f;
     float speedRetention = 1.f;
 };
@@ -346,7 +348,14 @@ inline WaterRicochetResult evaluateWaterRicochet(
     // explosive warheads only under ~6 deg at Mach 3 (~2.5-3.8 deg at hypersonic speed).
     const float critSin = (kinetic ? .195f : .105f) * speedFactor * hypersonicPlunge * (ricochetCount == 0u ? 1.f : .72f);
     if (sinTheta <= 0.f || sinTheta >= critSin) return out;
-    const float u = 1.f - sinTheta / critSin;
+    const float stress = sinTheta / critSin;
+    // Violent slap on a live explosive casing or repeated high-speed bounce breaks it up on impact.
+    if (!kinetic && ((stress > .78f && speed > 750.f) || (ricochetCount >= 1u && stress > .55f))) {
+        out.shattered = true;
+        out.damageHits = 2u;
+        return out;
+    }
+    const float u = 1.f - stress;
     // Reflect across local 3D wave normal with inelastic vertical damping & tangential water drag.
     const float restitution = .42f + .26f * u;
     const float tangentialRetain = std::clamp((kinetic ? .88f : .80f) - 1.05f * sinTheta, .54f, .88f);
@@ -357,6 +366,7 @@ inline WaterRicochetResult evaluateWaterRicochet(
     out.vz = tz * tangentialRetain + uz * outVn;
     if (out.vy < 6.f) out.vy = 6.f;
     out.ricochet = true;
+    out.damageHits = (stress > .58f || speed > 1350.f || ricochetCount > 0u) ? 2u : 1u;
     out.speedRetention = std::sqrt(out.vx * out.vx + out.vy * out.vy + out.vz * out.vz) / speed;
     return out;
 }
