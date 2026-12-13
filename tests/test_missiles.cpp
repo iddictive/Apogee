@@ -104,6 +104,9 @@ int main()
         assert(third.ricochet && third.speedRetention < 0.88f && third.speedRetention > 0.55f);
         const auto capped = bm::warheads::evaluateWaterRicochet(900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 8u);
         assert(!capped.ricochet);
+        // Grazing vertical cliff deflection succeeds laterally without forcing upward vy
+        const auto cliff = bm::warheads::evaluateWaterRicochet(900.f, 0.f, -120.f, 0.f, 0.f, 1.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, 0.5f, true);
+        assert(cliff.ricochet && cliff.vz > 0.f && cliff.vx > 0.f && cliff.speedRetention < 0.88f);
     }
 
     // Zircon sea-skimming cruise clears ordinary swells while remaining low
