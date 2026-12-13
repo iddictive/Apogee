@@ -337,16 +337,21 @@ int main()
             0.f, -2000.f * 0.105f, 2000.f * 0.994f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
         assert(!zirconNormal.ricochet);
-        // Explosive Zircon at 2000 m/s, 1.8 deg grazing -> ricochets
+        // Explosive Zircon at 2000 m/s, 1.8 deg grazing -> ricochets with hull dents/damage
         const auto zirconGraze = bm::warheads::evaluateWaterRicochet(
             0.f, -2000.f * 0.031f, 2000.f * 0.9995f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
-        assert(zirconGraze.ricochet && zirconGraze.vy >= 6.f);
-        // Kinetic rod at 1800 m/s: 4.5 deg grazes & skips, 10 deg plunges
+        assert(zirconGraze.ricochet && !zirconGraze.shattered && zirconGraze.damageHits >= 1u && zirconGraze.vy >= 6.f);
+        // Violent borderline explosive slap (2000 m/s, 2.8 deg) -> hydro-shatters instead of clean skip
+        const auto zirconShatter = bm::warheads::evaluateWaterRicochet(
+            0.f, -2000.f * 0.049f, 2000.f * 0.9988f, 0.f, 1.f, 0.f,
+            uint32_t(bm::warheads::WarheadKind::Conventional), 0u);
+        assert(zirconShatter.shattered && !zirconShatter.ricochet && zirconShatter.damageHits >= 2u);
+        // Kinetic rod at 1800 m/s: 4.5 deg grazes & skips with damageHits, 10 deg plunges
         const auto kineticGraze = bm::warheads::evaluateWaterRicochet(
             0.f, -1800.f * 0.078f, 1800.f * 0.997f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
-        assert(kineticGraze.ricochet);
+        assert(kineticGraze.ricochet && !kineticGraze.shattered && kineticGraze.damageHits >= 1u);
         const auto kineticDive = bm::warheads::evaluateWaterRicochet(
             0.f, -1800.f * 0.174f, 1800.f * 0.985f, 0.f, 1.f, 0.f,
             uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
