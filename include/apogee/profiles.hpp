@@ -733,6 +733,14 @@ inline float oreshnikStageSeparationAge(float duration, FlightVariation variatio
 }
 
 inline float oreshnikStage2NozzleZ() { return 4.2f; }
+inline float oreshnikStage2CoastDuration() { return .55f; }
+inline float oreshnikStage2RampDuration() { return .65f; }
+inline float oreshnikStage2Throttle(float sinceSeparation)
+{
+    if (!std::isfinite(sinceSeparation) || sinceSeparation < oreshnikStage2CoastDuration()) return 0.f;
+    const float u = std::clamp((sinceSeparation - oreshnikStage2CoastDuration()) / oreshnikStage2RampDuration(), 0.f, 1.f);
+    return u * u * (3.f - 2.f * u);
+}
 
 inline float noseTip(Type type)
 {
