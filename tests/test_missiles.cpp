@@ -377,6 +377,44 @@ int main()
         assert(!opposingWave.ricochet);
     }
 
+    // Water-ricochet hull wear (MSL-DENT-01): cohesive longitudinal crease & metallic scuff,
+    // preserving fin tips and never producing ember-orange combat fire colors.
+    {
+        for (const auto type : {bm::Type::Kalibr, bm::Type::Zircon, bm::Type::Kinzhal, bm::Type::Oreshnik}) {
+            const float rBody = bm::bodyRadius(type);
+            unsigned dentedVerts = 0, scuffedVerts = 0, finVertsChecked = 0;
+            const auto checkVert = [&](const bm::Vertex &orig) {
+                bm::Vertex v1 = orig;
+                bm::applyWaterRicochetWear(v1, type, type == bm::Type::Oreshnik, 2u, 42u);
+                assert(std::isfinite(v1.position.x) && std::isfinite(v1.position.y) && std::isfinite(v1.position.z));
+                const float r0 = std::hypot(orig.position.x, orig.position.y);
+                const float r1 = std::hypot(v1.position.x, v1.position.y);
+                if (r0 > rBody * 1.07f) {
+                    // Control fins must never be radially pinched
+                    assert(std::abs(r1 - r0) < 1.e-5f);
+                    ++finVertsChecked;
+                } else if (r0 > 1.e-3f) {
+                    assert(r1 >= r0 * 0.79f && r1 <= r0 * 1.03f);
+                    if (r0 - r1 > r0 * 0.02f) ++dentedVerts;
+                }
+                if (v1.color != orig.color) {
+                    ++scuffedVerts;
+                    const int r = int((v1.color >> 16) & 255u);
+                    const int b = int(v1.color & 255u);
+                    // Cool metallic wear (never fiery orange ember R >> B + 120)
+                    assert(r - b < 90);
+                }
+            };
+            const auto triCheck = [&](const bm::Vertex &a, const bm::Vertex &b, const bm::Vertex &c) {
+                checkVert(a); checkVert(b); checkVert(c);
+            };
+            if (type == bm::Type::Oreshnik) bm::oreshnikStage2Geometry(triCheck);
+            else bm::geometry(type, triCheck);
+            assert(dentedVerts > 0 && scuffedVerts > 0);
+            if (type != bm::Type::Oreshnik) assert(finVertsChecked > 0);
+        }
+    }
+
     std::printf("All apogee tests passed.\n");
     return 0;
 }
