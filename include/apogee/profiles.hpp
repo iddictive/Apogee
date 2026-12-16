@@ -998,6 +998,92 @@ template<class Emit> inline void oreshnikStage2Geometry(Emit emit)
     }
 }
 
+inline void applyWaterRicochetWear(Vertex &v, Type type, bool oreshnikUpperStage,
+                                   uint32_t dentHits, uint32_t shotSeed)
+{
+    if (dentHits == 0u) return;
+    const uint32_t hits = std::min(3u, dentHits);
+    const float zNose = noseTip(type);
+    const float zTail = oreshnikUpperStage ? oreshnikStage2NozzleZ() : tailTip(type);
+    const float len = std::max(0.75f, zNose - zTail);
+    const float rBody = std::max(0.08f, bodyRadius(type));
+
+    auto hash01 = [](uint32_t seed, uint32_t salt) -> float {
+        uint32_t h = seed ^ (salt * 0x9e3779b9u);
+        h ^= h >> 16;
+        h *= 0x7feb352du;
+        h ^= h >> 15;
+        h *= 0x846ca68bu;
+        h ^= h >> 16;
+        return float(h & 0x00ffffffu) * (1.0f / 16777215.0f);
+    };
+
+    const float rXY = std::hypot(v.position.x, v.position.y);
+    if (rXY < 1.e-4f) return;
+    // Preserve thin control fins and outer strakes without radial pinching; only
+    // cylindrical/conical fuselage skin within 1.06 * rBody undergoes denting.
+    const bool isFuselageSkin = rXY <= rBody * 1.06f;
+    const float theta = std::atan2(v.position.y, v.position.x);
+    const float baseAzimuth = -1.5707963f + (hash01(shotSeed, 0x31a9c5d1u) - 0.5f) * 0.95f;
+
+    float troughTotal = 0.0f;
+    float ridgeTotal = 0.0f;
+    float scuffTotal = 0.0f;
+
+    for (uint32_t i = 0; i < hits; ++i)
+    {
+        const uint32_t salt = 0x51a9d317u + i * 0x1b873593u;
+        const float az = baseAzimuth + (float(i) - 0.5f * float(hits - 1u)) * 0.42f +
+            (hash01(shotSeed, salt ^ 0x11u) - 0.5f) * 0.18f;
+        const float cosAz = std::cos(theta - az);
+        if (cosAz <= 0.18f) continue;
+
+        const float angFactor = std::clamp((cosAz - 0.18f) / 0.82f, 0.0f, 1.0f);
+        const float zCenter = zTail + len * (0.30f + 0.46f * hash01(shotSeed, salt ^ 0x23u));
+        const float zHalfSpan = len * (0.17f + 0.07f * hash01(shotSeed, salt ^ 0x37u));
+        const float dz = (v.position.z - zCenter) / std::max(0.12f, zHalfSpan);
+        if (std::abs(dz) >= 1.45f) continue;
+
+        const float axial = std::exp(-dz * dz * 1.65f);
+        const float core = angFactor * angFactor * axial;
+        const float shoulder = std::max(0.0f, angFactor * (1.0f - angFactor) * 3.4f - 0.25f) * axial;
+        troughTotal += core * (0.068f + 0.020f * float(i == 0u));
+        ridgeTotal += shoulder * 0.018f;
+
+        const float streakPhase = theta * 17.0f + (v.position.z - zTail) * (4.2f / std::max(0.5f, rBody)) +
+            hash01(shotSeed, salt ^ 0x4du) * 6.2831853f;
+        const float streak = 0.58f + 0.42f * std::sin(streakPhase) * std::cos(streakPhase * 0.63f + dz * 2.1f);
+        scuffTotal = std::max(scuffTotal, std::clamp(angFactor * axial * (0.65f + 0.55f * streak), 0.0f, 1.0f));
+    }
+
+    if (isFuselageSkin && (troughTotal > 1.e-4f || ridgeTotal > 1.e-4f))
+    {
+        const float radialDelta = std::clamp(troughTotal, 0.0f, 0.155f) - std::clamp(ridgeTotal, 0.0f, 0.024f);
+        const float scale = std::clamp(1.0f - radialDelta, 0.80f, 1.024f);
+        v.position.x *= scale;
+        v.position.y *= scale;
+    }
+
+    if (scuffTotal > 0.08f)
+    {
+        const float wear = std::clamp((scuffTotal - 0.08f) / 0.92f, 0.0f, 1.0f);
+        const float creaseShadow = std::clamp(troughTotal * 5.2f, 0.0f, 0.78f);
+        const float edgePolish = std::clamp(wear * (1.0f - 0.65f * creaseShadow) + ridgeTotal * 8.0f, 0.0f, 1.0f);
+        const float metalR = 82.0f + 96.0f * edgePolish - 24.0f * creaseShadow;
+        const float metalG = 88.0f + 101.0f * edgePolish - 24.0f * creaseShadow;
+        const float metalB = 96.0f + 108.0f * edgePolish - 22.0f * creaseShadow;
+        const float blend = std::clamp(wear * (0.46f + 0.28f * edgePolish), 0.0f, 0.74f);
+
+        const float origR = float((v.color >> 16) & 255u);
+        const float origG = float((v.color >> 8) & 255u);
+        const float origB = float(v.color & 255u);
+        const uint32_t outR = uint32_t(std::clamp(origR + (metalR - origR) * blend, 0.0f, 255.0f) + 0.5f);
+        const uint32_t outG = uint32_t(std::clamp(origG + (metalG - origG) * blend, 0.0f, 255.0f) + 0.5f);
+        const uint32_t outB = uint32_t(std::clamp(origB + (metalB - origB) * blend, 0.0f, 255.0f) + 0.5f);
+        v.color = (v.color & 0xff000000u) | (outR << 16) | (outG << 8) | outB;
+    }
+}
+
 }
 
 namespace apogee { using namespace storm::ship::phonk::missile; }
