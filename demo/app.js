@@ -3461,9 +3461,20 @@ function animate(now) {
     m.mesh.position.set(p.x, p.y, p.z);
 
     let forward;
-    if (state.type === Type.Kalibr && state.elapsed < kalibrLaunchDuration(m.variation)) {
-      const axis = kalibrLaunchAxis(start, mTarget, state.elapsed, m.variation);
-      forward = new THREE.Vector3(axis.x, axis.y, axis.z).normalize();
+    const kalibrLaunchDurAxis = state.type === Type.Kalibr ? kalibrLaunchDuration(m.variation) : 0;
+    if (state.type === Type.Kalibr && state.elapsed < kalibrLaunchDurAxis + 0.45) {
+      const axis = kalibrLaunchAxis(start, mTarget, Math.min(state.elapsed, kalibrLaunchDurAxis), m.variation);
+      const launchVec = new THREE.Vector3(axis.x, axis.y, axis.z).normalize();
+      if (state.elapsed < kalibrLaunchDurAxis) {
+        forward = launchVec;
+      } else {
+        const dir = sub(pNext, pPrev);
+        const len = mag(dir);
+        const velVec = len > 1e-4 ? new THREE.Vector3(dir.x / len, dir.y / len, dir.z / len) : launchVec;
+        const bu = Math.min(1, Math.max(0, (state.elapsed - kalibrLaunchDurAxis) / 0.45));
+        const bs = bu * bu * (3 - 2 * bu);
+        forward = launchVec.lerp(velVec, bs).normalize();
+      }
     } else {
       const dir = sub(pNext, pPrev);
       const len = mag(dir);

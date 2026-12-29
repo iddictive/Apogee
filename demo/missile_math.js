@@ -705,10 +705,16 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   );
   const poweredAge = elapsedFlight - launchEnd;
   const remaining = 1 - travel;
-  const carry = poweredAge / (1 + poweredAge / 0.35) * remaining * remaining;
+  const rem2 = remaining * remaining;
+  const carryH = poweredAge / (1 + poweredAge / 0.35) * rem2;
+  const vyTau = 0.55;
+  const vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
+  const vyExp = Math.exp(-poweredAge / vyTau);
+  const carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1 - vyExp) -
+                  vyCoeff * vyTau * poweredAge * vyExp) * rem2;
   const cruiseBias = Math.max(0, altitude - (raised.y - start.y) * 0.65);
   return add(
-    add(add(raised, mul(sub(target, raised), travel)), mul(exitVelocity, carry)),
+    add(add(raised, mul(sub(target, raised), travel)), v3(exitVelocity.x * carryH, carryY, exitVelocity.z * carryH)),
     add(v3(0, cruiseBias * smoothLift * smoothDive, 0), mul(right, lateralOffset(type, distance, travel, variation)))
   );
 }

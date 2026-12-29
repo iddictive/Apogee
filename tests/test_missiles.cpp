@@ -564,6 +564,28 @@ int main()
         assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_fs") != nullptr);
     }
 
+    // Verify C2 vertical velocity & acceleration continuity across Kalibr kalibrLaunchDuration (zero vertical jerk!)
+    {
+        const bm::Vec3 kStart{0.f, 4.5f, 0.f};
+        const bm::Vec3 kTarget{1200.f, 6.f, 1300.f};
+        bm::FlightVariation kv{};
+        kv.arcScale = 0.72f;
+        kv.configuredAcceleration = 0.52f;
+        const float kDur = bm::duration(bm::Type::Kalibr, kStart, kTarget, kv);
+        const float tIgn = bm::kalibrLaunchDuration(kv);
+        const float h = 0.005f;
+        auto sampleK = [&](float age) {
+            return bm::position(bm::Type::Kalibr, kStart, kTarget, std::clamp(age / kDur, 0.f, 1.f), kDur, kv);
+        };
+        const float vyBefore = (sampleK(tIgn - 0.002f).y - sampleK(tIgn - 0.002f - h).y) / h;
+        const float vyAfter  = (sampleK(tIgn + 0.002f + h).y - sampleK(tIgn + 0.002f).y) / h;
+        const float ayBefore = (sampleK(tIgn - 0.01f).y - 2.f * sampleK(tIgn - 0.02f).y + sampleK(tIgn - 0.03f).y) / (0.01f * 0.01f);
+        const float ayAfter  = (sampleK(tIgn + 0.03f).y - 2.f * sampleK(tIgn + 0.02f).y + sampleK(tIgn + 0.01f).y) / (0.01f * 0.01f);
+        assert(std::abs(vyAfter - vyBefore) < 0.35f);
+        assert(std::abs(ayAfter - ayBefore) < 4.5f);
+        std::printf("  Kalibr C2 handoff -> vy=%.2f->%.2f m/s ay=%.2f->%.2f m/s^2\n", vyBefore, vyAfter, ayBefore, ayAfter);
+    }
+
     std::printf("All apogee tests passed.\n");
     return 0;
 }

@@ -681,15 +681,23 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     if (elapsedFlight < launchEnd) {
         return raised;
     }
-    // Preserve the body's velocity through main ignition.
+    // Preserve the body's velocity AND C2 vertical acceleration through main ignition
+    // (matches y'(0) = exitVelocity.y and y''(0) = -kalibrGravity -> ZERO vertical jerk!).
     const Vec3 exitVelocity{ejectVelocity.x + fx*kalibrStarterAcceleration*pivotTime*.5f,
                             ejectVelocity.y - kalibrGravity*(coastTime + pivotTime),
                             ejectVelocity.z + fz*kalibrStarterAcceleration*pivotTime*.5f};
     const float poweredAge = elapsedFlight - launchEnd;
     const float remaining = 1.f - travel;
-    const float carry = poweredAge / (1.f + poweredAge / .35f) * remaining * remaining;
+    const float rem2 = remaining * remaining;
+    const float carryH = poweredAge / (1.f + poweredAge / .35f) * rem2;
+    constexpr float vyTau = .55f;
+    const float vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
+    const float vyExp = std::exp(-poweredAge / vyTau);
+    const float carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1.f - vyExp) -
+                          vyCoeff * vyTau * poweredAge * vyExp) * rem2;
     const float cruiseBias = std::max(0.f, altitude - (raised.y - start.y) * .65f);
-    return raised + (target-raised)*travel + exitVelocity*carry + Vec3{0.f, cruiseBias*smoothLift*smoothDive, 0.f} +
+    return raised + (target-raised)*travel + Vec3{exitVelocity.x*carryH, carryY, exitVelocity.z*carryH} +
+           Vec3{0.f, cruiseBias*smoothLift*smoothDive, 0.f} +
            right * lateralOffset(type, distance, travel, variation);
 }
 
