@@ -32,6 +32,12 @@ import {
   sub,
   mag,
 } from './missile_math.js';
+import {
+  buildPatriotVisualBuffers,
+  patriotVisualSpec,
+  simulatePatriotIntercept,
+  exportPatriotOBJ,
+} from './patriot_sim.js';
 
 const state = {
   type: Type.Kinzhal,
@@ -1020,8 +1026,180 @@ scene.add(islandsGroup);
 const explosionsGroup = new THREE.Group();
 scene.add(explosionsGroup);
 const activeExplosions = [];
+const splashesGroup = new THREE.Group();
+scene.add(splashesGroup);
+const activeSplashes = [];
+
+function spawnWaterSplash(pos, entryDir, scale = 1.8) {
+  const s = Math.max(0.6, Math.min(10.0, scale));
+  const dir = new THREE.Vector3(entryDir.x, entryDir.y, entryDir.z);
+  if (dir.lengthSq() < 1e-4) dir.set(0, -1, 0);
+  dir.normalize();
+  const blastPlume = dir.y > 0.25;
+  const fwd = new THREE.Vector3(dir.x, 0, dir.z);
+  if (fwd.lengthSq() < 1e-4) fwd.set(1, 0, 0);
+  fwd.normalize();
+  const sinTheta = blastPlume ? 1.0 : Math.max(0.02, Math.min(1.0, -dir.y));
+  const steep = blastPlume ? 1.0 : Math.max(0.0, Math.min(1.0, (sinTheta - 0.08) / 0.64));
+  const steepSmooth = steep * steep * (3.0 - 2.0 * steep);
+  const velScale = Math.pow(s, 0.62);
+  const life = 1.75 * Math.min(2.0, Math.pow(s, 0.28));
+
+  // Crisp Fresnel spray crown skirt (translucent conical sheet, zero blocky rings)
+  const crownGeo = new THREE.CylinderGeometry(s * 12.5, s * 2.8, s * 14.5, 36, 1, true);
+  crownGeo.translate(0, s * 7.25, 0);
+  const crownMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uOpacity: { value: 0.85 }, uProgress: { value: 0.0 } },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      uniform float uProgress;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        float fresnel = 0.34 + 1.45 * pow(max(1.0 - ndv, 0.0), 2.1);
+        float ridges = 0.62 + 0.38 * sin(vUv.x * 75.398 + uProgress * 6.0) * cos(vUv.y * 14.0 - uProgress * 9.0);
+        float topFade = pow(max(1.0 - vUv.y, 0.0), 0.70);
+        float baseFade = smoothstep(0.0, 0.10, vUv.y);
+        float a = clamp(fresnel * ridges * topFade * baseFade * uOpacity, 0.0, 0.90);
+        vec3 col = mix(vec3(0.76, 0.90, 1.0), vec3(1.18, 1.22, 1.28), smoothstep(0.20, 0.90, vUv.y));
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const crown = new THREE.Mesh(crownGeo, crownMat);
+  crown.position.set(pos.x, 1.5, pos.z);
+  splashesGroup.add(crown);
+
+  // Expanding sea-surface base surge ring (soft radial Gaussian crest, clears max 3.85m ocean swell)
+  const surgeMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uColor: { value: new THREE.Color(0xdcf2ff) }, uOpacity: { value: 0.70 } },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        float r = length(vUv * 2.0 - 1.0);
+        float ring = exp(-pow((r - 0.76) / 0.12, 2.0));
+        float mist = exp(-pow((r - 0.56) / 0.24, 2.0)) * 0.28;
+        float a = (ring + mist) * (1.0 - smoothstep(0.88, 1.0, r)) * uOpacity;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(uColor * (0.95 + ring * 0.35), clamp(a, 0.0, 0.85));
+      }
+    `,
+  });
+  const surge = new THREE.Mesh(blastRingQuadGeo, surgeMat);
+  surge.position.set(pos.x, 4.2, pos.z);
+  surge.rotation.x = -Math.PI / 2;
+  splashesGroup.add(surge);
+
+  // Geyser column + crown mist sprites
+  const puffs = [];
+  const colCount = 9;
+  for (let i = 0; i < colCount; ++i) {
+    const f = i / (colCount - 1);
+    const ang = (i * 2.39996) % (Math.PI * 2);
+    const radial = (0.12 + 0.55 * (1.0 - f)) * s * 2.2;
+    const mat = new THREE.SpriteMaterial({
+      map: smokePuffTex,
+      color: new THREE.Color(i % 2 === 0 ? 0xeaf5ff : 0xcbe3f7),
+      transparent: true,
+      opacity: 0.64,
+      depthWrite: false,
+      rotation: ang,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(pos.x + Math.cos(ang) * radial, 1.0 + f * s * 6.5, pos.z + Math.sin(ang) * radial);
+    splashesGroup.add(sp);
+    const colAxis = new THREE.Vector3(0, 1, 0).addScaledVector(fwd, (1.0 - steepSmooth) * 0.45).normalize();
+    puffs.push({
+      mesh: sp,
+      vel: colAxis.multiplyScalar((26 + 38 * f) * velScale).add(new THREE.Vector3(Math.cos(ang) * 7 * velScale, 0, Math.sin(ang) * 7 * velScale)),
+      startScale: s * (7.5 + 4.5 * (1.0 - f * 0.3)),
+      endScale: s * (22.0 + 10.0 * f),
+      peakOpacity: 0.58,
+      isSurge: false,
+    });
+  }
+  const crownCount = 10;
+  for (let i = 0; i < crownCount; ++i) {
+    const ang = (i / crownCount) * Math.PI * 2;
+    const out = new THREE.Vector3(Math.cos(ang), 0, Math.sin(ang));
+    const mat = new THREE.SpriteMaterial({
+      map: smokePuffTex,
+      color: new THREE.Color(0xf0f8ff),
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      rotation: ang * 1.7,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(pos.x + out.x * s * 4.0, 1.2, pos.z + out.z * s * 4.0);
+    splashesGroup.add(sp);
+    puffs.push({
+      mesh: sp,
+      vel: out.clone().multiplyScalar(22 * velScale).addScaledVector(fwd, (1.0 - steepSmooth) * 14 * velScale).add(new THREE.Vector3(0, (12 + 12 * steepSmooth) * velScale, 0)),
+      startScale: s * 6.5,
+      endScale: s * 24.0,
+      peakOpacity: 0.48,
+      isSurge: true,
+    });
+  }
+
+  activeSplashes.push({ age: 0, life, s, crown, surge, puffs });
+}
+
+function updateWaterSplashes(dt) {
+  for (let i = activeSplashes.length - 1; i >= 0; --i) {
+    const sp = activeSplashes[i];
+    sp.age += dt;
+    const u = Math.min(1, sp.age / sp.life);
+    if (u >= 1) {
+      splashesGroup.remove(sp.crown); sp.crown.geometry.dispose(); sp.crown.material.dispose();
+      splashesGroup.remove(sp.surge); sp.surge.material.dispose();
+      sp.puffs.forEach((p) => { splashesGroup.remove(p.mesh); p.mesh.material.dispose(); });
+      activeSplashes.splice(i, 1);
+      continue;
+    }
+    const rise = 1.0 - Math.pow(1.0 - u, 2.6);
+    sp.crown.scale.set(0.55 + rise * 2.1, Math.max(0.15, Math.sin(u * Math.PI * 0.85) * 1.65), 0.55 + rise * 2.1);
+    sp.crown.material.uniforms.uProgress.value = u;
+    sp.crown.material.uniforms.uOpacity.value = Math.pow(1.0 - u, 1.35) * 0.78;
+    sp.surge.scale.setScalar(sp.s * 3.5 + rise * sp.s * 28.0);
+    sp.surge.material.uniforms.uOpacity.value = Math.pow(1.0 - u, 1.65) * 0.68;
+    sp.puffs.forEach((p) => {
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.vel.y -= (p.isSurge ? 18 : 34) * dt;
+      p.vel.multiplyScalar(Math.pow(0.42, dt));
+      if (p.mesh.position.y < 1.0) p.mesh.position.y = 1.0;
+      p.mesh.scale.setScalar(p.startScale + (p.endScale - p.startScale) * Math.pow(u, 0.55));
+      p.mesh.material.opacity = Math.min(1, u * 8.0) * Math.pow(Math.max(0, 1 - u), 1.35) * p.peakOpacity;
+    });
+  }
+}
 const shockSphereGeo = new THREE.SphereGeometry(1, 36, 24);
 const blastRingGeo = new THREE.RingGeometry(0.76, 1.0, 64);
+const blastRingQuadGeo = new THREE.PlaneGeometry(2.0, 2.0);
 
 function createShockSphereMaterial(colorHex) {
   return new THREE.ShaderMaterial({
@@ -1115,19 +1293,34 @@ function spawnExplosion(pos, normal, warhead, tier = 1, scaleBoost = 1.0) {
   shockSphere.scale.setScalar(baseScale * 0.35);
   explosionsGroup.add(shockSphere);
 
-  // Surface-aligned Mach blast ring for ground/sea impacts
+  // Surface-aligned soft radial Gaussian shock ring (clears ocean swells so waves never slice arcs!)
   let ring = null;
   if (!isAir) {
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(isNuke ? 0xffe8a3 : isFocused ? 0x38bdf8 : 0xffaa55).multiplyScalar(1.8),
-      side: THREE.DoubleSide,
+    const ringCol = new THREE.Color(isNuke ? 0xffe8a3 : isFocused ? 0x38bdf8 : 0xffaa55);
+    const ringMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: { uColor: { value: ringCol }, uOpacity: { value: 0.72 } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        void main() {
+          float r = length(vUv * 2.0 - 1.0);
+          float crest = exp(-pow((r - 0.80) / 0.085, 2.0));
+          float halo = exp(-pow((r - 0.68) / 0.20, 2.0)) * 0.24;
+          float a = (crest + halo) * (1.0 - smoothstep(0.90, 1.0, r)) * uOpacity;
+          if (a < 0.008) discard;
+          gl_FragColor = vec4(uColor * (1.1 + crest * 1.4), clamp(a, 0.0, 1.0));
+        }
+      `,
     });
-    ring = new THREE.Mesh(blastRingGeo, ringMat);
-    ring.position.set(pos.x + n.x * 1.2, pos.y + n.y * 1.2, pos.z + n.z * 1.2);
+    ring = new THREE.Mesh(blastRingQuadGeo, ringMat);
+    const liftY = (n.y > 0.9 && pos.y <= 1.5) ? 4.2 : pos.y + n.y * 1.2;
+    ring.position.set(pos.x + n.x * 0.6, liftY, pos.z + n.z * 0.6);
     alignObjectToNormal(ring, n);
     explosionsGroup.add(ring);
   }
@@ -1252,7 +1445,7 @@ function updateExplosions(dt) {
 
     if (ex.ring) {
       ex.ring.scale.setScalar(ex.baseScale * 0.5 + shockEase * ex.maxShock * 1.25);
-      ex.ring.material.opacity = Math.pow(1 - u, 1.6) * 0.78;
+      ex.ring.material.uniforms.uOpacity.value = Math.pow(1 - u, 1.6) * 0.78;
     }
 
     // 3) Billowing smoke & cooling fireball puffs
@@ -1304,9 +1497,10 @@ function updateExplosions(dt) {
 
 // --- Multi-Layered Volumetric Rocket Exhaust Plume (Custom GLSL) ---
 function createExhaustPlume(type, colorHex = 0xff7a1a) {
-  const r = bodyRadius(type) * 0.82;
-  const len = Math.max(4.5, bodyRadius(type) * 11.5);
-  const tail = tailTip(type);
+  const isPatriotVis = type === Type.Patriot;
+  const r = (isPatriotVis ? patriotVisualSpec.bodyRadius : bodyRadius(type)) * 0.82;
+  const len = Math.max(4.5, (isPatriotVis ? patriotVisualSpec.bodyRadius : bodyRadius(type)) * 11.5);
+  const tail = isPatriotVis ? patriotVisualSpec.tailZ : tailTip(type);
   const group = new THREE.Group();
 
   const uTime = { value: 0 };
@@ -1415,12 +1609,18 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
         float ndv = abs(dot(normalize(vNormalW), normalize(vViewW)));
         float edge = pow(max(ndv, 0.0), 1.25);
 
-        // Crisp standing Mach shock diamonds pulsing right behind the nozzle
-        float nodes = pow(max(0.0, cos(ax * 30.0 - uTime * 16.0) * 0.5 + 0.5), 3.2);
-        float pulse = 0.85 + 0.15 * sin(uTime * 64.0);
-        float env = smoothstep(0.0, 0.06, ax) * pow(max(1.0 - ax, 0.0), 1.25);
-        vec3 col = mix(vec3(2.8, 2.25, 1.35), vec3(3.8, 3.6, 3.2), nodes);
-        float alpha = edge * env * (0.48 + 0.92 * nodes) * pulse * uIntensity;
+        // Real oblique-shock X-diamond lattice (crossing shock cones, zero polka-dots)
+        float machCells = 6.0;
+        float cellFrac = fract(ax * machCells);
+        float triWave = abs(cellFrac * 2.0 - 1.0);
+        float radialNorm = 1.0 - ndv;
+        float obliqueWave = exp(-pow(abs(radialNorm * 1.12 - triWave * 0.62) / 0.12, 2.0));
+        float nodeDiamond = max(0.0, 1.0 - (abs(cellFrac - 0.5) * 3.4 + radialNorm * 2.6));
+        float xDiamonds = clamp(obliqueWave * 0.68 + pow(nodeDiamond, 1.8) * 1.15, 0.0, 1.35);
+        float pulse = 0.88 + 0.12 * sin(uTime * 64.0);
+        float env = smoothstep(0.0, 0.05, ax) * pow(max(1.0 - ax, 0.0), 1.30);
+        vec3 col = mix(vec3(2.8, 1.85, 0.85), vec3(3.8, 3.65, 3.30), clamp(xDiamonds, 0.0, 1.0));
+        float alpha = edge * env * (0.38 + 0.92 * xDiamonds) * pulse * uIntensity;
         gl_FragColor = vec4(col * alpha, clamp(alpha, 0.0, 1.0));
       }
     `,
@@ -1445,6 +1645,137 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
   group.add(outer, inner, throat);
   group.userData = { uTime, uIntensity, throat, baseThroatScale: r * 3.8, colorHex };
   return group;
+}
+
+// --- Crisp Fresnel Thin Conical Prandtl-Glauert Mach Vapor Ring (Mach 0.88..1.38) ---
+function createMachVaporCone(type) {
+  const isPatriotVis = type === Type.Patriot;
+  const br = isPatriotVis ? patriotVisualSpec.bodyRadius : bodyRadius(type);
+  const zNose = isPatriotVis ? patriotVisualSpec.noseZ : noseTip(type);
+  const zTail = isPatriotVis ? patriotVisualSpec.tailZ : tailTip(type);
+  const coneLen = Math.max(4.8, br * 10.5);
+  const mouthR = br * 4.6;
+  const geo = new THREE.CylinderGeometry(br * 0.92, mouthR, coneLen, 36, 1, true);
+  geo.rotateX(Math.PI / 2); // +Y (tip) -> +Z (forward)
+  const uOpacity = { value: 0.0 };
+  const uTime = { value: 0.0 };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: { uOpacity, uTime },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float d = 1.0 - vUv.y; // 0 at leading shock lip, 1 at trailing rim
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        // Thin conical Fresnel rim brightening (razor-crisp ring, zero blurry airbrush orb!)
+        float fresnel = 0.24 + 1.85 * pow(max(1.0 - ndv, 0.0), 2.8);
+        float lip = smoothstep(0.0, 0.06, d);
+        float lipHighlight = exp(-pow((d - 0.08) / 0.09, 2.0));
+        float tail = pow(max(1.0 - d, 0.0), 1.45);
+        float wisp = 0.78 + 0.22 * sin(vUv.x * 37.699 + d * 18.0 - uTime * 16.0);
+        float a = clamp(fresnel * lip * (tail * wisp + lipHighlight * 1.15) * uOpacity, 0.0, 0.82);
+        vec3 col = mix(vec3(0.84, 0.93, 1.0), vec3(1.12, 1.16, 1.24), lipHighlight);
+        gl_FragColor = vec4(col * a, a);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, 0, zNose - (zNose - zTail) * 0.48 - coneLen * 0.35);
+  mesh.visible = false;
+  mesh.renderOrder = 6;
+  mesh.userData = { uOpacity, uTime };
+  return mesh;
+}
+
+function updateMachVaporCone(cone, speed, alt, t) {
+  if (!cone) return;
+  const speedOfSound = Math.max(295, 340 - 4.1 * Math.min(11, Math.max(0, alt) / 1000));
+  const mach = speed / speedOfSound;
+  const airDensity = Math.exp(-Math.max(0, alt) / 8500);
+  if (mach < 0.88 || mach > 1.38 || airDensity < 0.18) {
+    cone.visible = false;
+    return;
+  }
+  const onset = Math.min(1, Math.max(0, (mach - 0.88) / 0.08));
+  const dissolve = Math.min(1, Math.max(0, (1.38 - mach) / 0.14));
+  const sOn = onset * onset * (3 - 2 * onset);
+  const sDis = dissolve * dissolve * (3 - 2 * dissolve);
+  const peak = Math.exp(-Math.pow((mach - 1.02) / 0.14, 2));
+  const vis = peak * sOn * sDis * airDensity;
+  cone.visible = vis > 0.03;
+  if (cone.visible) {
+    cone.userData.uOpacity.value = Math.min(0.95, vis * 1.05);
+    cone.userData.uTime.value = t;
+    const sweep = Math.min(1, Math.max(0, (mach - 0.90) / 0.38));
+    cone.scale.set(1.08 - 0.22 * sweep, 1.08 - 0.22 * sweep, 0.92 + 0.22 * peak);
+  }
+}
+
+// --- PAC-3 MSE Lateral Attitude-Control Motor (ACM) Divert Thruster Jet ---
+function createDivertJet() {
+  const len = 3.6;
+  const geo = new THREE.CylinderGeometry(0.16, 0.62, len, 14, 1, true);
+  geo.translate(0, len * 0.5, 0); // origin at port, jet points along +Y
+  const uIntensity = { value: 0.0 };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: { uIntensity },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float ax = vUv.y;
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        float core = pow(max(ndv, 0.0), 1.35);
+        float cell = 0.5 + 0.5 * cos(ax * 18.849);
+        float fade = smoothstep(0.0, 0.08, ax) * pow(max(1.0 - ax, 0.0), 1.55);
+        vec3 col = mix(vec3(1.8, 0.95, 0.36), vec3(2.8, 2.55, 2.15), (1.0 - ax) * 0.65 + cell * 0.35);
+        float a = clamp(core * fade * (0.65 + 0.55 * cell) * uIntensity, 0.0, 1.0);
+        gl_FragColor = vec4(col * a, a);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.renderOrder = 7;
+  mesh.userData = { uIntensity };
+  return mesh;
 }
 
 // --- Smooth Volumetric Camera-Facing Contrail / Smoke Ribbon ---
@@ -1608,13 +1939,15 @@ function getAirframePaletteTint(type) {
 }
 
 function createMissileMesh(type, scaleMultiplier = 1, wireframe = false, initialHeat = 0.25) {
-  const { positions, colors } = buildGeometryBuffers(type);
+  const isPatriotVis = type === Type.Patriot;
+  const built = isPatriotVis ? buildPatriotVisualBuffers() : buildGeometryBuffers(type);
+  const { positions, colors } = built;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
   // Cylindrical UVs for crisp brushed-titanium & bulkhead panel seam textures
-  const zMin = tailTip(type);
-  const zMax = noseTip(type);
+  const zMin = isPatriotVis ? patriotVisualSpec.tailZ : tailTip(type);
+  const zMax = isPatriotVis ? patriotVisualSpec.noseZ : noseTip(type);
   const zSpan = Math.max(0.01, zMax - zMin);
   const vertCount = positions.length / 3;
   const uvs = new Float32Array(vertCount * 2);
@@ -1759,6 +2092,10 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar, for
     };
   }
 
+  if (samType === Type.Patriot) {
+    return simulatePatriotIntercept(defensePos, threatStart, threatType, threatDur, threatVar, samVar, forceMiss, 7);
+  }
+
   const samAccel = 1600 * samVar.configuredAcceleration;
   let samPos = { ...defensePos };
   let samVel = { x: 0, y: 580, z: 60 };
@@ -1821,7 +2158,7 @@ function solveIntercept(samType, defensePos, threatStart, threatVar, samVar, for
 
 function disposeGroup(group) {
   group.traverse((obj) => {
-    if (obj.geometry && obj.geometry !== shockSphereGeo && obj.geometry !== blastRingGeo) {
+    if (obj.geometry && obj.geometry !== shockSphereGeo && obj.geometry !== blastRingGeo && obj.geometry !== blastRingQuadGeo) {
       obj.geometry.dispose();
     }
     if (obj.material) {
@@ -1836,8 +2173,10 @@ function rebuildScenario(reframeCamera = false) {
   disposeGroup(salvoGroup);
   disposeGroup(clusterGroup);
   disposeGroup(explosionsGroup);
+  disposeGroup(splashesGroup);
   disposeGroup(inspectGroup);
   activeExplosions.length = 0;
+  activeSplashes.length = 0;
   state.missiles = [];
   state.elapsed = 0;
   nuclearWaveRing.visible = false;
@@ -1860,9 +2199,15 @@ function rebuildScenario(reframeCamera = false) {
   inspectGroup.add(inspMesh);
 
   document.getElementById('spec-tris').textContent = `${triCount}`;
-  document.getElementById('spec-len').textContent = `${(noseTip(state.type) - tailTip(state.type)).toFixed(1)} u`;
-  document.getElementById('spec-body').textContent = `${bodyRadius(state.type).toFixed(2)} u`;
-  document.getElementById('spec-span').textContent = `${outerRadius(state.type).toFixed(2)} u`;
+  if (state.type === Type.Patriot) {
+    document.getElementById('spec-len').textContent = `${(patriotVisualSpec.noseZ - patriotVisualSpec.tailZ).toFixed(1)} u`;
+    document.getElementById('spec-body').textContent = `${patriotVisualSpec.bodyRadius.toFixed(2)} u`;
+    document.getElementById('spec-span').textContent = `${patriotVisualSpec.outerRadius.toFixed(2)} u`;
+  } else {
+    document.getElementById('spec-len').textContent = `${(noseTip(state.type) - tailTip(state.type)).toFixed(1)} u`;
+    document.getElementById('spec-body').textContent = `${bodyRadius(state.type).toFixed(2)} u`;
+    document.getElementById('spec-span').textContent = `${outerRadius(state.type).toFixed(2)} u`;
+  }
 
   let maxDur = 0;
   for (let i = 0; i < state.salvoCount; ++i) {
@@ -1905,8 +2250,12 @@ function rebuildScenario(reframeCamera = false) {
 
       const flame = createExhaustPlume(state.type, 0xff9b38);
       const threatFlame = createExhaustPlume(ic.threatType, 0xff5a36);
-      samMesh.add(flame);
-      threatMesh.add(threatFlame);
+      const machCone = createMachVaporCone(state.type);
+      const threatMachCone = createMachVaporCone(ic.threatType);
+      const divertJet = state.type === Type.Patriot ? createDivertJet() : null;
+      samMesh.add(flame, machCone);
+      if (divertJet) salvoGroup.add(divertJet);
+      threatMesh.add(threatFlame, threatMachCone);
 
       let plumeLight = null;
       if (i === 0) {
@@ -1935,6 +2284,9 @@ function rebuildScenario(reframeCamera = false) {
         threatMesh,
         flame,
         threatFlame,
+        machCone,
+        threatMachCone,
+        divertJet,
         plumeLight,
         trailRibbon,
         threatTrailRibbon,
@@ -2009,7 +2361,8 @@ function rebuildScenario(reframeCamera = false) {
     salvoGroup.add(mesh);
 
     const flame = createExhaustPlume(state.type, 0xff7b20);
-    mesh.add(flame);
+    const machCone = createMachVaporCone(state.type);
+    mesh.add(flame, machCone);
 
     let plumeLight = null;
     if (i < 2) {
@@ -2065,6 +2418,7 @@ function rebuildScenario(reframeCamera = false) {
       effectiveDur,
       mesh,
       flame,
+      machCone,
       plumeLight,
       trailRibbon,
       trailPts: [],
@@ -2223,6 +2577,9 @@ function sampleSamPath(samPath, tSec) {
   return {
     pos: { x: a.pos.x + (b.pos.x - a.pos.x) * u, y: a.pos.y + (b.pos.y - a.pos.y) * u, z: a.pos.z + (b.pos.z - a.pos.z) * u },
     vel: { x: a.vel.x + (b.vel.x - a.vel.x) * u, y: a.vel.y + (b.vel.y - a.vel.y) * u, z: a.vel.z + (b.vel.z - a.vel.z) * u },
+    motorOn: a.motorOn !== false,
+    diverting: Boolean(a.diverting || b.diverting),
+    divertExhaust: a.diverting ? a.divertExhaust : (b.diverting ? b.divertExhaust : { x: 0, y: 0, z: 0 }),
   };
 }
 
@@ -2668,7 +3025,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 
 const downloadObj = () => {
   const meta = TYPE_META.find((m) => m.id === state.type);
-  const obj = exportOBJ(state.type, meta.name);
+  const obj = state.type === Type.Patriot ? exportPatriotOBJ(meta.name) : exportOBJ(state.type, meta.name);
   const blob = new Blob([obj], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2849,6 +3206,7 @@ function animate(now) {
 
   if (!state.paused) {
     updateExplosions(rawDt * state.timeScale);
+    updateWaterSplashes(rawDt * state.timeScale);
     state.elapsed += rawDt * state.timeScale;
     if (state.elapsed > state.flightDuration + 1.65) {
       state.elapsed = 0;
@@ -2884,7 +3242,9 @@ function animate(now) {
       m.threatMesh.up.copy(upVec);
       m.threatMesh.lookAt(pThreat.x + tFwd.x, pThreat.y + tFwd.y, pThreat.z + tFwd.z);
       m.threatMesh.visible = threatAlive;
+      const tSpd = mag(sub(pThreatNext, pThreatPrev)) / Math.max(1e-4, 0.01 * m.threatDur);
       updatePlumeVisual(m.threatFlame, simWallTime + idx * 1.7, threatAlive, 1.0);
+      updateMachVaporCone(m.threatMachCone, threatAlive ? tSpd : 0, pThreat.y, simWallTime);
 
       const samElapsed = Math.max(0, state.elapsed - m.launchDelay);
       const samLaunched = state.elapsed >= m.launchDelay && samAlive;
@@ -2899,7 +3259,20 @@ function animate(now) {
       m.mesh.up.copy(upVec);
       m.mesh.lookAt(pSam.x + sFwd.x, pSam.y + sFwd.y, pSam.z + sFwd.z);
       m.mesh.visible = samLaunched;
-      updatePlumeVisual(m.flame, simWallTime + idx * 0.9, samLaunched, 1.15);
+      const motorBurning = samLaunched && samSample.motorOn !== false;
+      updatePlumeVisual(m.flame, simWallTime + idx * 0.9, motorBurning, 1.15);
+      updateMachVaporCone(m.machCone, samLaunched ? sLen : 0, pSam.y, simWallTime + 0.5);
+      if (m.divertJet) {
+        const showDivert = samLaunched && samSample.diverting && mag(samSample.divertExhaust) > 0.01;
+        m.divertJet.visible = showDivert;
+        if (showDivert) {
+          const exDir = new THREE.Vector3(samSample.divertExhaust.x, samSample.divertExhaust.y, samSample.divertExhaust.z).normalize();
+          m.divertJet.position.set(pSam.x - sFwd.x * m.mesh.scale.x * 1.1, pSam.y - sFwd.y * m.mesh.scale.x * 1.1, pSam.z - sFwd.z * m.mesh.scale.x * 1.1);
+          m.divertJet.quaternion.setFromUnitVectors(upVec, exDir);
+          m.divertJet.scale.setScalar(m.mesh.scale.x * 0.9);
+          m.divertJet.userData.uIntensity.value = 0.85 + 0.25 * Math.sin(simWallTime * 80.0);
+        }
+      }
       if (m.mesh.userData && m.mesh.userData.uHeat) {
         m.mesh.userData.uHeat.value = Math.min(1.0, 0.16 + (sLen / 1800) * 0.72);
       }
@@ -2979,6 +3352,7 @@ function animate(now) {
     const plumeOn = active && !(state.type === Type.Kalibr && state.elapsed < kalibrPivotStart(m.variation));
     m.mesh.visible = active;
     updatePlumeVisual(m.flame, simWallTime + idx * 1.13, plumeOn, 1.0 + Math.min(0.45, spd / 2400));
+    updateMachVaporCone(m.machCone, active ? spd : 0, p.y, simWallTime + idx * 0.7);
 
     if (m.mesh.userData && m.mesh.userData.uHeat) {
       const machHeat = Math.min(1.0, Math.max(0.10, (spd - 220) / 1600));
@@ -3002,7 +3376,12 @@ function animate(now) {
 
     if (!active && !m.exploded) {
       m.exploded = true;
-      spawnExplosion(m.impactPoint || mTarget, m.impactNormal || { x: 0, y: 1, z: 0 }, state.warhead, state.nuclearTier);
+      const impPt = m.impactPoint || mTarget;
+      const impNrm = m.impactNormal || { x: 0, y: 1, z: 0 };
+      spawnExplosion(impPt, impNrm, state.warhead, state.nuclearTier);
+      if (state.warhead !== WarheadKind.Nuclear && impPt.y <= 1.5 && impNrm.y > 0.9) {
+        spawnWaterSplash(impPt, { x: forward.x, y: forward.y, z: forward.z }, state.type === Type.Oreshnik ? 3.2 : (state.type === Type.Shtorm ? 2.4 : 1.7));
+      }
     }
 
     if (m.submunitions && m.submunitions.length) {
@@ -3098,7 +3477,9 @@ window.__apogeeDebug = {
     state.paused = false;
     state.elapsed = 0;
     activeExplosions.length = 0;
+    activeSplashes.length = 0;
     disposeGroup(explosionsGroup);
+    disposeGroup(splashesGroup);
     state.missiles.forEach((m) => {
       m.trailPts = [];
       m.exploded = false;
@@ -3113,6 +3494,7 @@ window.__apogeeDebug = {
       if (tStep <= 0) break;
       state.elapsed += tStep;
       updateExplosions(tStep);
+      updateWaterSplashes(tStep);
       const start = getStart();
       const target = getTarget();
       state.missiles.forEach((m) => {
@@ -3126,8 +3508,27 @@ window.__apogeeDebug = {
             pushTrailPoint(m.threatTrailPts, m.threatTrailRibbon, pT, state.elapsed, 1.45, 950, ribbonW);
           }
           if (state.elapsed >= m.launchDelay && samAlive) {
-            const pS = sampleSamPath(m.samPath, state.elapsed).pos;
+            const samS = sampleSamPath(m.samPath, state.elapsed);
+            const pS = samS.pos;
+            const vS = samS.vel;
+            const vl = Math.max(1e-4, mag(vS));
+            const sFwd = new THREE.Vector3(vS.x / vl, vS.y / vl, vS.z / vl);
             m.mesh.position.set(pS.x, pS.y, pS.z);
+            m.mesh.up.copy(upVec);
+            m.mesh.lookAt(pS.x + sFwd.x, pS.y + sFwd.y, pS.z + sFwd.z);
+            m.mesh.visible = true;
+            updateMachVaporCone(m.machCone, vl, pS.y, state.elapsed);
+            if (m.divertJet) {
+              const showDiv = samS.diverting && mag(samS.divertExhaust) > 0.01;
+              m.divertJet.visible = showDiv;
+              if (showDiv) {
+                const exD = new THREE.Vector3(samS.divertExhaust.x, samS.divertExhaust.y, samS.divertExhaust.z).normalize();
+                m.divertJet.position.set(pS.x - sFwd.x * m.mesh.scale.x * 1.1, pS.y - sFwd.y * m.mesh.scale.x * 1.1, pS.z - sFwd.z * m.mesh.scale.x * 1.1);
+                m.divertJet.quaternion.setFromUnitVectors(upVec, exD);
+                m.divertJet.scale.setScalar(m.mesh.scale.x * 0.9);
+                m.divertJet.userData.uIntensity.value = 0.95;
+              }
+            }
             pushTrailPoint(m.trailPts, m.trailRibbon, pS, state.elapsed, 1.45, 900, ribbonW * 0.92);
           }
           if (!samAlive && !m.exploded) {
@@ -3143,7 +3544,14 @@ window.__apogeeDebug = {
             pushTrailPoint(m.trailPts, m.trailRibbon, p, state.elapsed, 1.85, 1350, ribbonW);
           } else if (!m.exploded) {
             m.exploded = true;
-            spawnExplosion(m.impactPoint || target, m.impactNormal || { x: 0, y: 1, z: 0 }, state.warhead, state.nuclearTier);
+            const impPt = m.impactPoint || target;
+            const impNrm = m.impactNormal || { x: 0, y: 1, z: 0 };
+            spawnExplosion(impPt, impNrm, state.warhead, state.nuclearTier);
+            if (state.warhead !== WarheadKind.Nuclear && impPt.y <= 1.5 && impNrm.y > 0.9) {
+              const pPrev = position(state.type, start, m.missileTarget || target, Math.max(0, t - 0.02), m.dur, m.variation);
+              const dV = sub(impPt, pPrev);
+              spawnWaterSplash(impPt, dV, state.type === Type.Oreshnik ? 3.2 : (state.type === Type.Shtorm ? 2.4 : 1.7));
+            }
           }
         }
       });

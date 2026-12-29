@@ -1,8 +1,9 @@
-#include <apogee/missiles.hpp>
+#include <apogee/apogee.hpp>
 
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace bm = apogee;
@@ -413,6 +414,154 @@ int main()
             assert(dentedVerts > 0 && scuffedVerts > 0);
             if (type != bm::Type::Oreshnik) assert(finVertsChecked > 0);
         }
+    }
+
+    // Patriot / PAC-3 fixed-step guidance intercepting a moving Kinzhal threat
+    {
+        const bm::Vec3 defensePos{0.f, 12.f, 0.f};
+        const bm::Vec3 threatStart{0.f, 18.f, 3500.f};
+        bm::FlightVariation threatVar{};
+        threatVar.approachSeed = 0x55aa0011u;
+        const float threatDur = bm::duration(bm::Type::Kinzhal, threatStart, defensePos, threatVar);
+
+        bm::patriot::PatriotState sam{};
+        sam.serial = 7u;
+        sam.targetOwner = 2u;
+        sam.targetShot = 11u;
+        sam.launch = defensePos;
+        sam.launchVelocity = {0.f, 0.f, 0.f};
+        const bm::Vec3 initThreat = bm::position(bm::Type::Kinzhal, threatStart, defensePos, 0.f, threatDur, threatVar);
+        sam.target = initThreat;
+        bm::patriot::initializePatriot(sam, initThreat);
+
+        // Verify deterministic fan direction & approach corridor taper
+        const bm::Vec3 fanA = bm::patriot::patriotLaunchFanDirection(7u, 9u, {0.f, 0.f, 1.f});
+        const bm::Vec3 fanB = bm::patriot::patriotLaunchFanDirection(7u, 9u, {0.f, 0.f, 1.f});
+        assert(std::abs(bm::magnitude(fanA) - 1.f) < 1e-4f);
+        assert(bm::magnitude(fanA - fanB) < 1e-6f);
+        const bm::Vec3 nearOff = bm::patriot::patriotApproachOffset(7u, 9u, {0.f, 50.f, 0.f}, {0.f, 50.f, 100.f}, 0.f);
+        const bm::Vec3 farOff = bm::patriot::patriotApproachOffset(7u, 9u, {0.f, 50.f, 0.f}, {0.f, 50.f, 2000.f}, 0.f);
+        assert(bm::magnitude(nearOff) < 1e-5f);
+        assert(bm::magnitude(farOff) > 10.f && bm::magnitude(farOff) <= 190.01f);
+
+        // Verify dual-pulse motor schedule
+        assert(bm::patriot::patriotMotorActive(0.5f));
+        assert(bm::patriot::patriotMotorActive(2.4f));
+        assert(!bm::patriot::patriotMotorActive(3.2f));
+        assert(bm::patriot::patriotMotorActive(4.5f));
+        assert(!bm::patriot::patriotMotorActive(5.2f));
+
+        // Run fixed-step simulation against moving Kinzhal threat
+        const float dt = 0.025f;
+        float peakSpeed = 0.f;
+        float minDist = 1e9f;
+        bool sawDivert = false;
+        const float launchDelay = 0.25f;
+        for (int step = 0; step < 300; ++step) {
+            const float tSec = launchDelay + float(step + 1) * dt;
+            if (tSec > threatDur) break;
+            bm::patriot::advancePatriot(sam, dt, bm::Type::Kinzhal, threatStart, defensePos, tSec, threatDur, threatVar, 0.f);
+            const float spd = bm::magnitude(sam.velocity);
+            peakSpeed = std::max(peakSpeed, spd);
+            if (sam.diverting) sawDivert = true;
+            const bm::Vec3 tp = bm::position(bm::Type::Kinzhal, threatStart, defensePos, tSec / threatDur, threatDur, threatVar);
+            const float dist = bm::magnitude(tp - sam.position);
+            minDist = std::min(minDist, dist);
+            if (dist < 40.f) break;
+        }
+        std::printf("  Patriot vs Kinzhal -> minDist=%.1fm peakSpeed=%.0fm/s divertSteps=%u age=%.2fs\n",
+                    minDist, peakSpeed, sam.divertSteps, sam.age);
+        assert(minDist < 85.f);
+        assert(peakSpeed > 1000.f);
+        assert(sawDivert && sam.divertSteps > 0u);
+
+        // Untracked coast burnout bleeds speed above minimum coast floor
+        bm::patriot::PatriotState coast = sam;
+        coast.age = 5.1f;
+        coast.simulationDebt = 0.f;
+        const float preCoastSpd = bm::magnitude(coast.velocity);
+        bm::patriot::advancePatriot(coast, 0.5f, 0.f);
+        const float postCoastSpd = bm::magnitude(coast.velocity);
+        assert(postCoastSpd < preCoastSpd && postCoastSpd >= bm::patriot::kMinCoastSpeed - 1.f);
+    }
+
+    // PAC-3 MSE 5.2 m procedural visual geometry sanity checks
+    {
+        std::size_t tris = 0u;
+        float minZ = 1e9f, maxZ = -1e9f, maxR = 0.f;
+        bm::patriot_visual::geometry([&](bm::Vertex a, bm::Vertex b, bm::Vertex c) {
+            for (const bm::Vertex &v : {a, b, c}) {
+                assert(isFinite(v.position));
+                minZ = std::min(minZ, v.position.z);
+                maxZ = std::max(maxZ, v.position.z);
+                maxR = std::max(maxR, std::hypot(v.position.x, v.position.y));
+            }
+            ++tris;
+        });
+        assert(tris == 100u);
+        assert(std::abs(minZ - bm::patriot_visual::tailZ) < 1e-4f);
+        assert(std::abs(maxZ - 0.f) < 1e-4f);
+        assert(std::abs(maxR - bm::patriot_visual::outerRadius) < 1e-4f);
+        assert(bm::patriot_visual::bodyRadius == 0.42f);
+        assert(bm::patriot_visual::tailZ == -5.2f);
+    }
+
+    // Portable missile VFX engine: ShockCone, divert, reentry plasma, cohort coalescing, waterSplash
+    {
+        static_assert(sizeof(bm::vfx::Sprite) == 80);
+        bm::vfx::MissileTrailVfx vfx;
+        vfx.beginFrame(0.016f);
+
+        // ShockCone emits at Mach ~1.02 (347 m/s at sea level) and suppresses at Mach 0.5 / 2.2
+        vfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::ShockCone, 170.f, 0.1f, 1u, 1u, {}, 170.f, 1.f, 0.6f, 50.f);
+        assert(vfx.shockCount() == 0u);
+        vfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::ShockCone, 347.f, 0.1f, 1u, 1u, {}, 347.f, 1.f, 0.6f, 50.f);
+        assert(vfx.shockCount() == 1u);
+        vfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::ShockCone, 760.f, 0.1f, 1u, 1u, {}, 760.f, 1.f, 0.6f, 50.f);
+        assert(vfx.shockCount() == 1u);
+
+        // Volumetric plume with bend + PAC-3 divert + reentry plasma
+        vfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::Patriot, 0.5f, 1.f, 1u, 42u, {0.2f, 0.f, 0.f}, 1400.f, 1.0f, 0.42f, 50.f);
+        vfx.divert({0.f, 50.f, 2.f}, {1.f, 0.f, 0.f}, 0.85f, 0.25f);
+        assert(vfx.divertCount() == 1u);
+        vfx.reentry({0.f, 200.f, 100.f}, {0.f, -0.6f, 0.8f}, 3200.f, 0.9f, 1u, 99u, 15.f, 1.55f);
+
+        // Launch burst + flash + KalibrEject steam (spatial coalescing merges overlapping puffs)
+        vfx.burst({0.f, 12.f, 0.f}, bm::vfx::VfxType::Kalibr);
+        assert(vfx.flashCount() == 1u);
+        const std::size_t afterBurst = vfx.storedCount();
+        assert(afterBurst >= 1u && afterBurst <= 8u);
+        vfx.emitSegment({0.f, 12.f, 0.f}, {0.f, 28.f, 0.f}, 0.1f, bm::vfx::VfxType::KalibrEject);
+        assert(vfx.storedCount() > afterBurst);
+
+        // Spatial cohort smoke coalescing: repeated puffs in the exact same cell fold instead of growing linearly
+        bm::vfx::MissileTrailVfx coal;
+        coal.beginFrame(0.016f);
+        for (int k = 0; k < 20; ++k) {
+            coal.emitSegment({10.f, 20.f, 30.f}, {10.5f, 20.f, 30.5f}, 0.016f, bm::vfx::VfxType::Patriot);
+            coal.beginFrame(0.016f);
+        }
+        assert(coal.storedCount() >= 1u && coal.storedCount() < 12u);
+
+        // Water splash crown (both upward blowout and grazing rooster tail)
+        bm::vfx::MissileTrailVfx splash;
+        splash.beginFrame(0.016f);
+        splash.waterSplash({0.f, 0.f, 0.f}, {0.f, -0.9f, 0.4f}, 2.0f);
+        const std::size_t steepCount = splash.storedCount();
+        assert(steepCount >= 6u);
+        splash.waterSplash({400.f, 0.f, 0.f}, {0.f, -0.15f, 0.98f}, 2.0f);
+        assert(splash.storedCount() > steepCount + 4u);
+        std::printf("  VFX -> burstCoalesced=%zu ejectTotal=%zu cohortCoalesced=%zu splashSteep=%zu splashBoth=%zu\n",
+                    afterBurst, vfx.storedCount(), coal.storedCount(), steepCount, splash.storedCount());
+
+        // Build depth-sorted frame sprites & verify volume separation + MSL shader text
+        const auto batch = vfx.buildFrameSprites({0.f, 60.f, -80.f}, {0.f, 0.f, 0.f}, {0.f, 0.f, 1.f});
+        assert(batch.spriteCount > 0u && batch.volumeCount >= 4u);
+        for (std::size_t i = 1; i < batch.spriteDistSq.size(); ++i) {
+            assert(batch.spriteDistSq[i - 1] >= batch.spriteDistSq[i]);
+        }
+        assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_vs") != nullptr);
+        assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_fs") != nullptr);
     }
 
     std::printf("All apogee tests passed.\n");

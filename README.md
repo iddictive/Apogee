@@ -104,6 +104,10 @@ All speeds and altitudes are tuned for readable game-scale combat:
 
 ## Additional Modules
 
+- **`include/apogee/patriot_guidance.hpp`** — Standalone fixed-step Patriot / PAC-3 interceptor guidance (`initializePatriot`, `advancePatriot`, `patriotLaunchFanDirection`, `patriotApproachOffset`, seeker observation noise, dual-pulse motor, 130G `turnToward`, and lateral divert telemetry).
+- **`include/apogee/patriot_visual.hpp`** — Procedural 5.2 m PAC-3 MSE hit-to-kill airframe silhouette (`bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins).
+- **`include/apogee/missile_vfx.hpp`** — Portable zero-dependency CPU missile VFX engine outputting 80-byte GPU-ready sprites: spatially coalesced smoke cohorts, Prandtl-Glauert transonic `ShockCone`, volumetric exhaust/plasma metadata, PAC-3 lateral `divert()` bursts, `KalibrEject` launch steam, flashes, and `waterSplash` crown + base surge.
+- **`include/apogee/metal/missile_vfx_shaders.hpp`** — Portable Metal Shading Language source for raymarched Fresnel Mach vapor rings, detached parabolic bow-shock plasma (zero fuselage striping), standing X-diamond oblique-shock exhaust plumes (no polka-dots), PAC-3 divert jets, and cross-faded 8×8 wispy smoke sprites.
 - **`include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp`** — Aerodynamic thermal glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot thrust schedule, and substep trail emission.
 - **`include/apogee/warheads.hpp`** — Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag physics, and blast pressure fronts.
 - **`include/apogee/evasion.hpp` & `intercept.hpp`** — Threat observation reaction delays, evasive vector selection, and stateless SAM interception checks.
