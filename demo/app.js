@@ -1508,8 +1508,8 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
   const uTime = { value: 0 };
   const uIntensity = { value: 1.0 };
 
-  // Layer A: Tapered Outer Plasma Sheath (Open cone: tight at nozzle +Z, tapered smoothly toward tip -Z)
-  const outerGeo = new THREE.CylinderGeometry(r * 0.86, r * 0.22, len, 18, 8, true);
+  // Layer A: Tapered Outer Plasma Sheath (Open cone: tight at nozzle +Z, vanishes cleanly before ax=0.88!)
+  const outerGeo = new THREE.CylinderGeometry(r * 0.86, r * 0.02, len, 18, 8, true);
   outerGeo.rotateX(Math.PI / 2); // +Y (radiusTop, uv.y=1) -> +Z (nozzle); -Y (radiusBottom, uv.y=0) -> -Z (tip)
   outerGeo.translate(0, 0, tail - len * 0.48);
 
@@ -1561,11 +1561,12 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
         vec3 amber = uColorOuter * 2.1;
         vec3 crimson = vec3(0.55, 0.12, 0.04);
         vec3 col = mix(whiteHot, amber, smoothstep(0.0, 0.28, ax));
-        col = mix(col, crimson, smoothstep(0.32, 0.92, ax));
+        col = mix(col, crimson, smoothstep(0.32, 0.84, ax));
 
         float fadeIn = smoothstep(0.0, 0.05, ax);
-        float fadeOut = pow(max(1.0 - ax, 0.0), 1.65);
+        float fadeOut = pow(smoothstep(0.88, 0.08, ax), 1.85);
         float alpha = edge * fadeIn * fadeOut * flicker * noise * uIntensity * 0.92;
+        if (alpha < 0.003) discard;
         gl_FragColor = vec4(col * alpha, alpha);
       }
     `,
@@ -1575,7 +1576,7 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
 
   // Layer B: Inner Bright White-Hot Mach Diamond Shock Core (tight at nozzle, tapered sharp tail)
   const innerLen = len * 0.68;
-  const innerGeo = new THREE.CylinderGeometry(r * 0.56, r * 0.14, innerLen, 14, 10, true);
+  const innerGeo = new THREE.CylinderGeometry(r * 0.56, r * 0.02, innerLen, 14, 10, true);
   innerGeo.rotateX(Math.PI / 2);
   innerGeo.translate(0, 0, tail - innerLen * 0.48);
 
@@ -1620,9 +1621,10 @@ function createExhaustPlume(type, colorHex = 0xff7a1a) {
         float nodeDiamond = max(0.0, 1.0 - (abs(cellFrac - 0.5) * 3.4 + radialNorm * 2.6));
         float xDiamonds = clamp(obliqueWave * 0.68 + pow(nodeDiamond, 1.8) * 1.15, 0.0, 1.35);
         float pulse = 0.88 + 0.12 * sin(uTime * 64.0);
-        float env = smoothstep(0.0, 0.05, ax) * pow(max(1.0 - ax, 0.0), 1.30);
+        float env = smoothstep(0.0, 0.05, ax) * pow(smoothstep(0.88, 0.08, ax), 1.55);
         vec3 col = mix(vec3(2.8, 1.85, 0.85), vec3(3.8, 3.65, 3.30), clamp(xDiamonds, 0.0, 1.0));
         float alpha = edge * env * (0.38 + 0.92 * xDiamonds) * pulse * uIntensity;
+        if (alpha < 0.003) discard;
         gl_FragColor = vec4(col * alpha, clamp(alpha, 0.0, 1.0));
       }
     `,
@@ -1890,6 +1892,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
   const positions = new Float32Array(vertCount * 3);
   const ages = new Float32Array(vertCount);
   const sides = new Float32Array(vertCount);
+  const fracs = new Float32Array(vertCount);
   const indices = [];
   for (let i = 0; i < MAX_TRAIL_PTS - 1; ++i) {
     const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
@@ -1899,6 +1902,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('aAge', new THREE.BufferAttribute(ages, 1));
   geo.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
+  geo.setAttribute('aFrac', new THREE.BufferAttribute(fracs, 1));
   geo.setIndex(indices);
   geo.setDrawRange(0, 0);
 
@@ -1917,11 +1921,14 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
     vertexShader: `
       attribute float aAge;
       attribute float aSide;
+      attribute float aFrac;
       varying float vAge;
       varying float vSide;
+      varying float vFrac;
       void main() {
         vAge = aAge;
         vSide = aSide;
+        vFrac = aFrac;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
@@ -1932,6 +1939,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
       uniform vec3 uSmokeColor;
       varying float vAge;
       varying float vSide;
+      varying float vFrac;
       void main() {
         // Soft Gaussian cross-section with organic billow noise
         float edgeDist = abs(vSide);
@@ -1939,12 +1947,12 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
                      cos(vAge * 53.0 + uTime * 2.1 - vSide * 6.5) * 0.10;
         float core = exp(-pow(edgeDist * (1.85 + turb * 0.45), 2.0));
         float softTail = pow(max(1.0 - vAge, 0.0), 1.45);
-        float leadIn = smoothstep(0.0, 0.04, vAge);
+        float endFade = pow(smoothstep(0.0, 0.34, vFrac), 1.45) * smoothstep(1.0, 0.96, vFrac);
 
         // Hot incandescent exhaust near nozzle cools smoothly into luminous twilight smoke
-        float hotMask = exp(-vAge * 7.5) * uHotMix;
+        float hotMask = exp(-vAge * 7.5) * uHotMix * smoothstep(0.08, 0.45, vFrac);
         vec3 col = mix(uSmokeColor, uHotColor, hotMask);
-        float alpha = core * softTail * (0.44 + 0.58 * hotMask) * (0.42 + 0.58 * leadIn);
+        float alpha = core * softTail * endFade * (0.44 + 0.58 * hotMask);
         if (alpha < 0.008) discard;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
       }
@@ -1953,7 +1961,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 3;
-  mesh.userData = { uTime, uHotMix, positions, ages, sides };
+  mesh.userData = { uTime, uHotMix, positions, ages, sides, fracs };
   return mesh;
 }
 
@@ -1967,7 +1975,7 @@ function updateContrailRibbon(trailPts, ribbonMesh, baseWidth, maxAge) {
     ribbonMesh.geometry.setDrawRange(0, 0);
     return;
   }
-  const { positions, ages, sides } = ribbonMesh.userData;
+  const { positions, ages, sides, fracs } = ribbonMesh.userData;
   const newestT = trailPts[n - 1].t;
   const camPos = camera.position;
   let hasPrevSide = false;
@@ -2006,12 +2014,15 @@ function updateContrailRibbon(trailPts, ribbonMesh, baseWidth, maxAge) {
     positions[(vi + 1) * 3 + 1] = pt.y - _side.y * halfW;
     positions[(vi + 1) * 3 + 2] = pt.z - _side.z * halfW;
 
+    const frac = i / Math.max(1, n - 1);
     ages[vi] = age; ages[vi + 1] = age;
     sides[vi] = 1.0; sides[vi + 1] = -1.0;
+    fracs[vi] = frac; fracs[vi + 1] = frac;
   }
   ribbonMesh.geometry.attributes.position.needsUpdate = true;
   ribbonMesh.geometry.attributes.aAge.needsUpdate = true;
   ribbonMesh.geometry.attributes.aSide.needsUpdate = true;
+  ribbonMesh.geometry.attributes.aFrac.needsUpdate = true;
   ribbonMesh.geometry.setDrawRange(0, (n - 1) * 6);
 }
 
