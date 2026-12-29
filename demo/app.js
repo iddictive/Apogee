@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -847,8 +848,13 @@ const seaMesh = new THREE.Mesh(
 seaMesh.renderOrder = -2;
 scene.add(seaMesh);
 
-// --- Modern Stealth Launch Frigate / Platform ---
+// --- Real Naval Launch Frigate (Project 22350 Admiral Gorshkov GLB, CC-BY 4.0 by 42manako) ---
 const launchDeck = new THREE.Group();
+const deckLight = new THREE.PointLight(0x38bdf8, 45, 160, 1.5);
+deckLight.position.set(0, 22, 0);
+launchDeck.add(deckLight);
+
+const fallbackDeck = new THREE.Group();
 const deckMat = new THREE.MeshStandardMaterial({
   color: 0x222c3a,
   roughness: 0.42,
@@ -866,19 +872,33 @@ const deckBridge = new THREE.Mesh(new THREE.BoxGeometry(16, 14, 24), deckMat);
 deckBridge.position.set(0, 16, -12);
 const deckMast = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 2.6, 16, 6), deckMat);
 deckMast.position.set(0, 29, -12);
-const deckPad = new THREE.Mesh(
-  new THREE.BoxGeometry(13, 1.6, 18),
-  new THREE.MeshStandardMaterial({ color: 0x162230, emissive: 0x0ea5e9, emissiveIntensity: 0.85, roughness: 0.3, metalness: 0.6 })
+fallbackDeck.add(deckHull, deckBow, deckBridge, deckMast);
+launchDeck.add(fallbackDeck);
+
+new GLTFLoader().load(
+  './assets/models/warship-cruiser.glb',
+  (gltf) => {
+    const ship = gltf.scene;
+    const shipScale = 0.92; // 135 m * 0.92 = 124.2 m; shifts UKSK Kalibr VLS (0, 9.16, +28) right onto local (0, 8.4, 0)
+    ship.scale.setScalar(shipScale);
+    ship.position.set(0, 0, -28.0 * shipScale);
+    ship.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        mat.depthWrite = true;
+        if ('envMapIntensity' in mat) mat.envMapIntensity = 1.05;
+        if (mat.color) mat.color.multiplyScalar(0.84);
+        mat.needsUpdate = true;
+      }
+    });
+    fallbackDeck.visible = false;
+    launchDeck.add(ship);
+  },
+  undefined,
+  () => { /* keep procedural fallbackDeck if offline file:// load fails */ }
 );
-deckPad.position.set(0, 12.1, 14);
-const beaconTop = new THREE.Mesh(
-  new THREE.SphereGeometry(1.3, 12, 12),
-  new THREE.MeshBasicMaterial({ color: new THREE.Color(0x56c8ff).multiplyScalar(2.4) })
-);
-beaconTop.position.set(0, 37.5, -12);
-const deckLight = new THREE.PointLight(0x38bdf8, 60, 180, 1.5);
-deckLight.position.set(0, 20, 14);
-launchDeck.add(deckHull, deckBow, deckBridge, deckMast, deckPad, beaconTop, deckLight);
 scene.add(launchDeck);
 
 // --- Sleek Animated Tactical Target Reticle ---
