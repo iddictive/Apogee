@@ -86,14 +86,14 @@ inline float variedInitial(Type type, FlightVariation v)
 {
     return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed));
 }
-inline constexpr float kalibrEjectTime = .22f;
-inline constexpr float kalibrTurnTime = 2.48f;
-inline constexpr float kalibrCoastTime = .88f;
-inline constexpr float kalibrEjectHeight = 24.f;
+inline constexpr float kalibrEjectTime = .14f;
+inline constexpr float kalibrTurnTime = 1.24f;
+inline constexpr float kalibrCoastTime = .34f;
+inline constexpr float kalibrEjectHeight = 20.f;
 inline constexpr float kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 inline constexpr float kalibrStarterLead = 0.f;
-inline constexpr float kalibrGravity = 9.81f;
-inline constexpr float kalibrStarterAcceleration = 9.f;
+inline constexpr float kalibrGravity = 34.f;
+inline constexpr float kalibrStarterAcceleration = 26.f;
 inline float kalibrSample(float value, float low, float high)
 {
     return std::isfinite(value) ? std::clamp((value-low)/(high-low), 0.f, 1.f) : .5f;
@@ -557,10 +557,10 @@ inline Vec3 kalibrEjectionVelocity(float fx, float fz, FlightVariation variation
     const float scaleFrac = (scale - .3f) / 1.35f;
     const float u = std::clamp((distance - 100.f) / 350.f, 0.f, 1.f);
     const float shortScale = .84f + .16f * (u * u * (3.f - 2.f * u));
-    // True Newtonian canister exit speed (~17.8..20.0 m/s): launches high (~18..23 m above VLS deck,
-    // cleanly above warship bridge roof), coasts to apex (vy = 0), and visibly sags downward (vy < -4.5 m/s)
-    // during cold-gas pitch-over before main booster ignition catches it with generous deck clearance.
-    const float vy0 = (17.8f + 2.2f * scaleFrac) * shortScale;
+    // Snappy real-time naval canister mortar exit (~30.4..33.6 m/s under 34 m/s^2 ballistic pull):
+    // pops violently above the warship bridge roof (~16 m above VLS deck at ~1.05 s), sags cleanly
+    // ~1.8 m under gravity during cold-gas pitch-over (~1.38 s total), then booster catches C2-smoothly.
+    const float vy0 = (30.4f + 3.2f * scaleFrac) * shortScale;
     return {fx*forward - fz*side, vy0, fz*forward + fx*side};
 }
 inline float kalibrStarterThrottle(float age, FlightVariation variation = {})
@@ -700,7 +700,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float remaining = 1.f - travel;
     const float rem2 = remaining * remaining;
     const float carryH = poweredAge / (1.f + poweredAge / .35f) * rem2;
-    constexpr float vyTau = .22f;
+    constexpr float vyTau = .26f;
     const float vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
     const float vyExp = std::exp(-poweredAge / vyTau);
     const float carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1.f - vyExp) -

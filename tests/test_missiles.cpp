@@ -591,17 +591,19 @@ int main()
         const float vyAfter  = (sampleK(tIgn + 0.002f + h).y - sampleK(tIgn + 0.002f).y) / h;
         const float ayBefore = (sampleK(tIgn - 0.01f).y - 2.f * sampleK(tIgn - 0.02f).y + sampleK(tIgn - 0.03f).y) / (0.01f * 0.01f);
         const float ayAfter  = (sampleK(tIgn + 0.03f).y - 2.f * sampleK(tIgn + 0.02f).y + sampleK(tIgn + 0.01f).y) / (0.01f * 0.01f);
-        // Must launch high (> 16 m apex above VLS deck), cross apex (vy = 0), and visibly drop under gravity (vy < -3 m/s) BEFORE ignition
-        assert(vyAfterEject > 15.f);
-        assert(apexY - kStart.y > 16.f);
-        assert(apexAge > tEject + 0.8f && apexAge < tIgn - 0.35f);
+        // Must launch fast & punchy (~1.35..1.45s total, ZERO slow-mo!), clear bridge (> 15 m apex above VLS),
+        // cross apex (vy = 0), and visibly sag under gravity (vy < -4 m/s, drop > 1.4 m) BEFORE main ignition
+        assert(tIgn >= 1.20f && tIgn <= 1.55f);
+        assert(vyAfterEject > 26.f);
+        assert(apexY - kStart.y > 15.f);
+        assert(apexAge > tEject + 0.65f && apexAge < tIgn - 0.22f);
         assert(apexY - yIgn > 1.4f);
-        assert(vyBefore < -3.0f);
+        assert(vyBefore < -4.0f);
         // Must preserve C2 vertical continuity across main booster ignition (zero vertical jerk)
-        assert(std::abs(vyAfter - vyBefore) < 0.35f);
-        assert(std::abs(ayAfter - ayBefore) < 4.5f);
-        std::printf("  Kalibr Newtonian cold launch -> vy0=%.2f apex=%.2fm@%.2fs drop=%.2fm vyIgn=%.2f->%.2f ay=%.2f->%.2f\n",
-                    vyAfterEject, apexY - kStart.y, apexAge, apexY - yIgn, vyBefore, vyAfter, ayBefore, ayAfter);
+        assert(std::abs(vyAfter - vyBefore) < 0.85f);
+        assert(std::abs(ayAfter - ayBefore) < 12.f);
+        std::printf("  Kalibr real-time cold launch -> tIgn=%.2fs vy0=%.2f apex=%.2fm@%.2fs drop=%.2fm vyIgn=%.2f->%.2f ay=%.2f->%.2f\n",
+                    tIgn, vyAfterEject, apexY - kStart.y, apexAge, apexY - yIgn, vyBefore, vyAfter, ayBefore, ayAfter);
     }
 
     std::printf("All apogee tests passed.\n");
