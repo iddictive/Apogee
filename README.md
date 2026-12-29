@@ -1,3 +1,4 @@
+<p align="center"><img src="docs/assets/app-icon.png" alt="Apogee icon" width="88"></p>
 <h1 align="center">Apogee</h1>
 <p align="center">Header-only C++20 library for multi-phase missile trajectories, procedural 3D airframes, threat evasion, and air-defense interception.</p>
 
