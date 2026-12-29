@@ -63,9 +63,9 @@ export function nuclearPressureFront(yieldObj, age) {
 
 export const TYPE_META = [
   { id: Type.Kinzhal, name: 'Kinzhal', role: 'Ballistic / Aeroballistic', color: '#38bdf8' },
-  { id: Type.Kalibr, name: 'Kalibr', role: 'VLS Cruise (Eject -> Pivot -> Skim)', color: '#34d399' },
+  { id: Type.Kalibr, name: 'Kalibr', role: 'VLS Cold Launch -> Pivot -> Sea-Skim', color: '#34d399' },
   { id: Type.Oreshnik, name: 'Oreshnik', role: 'Heavy Ballistic + Steep Loop Dive', color: '#f97316' },
-  { id: Type.Zircon, name: 'Zircon', role: 'Hypersonic Sea-Skimmer + Pop-Up', color: '#a78bfa' },
+  { id: Type.Zircon, name: 'Zircon', role: 'Hypersonic Sea-Skimmer', color: '#a78bfa' },
   { id: Type.Shtorm, name: 'Shtorm', role: 'Heavy High-Arc Salvo', color: '#f43f5e' },
   { id: Type.Patriot, name: 'Patriot', role: 'Long-range SAM interceptor', color: '#facc15' },
   { id: Type.Pantsir, name: 'Pantsir', role: 'Short-range point defense', color: '#22d3ee' },
@@ -138,7 +138,7 @@ export function rampTime(type) {
     case Type.Kalibr:   return 27.1;
     case Type.Patriot:  return 2.2;
     case Type.Pantsir:  return 0.75;
-    case Type.Zircon:   return 2.15;
+    case Type.Zircon:   return 3.35;
     default:            return 2.7;
   }
 }
@@ -287,10 +287,11 @@ export function lateralOffset(type, horizontal, progress, variation) {
     return smoother(u) * (1 - smoother(w));
   };
   if (type === Type.Kalibr) {
-    if (mode === 0) return rangeScale * side * Math.min(580, horizontal * (0.16 + 0.12 * frac)) * hook(0.44 + 0.16 * frac);
-    if (mode === 1) return rangeScale * side * Math.min(260, horizontal * 0.14) * env * Math.sin(6.2831853 * p);
-    if (mode === 2) return rangeScale * side * Math.min(480, horizontal * (0.14 + 0.10 * frac)) * hook(0.32 + 0.08 * frac);
-    return rangeScale * side * Math.min(260, horizontal * 0.11) * hook(0.66 + 0.08 * frac);
+    // Single-sided smooth flanking arcs (never S-snake sign reversals):
+    if (mode === 0) return rangeScale * side * Math.min(90, horizontal * (0.03 + 0.03 * frac)) * env;
+    if (mode === 1) return rangeScale * side * Math.min(220, horizontal * (0.07 + 0.06 * frac)) * hook(0.48 + 0.10 * frac);
+    if (mode === 2) return rangeScale * side * Math.min(320, horizontal * (0.10 + 0.06 * frac)) * hook(0.40 + 0.12 * frac);
+    return rangeScale * side * Math.min(160, horizontal * (0.05 + 0.04 * frac)) * hook(0.62 + 0.08 * frac);
   }
   if (type === Type.Kinzhal) {
     if (mode === 0) return rangeScale * side * Math.min(160, horizontal * 0.07) * env * (0.5 + 0.5 * frac);
@@ -576,6 +577,25 @@ export function kalibrEjectionVelocity(fx, fz, variation, distance = 10000) {
   );
 }
 
+export function kalibrStarterThrottle(age, variation = defaultVariation()) {
+  const start = kalibrPivotStart(variation);
+  const u = clamp((age - start) / Math.max(0.01, kalibrPivotDuration(variation)), 0, 1);
+  return u * u * (3 - 2 * u);
+}
+
+export function kalibrLaunchJetActive(age, variation = defaultVariation()) {
+  const u = (age - kalibrPivotStart(variation)) / Math.max(0.01, kalibrPivotDuration(variation));
+  if ((variation.arcPattern % 2) !== 0) {
+    return (u > 0.02 && u < 0.24) || (u > 0.38 && u < 0.62) || (u > 0.76 && u < 0.98);
+  }
+  return u > 0.02 && u < 0.98 && (u < 0.40 || u > 0.60);
+}
+
+export function kalibrLaunchJetBraking(age, variation = defaultVariation()) {
+  const u = (age - kalibrPivotStart(variation)) / Math.max(0.01, kalibrPivotDuration(variation));
+  return u > ((variation.arcPattern % 2) !== 0 ? 0.70 : 0.50);
+}
+
 export function kalibrLaunchAxis(start, target, elapsed, variation = defaultVariation()) {
   const d = sub(target, start);
   const horizontal = Math.hypot(d.x, d.z);
@@ -612,31 +632,33 @@ export function position(type, start, target, t, flightDuration = 0, variation =
     const traveled = travel * distance;
     const result = add(add(start, mul(d, travel)), mul(right, lateralOffset(type, distance, travel, variation)));
     const arcFrac = Number.isFinite(variation.arcScale) ? clamp((variation.arcScale - 0.3) / 1.35, 0, 1) : 0.5;
-    const cruiseSkim = 11 + 4 * arcFrac;
-    const dropLen = start.y > cruiseSkim + 3 ? (start.y - cruiseSkim) * 14 : 0;
-    const settleLen = Math.max(1, Math.min(distance, Math.max(Math.min(start.y > cruiseSkim + 5 ? 550 : 220, distance * 0.35), dropLen)));
+    const cruiseSkim = 22 + 4 * arcFrac;
+    const settleLen = Math.max(1, Math.min(distance * 0.42, Math.max(240, Math.abs(cruiseSkim - start.y) * 14)));
     const settle = clamp(traveled / settleLen, 0, 1);
     const sSmooth = settle * settle * settle * (10 - 15 * settle + 6 * settle * settle);
     const skimY = start.y + (cruiseSkim - start.y) * sSmooth;
-    const climbNeeded = Math.max(0, target.y - skimY);
-    let popLen = Math.min(distance * 0.55, 1050);
-    if (climbNeeded > 15) popLen = Math.max(popLen, Math.min(distance * 0.82, 1050 + climbNeeded * 12));
-    const popRange = clamp((distance - 450) / 950, 0, 1);
-    const popScale = popRange * popRange * (3 - 2 * popRange);
-    const basePop = climbNeeded >= 30 ? (16 + 4 * arcFrac) : (22 + 6 * arcFrac);
-    const popAmp = Math.min(basePop * popScale, popLen * 0.028);
-    const rem = distance - traveled;
-    let skimProfileY = skimY;
-    if (rem < popLen && popLen > 1) {
-      const u = 1 - rem / popLen;
-      const dive = u * u;
-      const bump = popAmp * 6.75 * u * u * (1 - u);
-      skimProfileY = skimY + (target.y - skimY) * dive + bump;
+    let diveLen = Math.min(distance * 0.52, 520);
+    if (start.y > target.y + 15) {
+      diveLen = Math.max(diveLen, Math.min(distance * 0.65, (start.y - target.y) * 12));
     }
-    const directArcBase = start.y > target.y + 15 ? Math.min(4, distance * 0.018) : clamp(distance * 0.045, 3.5, 12);
-    const directArc = Math.max(1.5, directArcBase + (arcFrac - 0.5) * 1.0);
+    const rem = distance - traveled;
+    let flatProfileY = skimY;
+    if (rem < diveLen && diveLen > 1) {
+      const w = 1 - rem / diveLen;
+      const kPitch = 0.35;
+      const denom = 1 - 0.5 * kPitch;
+      const diveFrac = w < kPitch ? (0.5 * w * w / kPitch) / denom : (w - 0.5 * kPitch) / denom;
+      flatProfileY = skimY + (target.y - skimY) * diveFrac;
+    }
+    const uphillArch = Math.min(38, Math.max(12, distance * 0.014)) + (arcFrac - 0.5) * 2;
+    const uphillY = start.y + d.y * travel + 4 * uphillArch * travel * (1 - travel);
+    const uphillU = clamp((target.y - (cruiseSkim - 4)) / 16, 0, 1);
+    const uphillBlend = uphillU * uphillU * (3 - 2 * uphillU);
+    const skimProfileY = flatProfileY + (uphillY - flatProfileY) * uphillBlend;
+    const directArcBase = start.y > target.y + 15 ? Math.min(6, distance * 0.022) : clamp(distance * 0.045, 11, 16);
+    const directArc = Math.max(3, directArcBase + (arcFrac - 0.5) * 1.5);
     const directY = start.y + d.y * travel + 4 * directArc * travel * (1 - travel);
-    const skimBlendU = clamp((distance - 350) / 600, 0, 1);
+    const skimBlendU = clamp((distance - 300) / 450, 0, 1);
     const skimBlend = skimBlendU * skimBlendU * (3 - 2 * skimBlendU);
     result.y = directY + (skimProfileY - directY) * skimBlend;
     return result;
@@ -663,7 +685,10 @@ export function position(type, start, target, t, flightDuration = 0, variation =
     return add(start, v3(ejectVelocity.x * elapsed, ejectHeight * (1.82 * u - 0.82 * u * u), ejectVelocity.z * elapsed));
   }
   const lift = clamp(travel / (0.16 + 0.03 * (variation.arcPattern % 3)), 0, 1);
-  const dive = clamp((1 - travel) / (0.42 + 0.04 * (variation.arcPattern % 3)), 0, 1);
+  const diveSpan = variation.cluster
+    ? Math.min(0.22, 480 / Math.max(1, distance))
+    : (0.42 + 0.04 * (variation.arcPattern % 3));
+  const dive = clamp((1 - travel) / diveSpan, 0, 1);
   const smoothLift = lift * lift * (3 - 2 * lift);
   const smoothDive = dive * dive * (3 - 2 * dive);
   const ejected = add(start, v3(ejectVelocity.x * ejectTime, ejectHeight, ejectVelocity.z * ejectTime));

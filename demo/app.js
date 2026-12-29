@@ -23,6 +23,8 @@ import {
   kalibrLaunchDuration,
   kalibrPivotStart,
   kalibrEjectionDuration,
+  kalibrLaunchJetActive,
+  kalibrLaunchJetBraking,
   buildGeometryBuffers,
   exportOBJ,
   noseTip,
@@ -1730,6 +1732,109 @@ function updateMachVaporCone(cone, speed, alt, t) {
   }
 }
 
+// --- Kalibr Cold-Launch Gas-Generator Steam Plume (Pure White Steam, ZERO Orange Fire) ---
+function createColdSteamPlume(type) {
+  const r = bodyRadius(type) * 1.15;
+  const len = Math.max(5.5, bodyRadius(type) * 9.5);
+  const tail = tailTip(type);
+  const geo = new THREE.CylinderGeometry(r * 0.72, r * 1.85, len, 16, 1, true);
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0, tail - len * 0.48);
+  const uTime = { value: 0.0 };
+  const uIntensity = { value: 0.0 };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uTime, uIntensity },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float ax = 1.0 - vUv.y;
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        float soft = pow(max(ndv, 0.0), 1.15);
+        float wisp = 0.65 + 0.35 * sin(ax * 18.0 - uTime * 22.0 + vUv.x * 12.566);
+        float env = smoothstep(0.0, 0.08, ax) * pow(max(1.0 - ax, 0.0), 1.15);
+        vec3 col = mix(vec3(0.95, 0.97, 1.0), vec3(0.76, 0.83, 0.90), ax);
+        float a = clamp(soft * env * wisp * uIntensity * 0.78, 0.0, 0.86);
+        if (a < 0.008) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.renderOrder = 4;
+  mesh.userData = { uTime, uIntensity };
+  return mesh;
+}
+
+// --- Kalibr Noseover Side Divert Gas Jet (Crisp White Cold-Gas Puff) ---
+function createKalibrDivertJet() {
+  const len = 4.4;
+  const geo = new THREE.CylinderGeometry(0.14, 0.78, len, 14, 1, true);
+  geo.translate(0, len * 0.5, 0);
+  const uTime = { value: 0.0 };
+  const uIntensity = { value: 0.0 };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uTime, uIntensity },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float ax = vUv.y;
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        float core = pow(max(ndv, 0.0), 1.1);
+        float wisp = 0.72 + 0.28 * sin(ax * 22.0 - uTime * 36.0 + vUv.x * 12.566);
+        float fade = smoothstep(0.0, 0.06, ax) * pow(max(1.0 - ax, 0.0), 1.35);
+        vec3 col = mix(vec3(1.15, 1.18, 1.24), vec3(0.78, 0.85, 0.92), ax);
+        float a = clamp(core * fade * wisp * uIntensity * 0.88, 0.0, 0.92);
+        if (a < 0.008) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.renderOrder = 7;
+  mesh.userData = { uTime, uIntensity };
+  return mesh;
+}
+
 // --- PAC-3 MSE Lateral Attitude-Control Motor (ACM) Divert Thruster Jet ---
 function createDivertJet() {
   const len = 3.6;
@@ -1798,12 +1903,14 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
   geo.setDrawRange(0, 0);
 
   const uTime = { value: 0 };
+  const uHotMix = { value: 1.0 };
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     uniforms: {
       uTime,
+      uHotMix,
       uHotColor: { value: new THREE.Color(hotTintHex).multiplyScalar(1.9) },
       uSmokeColor: { value: new THREE.Color(smokeColorHex) },
     },
@@ -1820,6 +1927,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform float uHotMix;
       uniform vec3 uHotColor;
       uniform vec3 uSmokeColor;
       varying float vAge;
@@ -1834,7 +1942,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
         float leadIn = smoothstep(0.0, 0.04, vAge);
 
         // Hot incandescent exhaust near nozzle cools smoothly into luminous twilight smoke
-        float hotMask = exp(-vAge * 7.5);
+        float hotMask = exp(-vAge * 7.5) * uHotMix;
         vec3 col = mix(uSmokeColor, uHotColor, hotMask);
         float alpha = core * softTail * (0.44 + 0.58 * hotMask) * (0.42 + 0.58 * leadIn);
         if (alpha < 0.008) discard;
@@ -1845,7 +1953,7 @@ function createContrailRibbon(hotTintHex = 0xff9b45, smokeColorHex = 0xb8cadc) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 3;
-  mesh.userData = { uTime, positions, ages, sides };
+  mesh.userData = { uTime, uHotMix, positions, ages, sides };
   return mesh;
 }
 
@@ -2362,7 +2470,11 @@ function rebuildScenario(reframeCamera = false) {
 
     const flame = createExhaustPlume(state.type, 0xff7b20);
     const machCone = createMachVaporCone(state.type);
+    const coldSteam = state.type === Type.Kalibr ? createColdSteamPlume(state.type) : null;
+    const kalibrDivertJet = state.type === Type.Kalibr ? createKalibrDivertJet() : null;
     mesh.add(flame, machCone);
+    if (coldSteam) mesh.add(coldSteam);
+    if (kalibrDivertJet) salvoGroup.add(kalibrDivertJet);
 
     let plumeLight = null;
     if (i < 2) {
@@ -2419,6 +2531,8 @@ function rebuildScenario(reframeCamera = false) {
       mesh,
       flame,
       machCone,
+      coldSteam,
+      kalibrDivertJet,
       plumeLight,
       trailRibbon,
       trailPts: [],
@@ -3349,29 +3463,83 @@ function animate(now) {
     m.mesh.lookAt(p.x + forward.x, p.y + forward.y, p.z + forward.z);
 
     const active = state.elapsed < effDur;
-    const plumeOn = active && !(state.type === Type.Kalibr && state.elapsed < kalibrPivotStart(m.variation));
+    const isKalibr = state.type === Type.Kalibr;
+    const kalibrLaunchDur = isKalibr ? kalibrLaunchDuration(m.variation) : 0;
+    const kalibrEjectDur = isKalibr ? kalibrEjectionDuration(m.variation) : 0;
+    const kalibrPivotStartT = isKalibr ? kalibrPivotStart(m.variation) : 0;
+    // STRICT cold launch: ZERO main orange flame during Kalibr ejection, coast, or pivot!
+    const plumeOn = active && (!isKalibr || state.elapsed >= kalibrLaunchDur);
+    const ignitionRamp = isKalibr ? Math.min(1.0, Math.max(0.0, (state.elapsed - kalibrLaunchDur) / 0.14)) : 1.0;
     m.mesh.visible = active;
-    updatePlumeVisual(m.flame, simWallTime + idx * 1.13, plumeOn, 1.0 + Math.min(0.45, spd / 2400));
+    updatePlumeVisual(m.flame, simWallTime + idx * 1.13, plumeOn, (1.0 + Math.min(0.45, spd / 2400)) * ignitionRamp);
     updateMachVaporCone(m.machCone, active ? spd : 0, p.y, simWallTime + idx * 0.7);
 
+    // Kalibr white gas-generator ejection steam (ONLY during vertical cold eject, zero orange!)
+    if (m.coldSteam) {
+      const steamOn = active && isKalibr && state.elapsed <= kalibrEjectDur + 0.16;
+      m.coldSteam.visible = steamOn;
+      if (steamOn) {
+        const sEnv = state.elapsed < kalibrEjectDur ? 1.0 : Math.max(0.0, 1.0 - (state.elapsed - kalibrEjectDur) / 0.16);
+        m.coldSteam.userData.uTime.value = simWallTime + idx * 0.7;
+        m.coldSteam.userData.uIntensity.value = sEnv;
+      }
+    }
+
+    // Kalibr side noseover divert gas puffs (exact Corsairs kalibrLaunchJetActive + braking nose/aft placement)
+    if (m.kalibrDivertJet) {
+      const inPivot = active && isKalibr && state.elapsed >= kalibrPivotStartT && state.elapsed < kalibrLaunchDur;
+      const jetActive = inPivot && kalibrLaunchJetActive(state.elapsed, m.variation);
+      m.kalibrDivertJet.visible = jetActive;
+      if (jetActive) {
+        const toTgt = new THREE.Vector3(mTarget.x - p.x, mTarget.y - p.y, mTarget.z - p.z);
+        const exhaust = toTgt.clone().addScaledVector(forward, -toTgt.dot(forward));
+        if (exhaust.lengthSq() > 1e-4) {
+          exhaust.normalize().multiplyScalar(-1.0);
+          const braking = kalibrLaunchJetBraking(state.elapsed, m.variation);
+          const jetOffset = (braking ? 2.2 : -2.2) * m.mesh.scale.x;
+          m.kalibrDivertJet.position.set(
+            p.x + forward.x * jetOffset,
+            p.y + forward.y * jetOffset,
+            p.z + forward.z * jetOffset
+          );
+          m.kalibrDivertJet.quaternion.setFromUnitVectors(upVec, exhaust);
+          m.kalibrDivertJet.scale.setScalar(m.mesh.scale.x * 0.85);
+          m.kalibrDivertJet.userData.uTime.value = simWallTime + idx * 1.3;
+          m.kalibrDivertJet.userData.uIntensity.value = 0.92;
+        } else {
+          m.kalibrDivertJet.visible = false;
+        }
+      }
+    }
+
     if (m.mesh.userData && m.mesh.userData.uHeat) {
-      const machHeat = Math.min(1.0, Math.max(0.10, (spd - 220) / 1600));
+      let machHeat = Math.min(1.0, Math.max(0.10, (spd - 220) / 1600));
+      if (state.type === Type.Oreshnik && t > 0.52 && forward.y < -0.10) {
+        machHeat = Math.min(1.0, Math.max(machHeat, 0.45 + 0.55 * Math.min(1.0, (t - 0.52) / 0.32)));
+      }
+      if (isKalibr && !plumeOn) machHeat = 0.0;
       m.mesh.userData.uHeat.value = machHeat;
     }
     if (m.plumeLight) {
       const fl = 0.85 + 0.3 * Math.sin(simWallTime * 58.0 + idx);
-      m.plumeLight.intensity = plumeOn ? 320 * fl : 0;
+      m.plumeLight.intensity = plumeOn ? 320 * fl * ignitionRamp : 0;
     }
     if (plumeOn && pLightIdx < MAX_PLUME_LIGHTS) {
       const fl = 0.82 + 0.34 * Math.sin(simWallTime * 49.0 + idx * 2.1);
       plumeLightPositions[pLightIdx].set(p.x - forward.x * 16, p.y - forward.y * 16, p.z - forward.z * 16);
-      plumeLightColors[pLightIdx].set(2.8 * fl, 1.35 * fl, 0.42 * fl);
+      plumeLightColors[pLightIdx].set(2.8 * fl * ignitionRamp, 1.35 * fl * ignitionRamp, 0.42 * fl * ignitionRamp);
       pLightIdx++;
     }
 
     m.trailRibbon.userData.uTime.value = simWallTime;
+    m.trailRibbon.userData.uHotMix.value = isKalibr ? ignitionRamp : 1.0;
     if (active && !state.paused) {
-      pushTrailPoint(m.trailPts, m.trailRibbon, p, state.elapsed, 1.85, 1350, ribbonW);
+      const emitTrail = !isKalibr || state.elapsed <= kalibrEjectDur || state.elapsed >= kalibrLaunchDur;
+      if (emitTrail) {
+        const tailOff = tailTip(state.type) * m.mesh.scale.x;
+        const tailPt = { x: p.x + forward.x * tailOff, y: p.y + forward.y * tailOff, z: p.z + forward.z * tailOff };
+        pushTrailPoint(m.trailPts, m.trailRibbon, tailPt, state.elapsed, 1.85, 1350, ribbonW);
+      }
     }
 
     if (!active && !m.exploded) {
@@ -3541,7 +3709,11 @@ window.__apogeeDebug = {
           if (state.elapsed < effDur) {
             const p = position(state.type, start, m.missileTarget || target, t, m.dur, m.variation);
             m.mesh.position.set(p.x, p.y, p.z);
-            pushTrailPoint(m.trailPts, m.trailRibbon, p, state.elapsed, 1.85, 1350, ribbonW);
+            const isKalibr = state.type === Type.Kalibr;
+            const emitTrail = !isKalibr || state.elapsed <= kalibrEjectionDuration(m.variation) || state.elapsed >= kalibrLaunchDuration(m.variation);
+            if (emitTrail) {
+              pushTrailPoint(m.trailPts, m.trailRibbon, p, state.elapsed, 1.85, 1350, ribbonW);
+            }
           } else if (!m.exploded) {
             m.exploded = true;
             const impPt = m.impactPoint || target;
