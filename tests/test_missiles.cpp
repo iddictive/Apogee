@@ -591,11 +591,12 @@ int main()
         const float vyAfter  = (sampleK(tIgn + 0.002f + h).y - sampleK(tIgn + 0.002f).y) / h;
         const float ayBefore = (sampleK(tIgn - 0.01f).y - 2.f * sampleK(tIgn - 0.02f).y + sampleK(tIgn - 0.03f).y) / (0.01f * 0.01f);
         const float ayAfter  = (sampleK(tIgn + 0.03f).y - 2.f * sampleK(tIgn + 0.02f).y + sampleK(tIgn + 0.01f).y) / (0.01f * 0.01f);
-        // Must genuinely climb after ejection, cross apex (vy = 0), and drop under gravity (vy < -2 m/s) BEFORE ignition
-        assert(vyAfterEject > 8.f);
-        assert(apexAge > tEject + 0.3f && apexAge < tIgn - 0.25f);
-        assert(apexY - yIgn > 1.0f);
-        assert(vyBefore < -2.0f);
+        // Must launch high (> 16 m apex above VLS deck), cross apex (vy = 0), and visibly drop under gravity (vy < -3 m/s) BEFORE ignition
+        assert(vyAfterEject > 15.f);
+        assert(apexY - kStart.y > 16.f);
+        assert(apexAge > tEject + 0.8f && apexAge < tIgn - 0.35f);
+        assert(apexY - yIgn > 1.4f);
+        assert(vyBefore < -3.0f);
         // Must preserve C2 vertical continuity across main booster ignition (zero vertical jerk)
         assert(std::abs(vyAfter - vyBefore) < 0.35f);
         assert(std::abs(ayAfter - ayBefore) < 4.5f);

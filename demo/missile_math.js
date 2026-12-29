@@ -177,13 +177,13 @@ export function variedCruise(type, v) { return profile(type).speed * flightScale
 export function variedRamp(type, v) { return rampTime(type) * flightScale(v.rampScale) * settingScale(v.configuredSpeed) / settingScale(v.configuredAcceleration); }
 export function variedInitial(type, v) { return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed)); }
 
-const kalibrEjectTime = 0.24;
-const kalibrTurnTime = 1.80;
-const kalibrCoastTime = 0.56;
+const kalibrEjectTime = 0.22;
+const kalibrTurnTime = 2.48;
+const kalibrCoastTime = 0.88;
 const kalibrEjectHeight = 24.0;
 const kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 const kalibrGravity = 9.81;
-const kalibrStarterAcceleration = 13.0;
+const kalibrStarterAcceleration = 9.0;
 const kalibrAcceleration = 48.0;
 
 function kalibrSample(value, low, high) {
@@ -574,7 +574,7 @@ export function kalibrEjectionVelocity(fx, fz, variation, distance = 10000) {
   const scaleFrac = (scale - 0.3) / 1.35;
   const u = clamp((distance - 100) / 350, 0, 1);
   const shortScale = 0.84 + 0.16 * (u * u * (3 - 2 * u));
-  const vy0 = (11.2 + 1.8 * scaleFrac) * shortScale;
+  const vy0 = (17.8 + 2.2 * scaleFrac) * shortScale;
   return v3(fx * forward - fz * side, vy0, fz * forward + fx * side);
 }
 
@@ -708,7 +708,7 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   const remaining = 1 - travel;
   const rem2 = remaining * remaining;
   const carryH = poweredAge / (1 + poweredAge / 0.35) * rem2;
-  const vyTau = 0.20;
+  const vyTau = 0.22;
   const vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
   const vyExp = Math.exp(-poweredAge / vyTau);
   const carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1 - vyExp) -

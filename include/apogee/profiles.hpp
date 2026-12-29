@@ -86,14 +86,14 @@ inline float variedInitial(Type type, FlightVariation v)
 {
     return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed));
 }
-inline constexpr float kalibrEjectTime = .24f;
-inline constexpr float kalibrTurnTime = 1.80f;
-inline constexpr float kalibrCoastTime = .56f;
+inline constexpr float kalibrEjectTime = .22f;
+inline constexpr float kalibrTurnTime = 2.48f;
+inline constexpr float kalibrCoastTime = .88f;
 inline constexpr float kalibrEjectHeight = 24.f;
 inline constexpr float kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 inline constexpr float kalibrStarterLead = 0.f;
 inline constexpr float kalibrGravity = 9.81f;
-inline constexpr float kalibrStarterAcceleration = 13.f;
+inline constexpr float kalibrStarterAcceleration = 9.f;
 inline float kalibrSample(float value, float low, float high)
 {
     return std::isfinite(value) ? std::clamp((value-low)/(high-low), 0.f, 1.f) : .5f;
@@ -557,9 +557,10 @@ inline Vec3 kalibrEjectionVelocity(float fx, float fz, FlightVariation variation
     const float scaleFrac = (scale - .3f) / 1.35f;
     const float u = std::clamp((distance - 100.f) / 350.f, 0.f, 1.f);
     const float shortScale = .84f + .16f * (u * u * (3.f - 2.f * u));
-    // True Newtonian canister exit speed (~11.2..13.0 m/s): coasts upward under -9.81 m/s^2,
-    // reaches apex (vy = 0), and visibly sags downward (vy < -4 m/s) during pitch-over before ignition.
-    const float vy0 = (11.2f + 1.8f * scaleFrac) * shortScale;
+    // True Newtonian canister exit speed (~17.8..20.0 m/s): launches high (~18..23 m above VLS deck,
+    // cleanly above warship bridge roof), coasts to apex (vy = 0), and visibly sags downward (vy < -4.5 m/s)
+    // during cold-gas pitch-over before main booster ignition catches it with generous deck clearance.
+    const float vy0 = (17.8f + 2.2f * scaleFrac) * shortScale;
     return {fx*forward - fz*side, vy0, fz*forward + fx*side};
 }
 inline float kalibrStarterThrottle(float age, FlightVariation variation = {})
@@ -699,7 +700,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float remaining = 1.f - travel;
     const float rem2 = remaining * remaining;
     const float carryH = poweredAge / (1.f + poweredAge / .35f) * rem2;
-    constexpr float vyTau = .20f;
+    constexpr float vyTau = .22f;
     const float vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
     const float vyExp = std::exp(-poweredAge / vyTau);
     const float carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1.f - vyExp) -
