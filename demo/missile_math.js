@@ -177,13 +177,13 @@ export function variedCruise(type, v) { return profile(type).speed * flightScale
 export function variedRamp(type, v) { return rampTime(type) * flightScale(v.rampScale) * settingScale(v.configuredSpeed) / settingScale(v.configuredAcceleration); }
 export function variedInitial(type, v) { return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed)); }
 
-const kalibrEjectTime = 0.36;
-const kalibrTurnTime = 0.52;
-const kalibrCoastTime = 0.24;
+const kalibrEjectTime = 0.24;
+const kalibrTurnTime = 1.80;
+const kalibrCoastTime = 0.56;
 const kalibrEjectHeight = 24.0;
 const kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 const kalibrGravity = 9.81;
-const kalibrStarterAcceleration = 90.0;
+const kalibrStarterAcceleration = 13.0;
 const kalibrAcceleration = 48.0;
 
 function kalibrSample(value, low, high) {
@@ -568,13 +568,14 @@ export function kalibrLaunchHeight(variation, distance = 10000) {
 }
 
 export function kalibrEjectionVelocity(fx, fz, variation, distance = 10000) {
-  const side = (kalibrSample(variation.rampScale, 0.98, 1.02) - 0.5) * 8;
-  const forward = (kalibrSample(variation.speedScale, 0.97, 1.03) - 0.5) * 5;
-  return v3(
-    fx * forward - fz * side,
-    0.18 * kalibrLaunchHeight(variation, distance) / kalibrEjectionDuration(variation),
-    fz * forward + fx * side
-  );
+  const side = (kalibrSample(variation.rampScale, 0.98, 1.02) - 0.5) * 6;
+  const forward = (kalibrSample(variation.speedScale, 0.97, 1.03) - 0.5) * 4;
+  const scale = Number.isFinite(variation.arcScale) ? clamp(variation.arcScale, 0.3, 1.65) : 1;
+  const scaleFrac = (scale - 0.3) / 1.35;
+  const u = clamp((distance - 100) / 350, 0, 1);
+  const shortScale = 0.84 + 0.16 * (u * u * (3 - 2 * u));
+  const vy0 = (11.2 + 1.8 * scaleFrac) * shortScale;
+  return v3(fx * forward - fz * side, vy0, fz * forward + fx * side);
 }
 
 export function kalibrStarterThrottle(age, variation = defaultVariation()) {
@@ -672,17 +673,17 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   const horizontal = Math.hypot(d.x, d.z);
   const fx = horizontal > 0.001 ? d.x / horizontal : 0;
   const fz = horizontal > 0.001 ? d.z / horizontal : 1;
-  const ejectHeight = kalibrLaunchHeight(variation, horizontal);
   const ejectVelocity = kalibrEjectionVelocity(fx, fz, variation, horizontal);
   const ejectTime = kalibrEjectionDuration(variation);
   const coastTime = kalibrCoastDuration(variation);
   const pivotTime = kalibrPivotDuration(variation);
   const pivotStart = kalibrPivotStart(variation);
   const launchEnd = kalibrLaunchDuration(variation);
+  const mortarHeight = 0.5 * ejectVelocity.y * ejectTime;
   if (elapsedFlight < ejectTime) {
     const u = elapsedFlight / ejectTime;
     const elapsed = u * ejectTime;
-    return add(start, v3(ejectVelocity.x * elapsed, ejectHeight * (1.82 * u - 0.82 * u * u), ejectVelocity.z * elapsed));
+    return add(start, v3(ejectVelocity.x * elapsed, mortarHeight * u * u, ejectVelocity.z * elapsed));
   }
   const lift = clamp(travel / (0.16 + 0.03 * (variation.arcPattern % 3)), 0, 1);
   const diveSpan = variation.cluster
@@ -691,7 +692,7 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   const dive = clamp((1 - travel) / diveSpan, 0, 1);
   const smoothLift = lift * lift * (3 - 2 * lift);
   const smoothDive = dive * dive * (3 - 2 * dive);
-  const ejected = add(start, v3(ejectVelocity.x * ejectTime, ejectHeight, ejectVelocity.z * ejectTime));
+  const ejected = add(start, v3(ejectVelocity.x * ejectTime, mortarHeight, ejectVelocity.z * ejectTime));
   const coast = clamp(elapsedFlight - ejectTime, 0, coastTime + pivotTime);
   const pivot = clamp(elapsedFlight - pivotStart, 0, pivotTime);
   const forward = kalibrStarterAcceleration * pivot * pivot * pivot / (6 * pivotTime);
@@ -707,7 +708,7 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   const remaining = 1 - travel;
   const rem2 = remaining * remaining;
   const carryH = poweredAge / (1 + poweredAge / 0.35) * rem2;
-  const vyTau = 0.55;
+  const vyTau = 0.20;
   const vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
   const vyExp = Math.exp(-poweredAge / vyTau);
   const carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1 - vyExp) -

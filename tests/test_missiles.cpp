@@ -564,7 +564,8 @@ int main()
         assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_fs") != nullptr);
     }
 
-    // Verify C2 vertical velocity & acceleration continuity across Kalibr kalibrLaunchDuration (zero vertical jerk!)
+    // Verify TRUE Newtonian ballistic cold-launch gravity (reaches apex vy=0 and visibly sags vy < -2 m/s
+    // BEFORE main ignition) AND C2 vertical velocity & acceleration continuity across kalibrLaunchDuration!
     {
         const bm::Vec3 kStart{0.f, 4.5f, 0.f};
         const bm::Vec3 kTarget{1200.f, 6.f, 1300.f};
@@ -572,18 +573,34 @@ int main()
         kv.arcScale = 0.72f;
         kv.configuredAcceleration = 0.52f;
         const float kDur = bm::duration(bm::Type::Kalibr, kStart, kTarget, kv);
+        const float tEject = bm::kalibrEjectionDuration(kv);
         const float tIgn = bm::kalibrLaunchDuration(kv);
         const float h = 0.005f;
         auto sampleK = [&](float age) {
             return bm::position(bm::Type::Kalibr, kStart, kTarget, std::clamp(age / kDur, 0.f, 1.f), kDur, kv);
         };
+        float apexY = -1e9f, apexAge = 0.f;
+        for (int i = 0; i <= 200; ++i) {
+            const float a = tEject + (tIgn - tEject) * (float(i) / 200.f);
+            const float y = sampleK(a).y;
+            if (y > apexY) { apexY = y; apexAge = a; }
+        }
+        const float yIgn = sampleK(tIgn).y;
+        const float vyAfterEject = (sampleK(tEject + 0.02f + h).y - sampleK(tEject + 0.02f).y) / h;
         const float vyBefore = (sampleK(tIgn - 0.002f).y - sampleK(tIgn - 0.002f - h).y) / h;
         const float vyAfter  = (sampleK(tIgn + 0.002f + h).y - sampleK(tIgn + 0.002f).y) / h;
         const float ayBefore = (sampleK(tIgn - 0.01f).y - 2.f * sampleK(tIgn - 0.02f).y + sampleK(tIgn - 0.03f).y) / (0.01f * 0.01f);
         const float ayAfter  = (sampleK(tIgn + 0.03f).y - 2.f * sampleK(tIgn + 0.02f).y + sampleK(tIgn + 0.01f).y) / (0.01f * 0.01f);
+        // Must genuinely climb after ejection, cross apex (vy = 0), and drop under gravity (vy < -2 m/s) BEFORE ignition
+        assert(vyAfterEject > 8.f);
+        assert(apexAge > tEject + 0.3f && apexAge < tIgn - 0.25f);
+        assert(apexY - yIgn > 1.0f);
+        assert(vyBefore < -2.0f);
+        // Must preserve C2 vertical continuity across main booster ignition (zero vertical jerk)
         assert(std::abs(vyAfter - vyBefore) < 0.35f);
         assert(std::abs(ayAfter - ayBefore) < 4.5f);
-        std::printf("  Kalibr C2 handoff -> vy=%.2f->%.2f m/s ay=%.2f->%.2f m/s^2\n", vyBefore, vyAfter, ayBefore, ayAfter);
+        std::printf("  Kalibr Newtonian cold launch -> vy0=%.2f apex=%.2fm@%.2fs drop=%.2fm vyIgn=%.2f->%.2f ay=%.2f->%.2f\n",
+                    vyAfterEject, apexY - kStart.y, apexAge, apexY - yIgn, vyBefore, vyAfter, ayBefore, ayAfter);
     }
 
     std::printf("All apogee tests passed.\n");

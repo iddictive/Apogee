@@ -86,14 +86,14 @@ inline float variedInitial(Type type, FlightVariation v)
 {
     return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed));
 }
-inline constexpr float kalibrEjectTime = .36f;
-inline constexpr float kalibrTurnTime = .52f;
-inline constexpr float kalibrCoastTime = .24f;
+inline constexpr float kalibrEjectTime = .24f;
+inline constexpr float kalibrTurnTime = 1.80f;
+inline constexpr float kalibrCoastTime = .56f;
 inline constexpr float kalibrEjectHeight = 24.f;
 inline constexpr float kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 inline constexpr float kalibrStarterLead = 0.f;
 inline constexpr float kalibrGravity = 9.81f;
-inline constexpr float kalibrStarterAcceleration = 90.f;
+inline constexpr float kalibrStarterAcceleration = 13.f;
 inline float kalibrSample(float value, float low, float high)
 {
     return std::isfinite(value) ? std::clamp((value-low)/(high-low), 0.f, 1.f) : .5f;
@@ -551,10 +551,16 @@ inline float kalibrLaunchHeight(FlightVariation variation, float distance = 1000
 }
 inline Vec3 kalibrEjectionVelocity(float fx, float fz, FlightVariation variation, float distance = 10000.f)
 {
-    const float side = (kalibrSample(variation.rampScale, .98f, 1.02f) - .5f) * 8.f;
-    const float forward = (kalibrSample(variation.speedScale, .97f, 1.03f) - .5f) * 5.f;
-    return {fx*forward - fz*side, .18f * kalibrLaunchHeight(variation, distance) / kalibrEjectionDuration(variation),
-            fz*forward + fx*side};
+    const float side = (kalibrSample(variation.rampScale, .98f, 1.02f) - .5f) * 6.f;
+    const float forward = (kalibrSample(variation.speedScale, .97f, 1.03f) - .5f) * 4.f;
+    const float scale = std::isfinite(variation.arcScale) ? std::clamp(variation.arcScale, .3f, 1.65f) : 1.f;
+    const float scaleFrac = (scale - .3f) / 1.35f;
+    const float u = std::clamp((distance - 100.f) / 350.f, 0.f, 1.f);
+    const float shortScale = .84f + .16f * (u * u * (3.f - 2.f * u));
+    // True Newtonian canister exit speed (~11.2..13.0 m/s): coasts upward under -9.81 m/s^2,
+    // reaches apex (vy = 0), and visibly sags downward (vy < -4 m/s) during pitch-over before ignition.
+    const float vy0 = (11.2f + 1.8f * scaleFrac) * shortScale;
+    return {fx*forward - fz*side, vy0, fz*forward + fx*side};
 }
 inline float kalibrStarterThrottle(float age, FlightVariation variation = {})
 {
@@ -644,22 +650,25 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
         return start + d*travel + Vec3{0.f, 4.f*altitude*arc*(1.f-arc), 0.f} +
             right * lateralOffset(type, distance, travel, variation);
     }
-    // Deck ejection loses upward speed, then carries that velocity into the turn.
+    // True Newtonian cold launch: short canister mortar acceleration (0..ejectTime) imparting
+    // real upward exit velocity vy0, followed by pure -g ballistic coast + thruster pitch-over
+    // through apex (vy = 0) and visible gravity sag (vy < 0) until main booster ignition catches it.
     const float elapsedFlight = t * total;
     const float horizontal = std::sqrt(d.x*d.x + d.z*d.z);
     const float fx = horizontal > .001f ? d.x / horizontal : 0.f;
     const float fz = horizontal > .001f ? d.z / horizontal : 1.f;
-    const float ejectHeight = kalibrLaunchHeight(variation, horizontal);
     const Vec3 ejectVelocity = kalibrEjectionVelocity(fx, fz, variation, horizontal);
     const float ejectTime = kalibrEjectionDuration(variation);
     const float coastTime = kalibrCoastDuration(variation);
     const float pivotTime = kalibrPivotDuration(variation);
     const float pivotStart = kalibrPivotStart(variation);
     const float launchEnd = kalibrLaunchDuration(variation);
+    const float mortarHeight = .5f * ejectVelocity.y * ejectTime;
     if (elapsedFlight < ejectTime) {
         const float u = elapsedFlight / ejectTime;
         const float elapsed = u * ejectTime;
-        return start + Vec3{ejectVelocity.x * elapsed, ejectHeight * (1.82f*u - .82f*u*u),
+        // Constant upward mortar acceleration (+vy0 / ejectTime), zero fake braking
+        return start + Vec3{ejectVelocity.x * elapsed, mortarHeight * u * u,
                             ejectVelocity.z * elapsed};
     }
     const float lift = std::clamp(travel / (.16f + .03f * float(variation.arcPattern % 3u)), 0.f, 1.f);
@@ -669,10 +678,10 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float dive = std::clamp((1.f-travel) / diveSpan, 0.f, 1.f);
     const float smoothLift = lift*lift*(3.f-2.f*lift);
     const float smoothDive = dive*dive*(3.f-2.f*dive);
-    const Vec3 ejected = start + Vec3{ejectVelocity.x * ejectTime, ejectHeight,
+    const Vec3 ejected = start + Vec3{ejectVelocity.x * ejectTime, mortarHeight,
                                      ejectVelocity.z * ejectTime};
-    // The ejection velocity carries the body through the turn; gravity acts
-    // throughout, rather than forcing it to stop at the start of rotation.
+    // Pure Newtonian ballistic freefall (-kalibrGravity) through coast & pitch-over:
+    // decelerates to apex (vy = 0), hangs briefly, and visibly drops before main ignition.
     const float coast = std::clamp(elapsedFlight - ejectTime, 0.f, coastTime + pivotTime);
     const float pivot = std::clamp(elapsedFlight - pivotStart, 0.f, pivotTime);
     const float forward = kalibrStarterAcceleration * pivot*pivot*pivot / (6.f * pivotTime);
@@ -681,8 +690,8 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     if (elapsedFlight < launchEnd) {
         return raised;
     }
-    // Preserve the body's velocity AND C2 vertical acceleration through main ignition
-    // (matches y'(0) = exitVelocity.y and y''(0) = -kalibrGravity -> ZERO vertical jerk!).
+    // Preserve velocity AND C2 vertical acceleration through main ignition
+    // (matches y'(0) = exitVelocity.y < 0 and y''(0) = -kalibrGravity -> smooth booster catch, ZERO jerk!).
     const Vec3 exitVelocity{ejectVelocity.x + fx*kalibrStarterAcceleration*pivotTime*.5f,
                             ejectVelocity.y - kalibrGravity*(coastTime + pivotTime),
                             ejectVelocity.z + fz*kalibrStarterAcceleration*pivotTime*.5f};
@@ -690,7 +699,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float remaining = 1.f - travel;
     const float rem2 = remaining * remaining;
     const float carryH = poweredAge / (1.f + poweredAge / .35f) * rem2;
-    constexpr float vyTau = .55f;
+    constexpr float vyTau = .20f;
     const float vyCoeff = exitVelocity.y / vyTau - kalibrGravity;
     const float vyExp = std::exp(-poweredAge / vyTau);
     const float carryY = (vyTau * (exitVelocity.y + vyCoeff * vyTau) * (1.f - vyExp) -
