@@ -1,0 +1,230 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" fill="none">
+  <defs>
+    <clipPath id="ogiveClip-dark">
+      <path d="M 442.0,208.0 C 484.0,208.0 524.0,220.5 548.0,232.0 C 524.0,243.5 484.0,256.0 442.0,256.0 Z"/>
+    </clipPath>
+    <linearGradient id="noseHeat-dark" x1="0" y1="0.5" x2="1" y2="0.5">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#f97316" stop-opacity="0.14"/>
+      <stop offset="82%" stop-color="#f97316" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="plumeWash-dark" x1="1" y1="0.5" x2="0" y2="0.5">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#f97316" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="reentryGrad-dark" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#e6edf3" stop-opacity="0.9"/>
+      <stop offset="32%" stop-color="#f97316" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle column separation datum (transparent canvas, zero card boxes) -->
+  <line x1="594" y1="30" x2="594" y2="430" stroke="#30363d" stroke-width="0.85" stroke-dasharray="3 4"/>
+
+  <!-- ====================================================================== -->
+  <!-- LEFT ZONE: Orthographic Exploded Procedural Airframe                   -->
+  <!-- ====================================================================== -->
+  <g id="airframe-blueprint">
+    <text x="28" y="38" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="14" font-weight="600" letter-spacing="-0.01em">Procedural airframe</text>
+    <text x="28" y="56" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11">apogee::geometry()   +Z forward, zero asset files</text>
+
+    <!-- Main longitudinal datum centerline -->
+    <line x1="28" y1="232.0" x2="564" y2="232.0" stroke="#30363d" stroke-width="0.9" stroke-dasharray="6 4"/>
+    <path d="M 559,228.5 L 566,232.0 L 559,235.5" stroke="#8b949e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="564" y="222.0" text-anchor="end" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">+Z</text>
+
+    <!-- Section A-A: True 12-sided dodecagon cross-section above fuselage -->
+    <g id="section-aa">
+      <line x1="339.0" y1="160.0" x2="339.0" y2="200.0" stroke="#30363d" stroke-width="0.85" stroke-dasharray="2.5 3"/>
+      <polygon points="362.18,134.21 355.97,144.97 345.21,151.18 332.79,151.18 322.03,144.97 315.82,134.21 315.82,121.79 322.03,111.03 332.79,104.82 345.21,104.82 355.97,111.03 362.18,121.79" fill="#e6edf3" fill-opacity="0.06" stroke="#e6edf3" stroke-width="1.2"/>
+      <polygon points="357.08,132.85 352.24,141.24 343.85,146.08 334.15,146.08 325.76,141.24 320.92,132.85 320.92,123.15 325.76,114.76 334.15,109.92 343.85,109.92 352.24,114.76 357.08,123.15" fill="none" stroke="#30363d" stroke-width="0.7" stroke-dasharray="2 2"/>
+      <!-- Radial bodyRadius() indicator -->
+      <line x1="339.0" y1="128.0" x2="359.8" y2="116.0" stroke="#8b949e" stroke-width="0.85"/>
+      <circle cx="339.0" cy="128.0" r="1.5" fill="#8b949e"/>
+      <text x="373.0" y="123.0" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="11" font-weight="500">Section A–A</text>
+      <text x="373.0" y="138.0" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">12 facets, bodyRadius()</text>
+    </g>
+
+    <!-- 1. Recessed Nozzle & Expansion Bell -->
+    <g id="part-nozzle">
+      <!-- Subtle supersonic exhaust contour -->
+      <path d="M 72.0,219.0 L 34,226.0 L 34,238.0 L 72.0,245.0 Z" fill="url(#plumeWash-dark)"/>
+      <path d="M 70.0,221.0 L 42,227.0 M 70.0,243.0 L 42,237.0" stroke="#f97316" stroke-opacity="0.45" stroke-width="0.85" stroke-dasharray="3 3"/>
+      <!-- Conical boat-tail housing -->
+      <path d="M 124.0,211.0 L 82.0,216.0 L 82.0,248.0 L 124.0,253.0 Z" fill="#e6edf3" fill-opacity="0.12" stroke="#e6edf3" stroke-width="1.35" stroke-linejoin="round"/>
+      <!-- Aft nozzle lip + recessed dark throat cavity -->
+      <ellipse cx="82.0" cy="232.0" rx="7.5" ry="16" fill="#0d1117" stroke="#e6edf3" stroke-width="1.25"/>
+      <ellipse cx="81.5" cy="232.0" rx="4.2" ry="10.5" fill="#f97316" fill-opacity="0.22" stroke="#f97316" stroke-opacity="0.7" stroke-width="0.9"/>
+      <!-- Forward mating ellipse -->
+      <path d="M 124.0,211.0 A 5,21 0 0 1 124.0,253.0" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="0.8"/>
+    </g>
+
+    <!-- 2. Exploded Cruciform Fin Assembly -->
+    <g id="part-fins">
+      <!-- Outer span witness dimension (left of fin tips) -->
+      <line x1="143" y1="170.0" x2="143" y2="294.0" stroke="#30363d" stroke-width="0.85"/>
+      <line x1="139" y1="170.0" x2="165" y2="170.0" stroke="#30363d" stroke-width="0.85"/>
+      <line x1="139" y1="294.0" x2="165" y2="294.0" stroke="#30363d" stroke-width="0.85"/>
+      <text x="137" y="181.0" text-anchor="end" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="9.5">2R</text>
+
+      <!-- Upper swept wedge fin -->
+      <polygon points="172,210.0 224,210.0 184,170.0 166,170.0" fill="#e6edf3" fill-opacity="0.12" stroke="#e6edf3" stroke-width="1.3" stroke-linejoin="round"/>
+      <line x1="184" y1="170.0" x2="210" y2="210.0" stroke="#e6edf3" stroke-opacity="0.32" stroke-width="0.8"/>
+
+      <!-- Lower swept wedge fin -->
+      <polygon points="172,254.0 224,254.0 184,294.0 166,294.0" fill="#e6edf3" fill-opacity="0.06" stroke="#e6edf3" stroke-width="1.3" stroke-linejoin="round"/>
+      <line x1="184" y1="294.0" x2="210" y2="254.0" stroke="#e6edf3" stroke-opacity="0.32" stroke-width="0.8"/>
+
+      <!-- Aft mounting collar -->
+      <path d="M 160.0,210.0 L 232.0,210.0 L 232.0,254.0 L 160.0,254.0 Z" fill="#e6edf3" fill-opacity="0.06" stroke="#e6edf3" stroke-width="1.35" stroke-linejoin="round"/>
+      <!-- Orthogonal horizontal cruciform fin (edge-on orthographic bar with bevel) -->
+      <path d="M 166,228.5 L 224,229.8 L 224,234.2 L 166,235.5 Z" fill="#0d1117" stroke="#e6edf3" stroke-width="1.05" stroke-linejoin="round"/>
+    </g>
+
+    <!-- 3. 12-Sided Fuselage Body -->
+    <g id="part-fuselage">
+      <path d="M 266.0,208.0 L 412.0,208.0 L 412.0,256.0 L 266.0,256.0 Z" fill="#e6edf3" fill-opacity="0.06" stroke="#e6edf3" stroke-width="1.4" stroke-linejoin="round"/>
+    <line x1="266.0" y1="225.57" x2="412.0" y2="225.57" stroke="#e6edf3" stroke-opacity="0.34" stroke-width="0.8"/>
+    <line x1="266.0" y1="238.43" x2="412.0" y2="238.43" stroke="#e6edf3" stroke-opacity="0.34" stroke-width="0.8"/>
+    <line x1="266.0" y1="214.43" x2="412.0" y2="214.43" stroke="#e6edf3" stroke-opacity="0.34" stroke-width="0.8"/>
+    <line x1="266.0" y1="249.57" x2="412.0" y2="249.57" stroke="#e6edf3" stroke-opacity="0.34" stroke-width="0.8"/>
+      <!-- Subtle station bulkhead ticks -->
+      <line x1="302.0" y1="208.0" x2="302.0" y2="256.0" stroke="#30363d" stroke-width="0.75" stroke-dasharray="2 2"/>
+      <line x1="376.0" y1="208.0" x2="376.0" y2="256.0" stroke="#30363d" stroke-width="0.75" stroke-dasharray="2 2"/>
+      <!-- Section A-A cut markers -->
+      <line x1="339.0" y1="202.0" x2="339.0" y2="212.0" stroke="#e6edf3" stroke-width="1.2"/>
+      <line x1="339.0" y1="252.0" x2="339.0" y2="262.0" stroke="#e6edf3" stroke-width="1.2"/>
+    </g>
+
+    <!-- 4. Exploded Tangent Ogive Nosecone + Functional Thermal Heating Zone -->
+    <g id="part-nose">
+      <!-- Base ogive body -->
+      <path d="M 442.0,208.0 C 484.0,208.0 524.0,220.5 548.0,232.0 C 524.0,243.5 484.0,256.0 442.0,256.0 Z" fill="#e6edf3" fill-opacity="0.12"/>
+      <!-- Functional thermal stagnation gradient clipped cleanly inside ogive -->
+      <rect x="474.0" y="206.0" width="78.0" height="52.0" fill="url(#noseHeat-dark)" clip-path="url(#ogiveClip-dark)"/>
+    <path d="M 442.0,225.57 C 484.0,225.57 524.0,229.04 548.0,232.0" fill="none" stroke="#e6edf3" stroke-opacity="0.28" stroke-width="0.75"/>
+    <path d="M 442.0,238.43 C 484.0,238.43 524.0,234.96 548.0,232.0" fill="none" stroke="#e6edf3" stroke-opacity="0.28" stroke-width="0.75"/>
+    <path d="M 442.0,214.43 C 484.0,214.43 524.0,223.92 548.0,232.0" fill="none" stroke="#e6edf3" stroke-opacity="0.28" stroke-width="0.75"/>
+    <path d="M 442.0,249.57 C 484.0,249.57 524.0,240.08 548.0,232.0" fill="none" stroke="#e6edf3" stroke-opacity="0.28" stroke-width="0.75"/>
+      <!-- Crisp outer ogive contour -->
+      <path d="M 442.0,208.0 C 484.0,208.0 524.0,220.5 548.0,232.0 C 524.0,243.5 484.0,256.0 442.0,256.0 Z" fill="none" stroke="#e6edf3" stroke-width="1.4" stroke-linejoin="round"/>
+      <!-- Thermal nose tip highlight -->
+      <circle cx="548.0" cy="232.0" r="2.4" fill="#f97316"/>
+      <!-- Detached hypersonic bow-shock contour -->
+      <path d="M 536.0,199.0 Q 564.0,232.0 536.0,265.0" fill="none" stroke="#f97316" stroke-opacity="0.72" stroke-width="1.15" stroke-dasharray="3 2.5"/>
+    </g>
+
+    <!-- Clean Orthographic Callout Leaders (Zero boxes, zero ALL-CAPS, zero bullets) -->
+    <g id="airframe-callouts">
+      <!-- 1. Recessed nozzle -->
+      <circle cx="96" cy="252.0" r="2.5" fill="#0d1117" stroke="#e6edf3" stroke-width="1.1"/>
+      <line x1="96" y1="254.5" x2="96" y2="338" stroke="#30363d" stroke-width="0.9"/>
+      <text x="96" y="356" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Recessed nozzle</text>
+      <text x="96" y="372" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">tailTip() cavity</text>
+
+      <!-- 2. Cruciform fins (snapped cleanly onto lower fin trailing edge) -->
+      <circle cx="196" cy="282.0" r="2.5" fill="#0d1117" stroke="#e6edf3" stroke-width="1.1"/>
+      <line x1="196" y1="284.5" x2="196" y2="394" stroke="#30363d" stroke-width="0.9"/>
+      <text x="196" y="412" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Cruciform fins</text>
+      <text x="196" y="428" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">outerRadius() span</text>
+
+      <!-- 3. 12-sided fuselage -->
+      <circle cx="339" cy="262.0" r="2.5" fill="#0d1117" stroke="#e6edf3" stroke-width="1.1"/>
+      <line x1="339" y1="264.5" x2="339" y2="338" stroke="#30363d" stroke-width="0.9"/>
+      <text x="339" y="356" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">12-sided fuselage</text>
+      <text x="339" y="372" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">128–164 vertex-lit tris</text>
+
+      <!-- 4. Thermal nose -->
+      <circle cx="512" cy="248.0" r="2.5" fill="#0d1117" stroke="#f97316" stroke-width="1.2"/>
+      <line x1="512" y1="250.5" x2="512" y2="394" stroke="#f97316" stroke-opacity="0.65" stroke-width="0.95"/>
+      <text x="512" y="412" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Thermal nose</text>
+      <text x="512" y="428" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">heatedBodyColor()</text>
+    </g>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- RIGHT ZONE: Unified Altitude x Range Technical Coordinate Plot         -->
+  <!-- ====================================================================== -->
+  <g id="flight-plot">
+    <text x="624" y="38" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="14" font-weight="600" letter-spacing="-0.01em">Flight archetypes</text>
+    <text x="624" y="56" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="11">position() &amp; advancePatriot()   shared profile scale</text>
+
+    <!-- Subtle horizontal altitude reference hairlines (clean, zero text-over-curve crossings) -->
+    <line x1="644.0" y1="136" x2="1084.0" y2="136" stroke="#21262d" stroke-width="0.85" stroke-dasharray="3 4"/>
+    <line x1="644.0" y1="226" x2="1084.0" y2="226" stroke="#21262d" stroke-width="0.85" stroke-dasharray="3 4"/>
+    <line x1="644.0" y1="338.0" x2="1084.0" y2="338.0" stroke="#21262d" stroke-width="0.85" stroke-dasharray="3 4"/>
+
+    <!-- L-shaped Coordinate Axes -->
+    <line x1="644.0" y1="90.0" x2="644.0" y2="366.0" stroke="#30363d" stroke-width="1.05"/>
+    <path d="M 641.0,96.0 L 644.0,89.0 L 647.0,96.0" stroke="#8b949e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="652.0" y="98.0" fill="#8b949e" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="10.5">Altitude</text>
+
+    <!-- Sea-level datum (Range axis) -->
+    <line x1="644.0" y1="366.0" x2="1092.0" y2="366.0" stroke="#30363d" stroke-width="1.05"/>
+    <path d="M 1086.0,363.0 L 1093.0,366.0 L 1086.0,369.0" stroke="#8b949e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1092.0" y="358.0" text-anchor="end" fill="#8b949e" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="10.5">Range</text>
+
+    <!-- Curve 1: Oreshnik High Ballistic + Steep Reentry Dive -->
+    <path d="M 674.0,366.0 C 716.0,184.0 806.0,122.0 898.0,138.0" stroke="#e6edf3" stroke-width="1.7" stroke-linecap="round"/>
+    <path d="M 898.0,138.0 C 956.0,150.0 994.0,248.0 1026.0,366.0" stroke="url(#reentryGrad-dark)" stroke-width="2.1" stroke-linecap="round"/>
+    <text x="836" y="102" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Oreshnik</text>
+    <text x="836" y="117" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">high ballistic, dive ≥ 33°</text>
+
+    <!-- Curve 2: Kinzhal Aeroballistic Mid-Arc -->
+    <path d="M 674.0,366.0 C 732.0,218.0 890.0,196.0 1026.0,366.0" stroke="#e6edf3" stroke-opacity="0.62" stroke-width="1.45" stroke-linecap="round"/>
+    <text x="828" y="190" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Kinzhal</text>
+    <text x="828" y="205" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">aeroballistic arc &amp; weave</text>
+
+    <!-- Curve 3: Kalibr VLS Cold Eject + Gravity Sag + Sea-Skim -->
+    <path d="M 674.0,366.0 L 676.0,302.0 C 677.0,295.0 689.0,295.0 700.0,316.0" stroke="#8b949e" stroke-width="1.35" stroke-dasharray="2.5 2.5" stroke-linecap="round"/>
+    <path d="M 700.0,316.0 C 714.0,340.0 734.0,338.0 764.0,338.0 L 1002.0,338.0 Q 1019.0,338.0 1026.0,366.0" stroke="#e6edf3" stroke-width="1.75" stroke-linecap="round"/>
+    <!-- Cold-launch apex marker + clean non-crossing leader to open left void -->
+    <circle cx="678.0" cy="299.0" r="2.6" fill="#0d1117" stroke="#8b949e" stroke-width="1.1"/>
+    <line x1="678.0" y1="296.0" x2="678.0" y2="262.0" stroke="#30363d" stroke-width="0.85"/>
+    <text x="650.0" y="258.0" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="9.5">Cold eject</text>
+    <!-- Cruise ignition spark at pitchover -->
+    <circle cx="700.0" cy="316.0" r="3.2" fill="#f97316"/>
+    <text x="782" y="317.0" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Kalibr</text>
+    <text x="782" y="330.0" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">divert pivot, sea-skim</text>
+
+    <!-- Curve 4: Patriot PAC-3 MSE 130G Intercept -->
+    <path d="M 940.0,366.0 C 935.0,326.0 902.0,316.0 866.0,338.0" stroke="#e6edf3" stroke-width="1.5" stroke-dasharray="5 3.5" stroke-linecap="round"/>
+    <!-- Clean aerospace intercept reticle -->
+    <circle cx="866.0" cy="338.0" r="8.5" fill="none" stroke="#f97316" stroke-width="1.2"/>
+    <line x1="854.0" y1="338.0" x2="861.0" y2="338.0" stroke="#f97316" stroke-width="1"/>
+    <line x1="871.0" y1="338.0" x2="878.0" y2="338.0" stroke="#f97316" stroke-width="1"/>
+    <line x1="866.0" y1="326.0" x2="866.0" y2="333.0" stroke="#f97316" stroke-width="1"/>
+    <line x1="866.0" y1="343.0" x2="866.0" y2="350.0" stroke="#f97316" stroke-width="1"/>
+    <circle cx="866.0" cy="338.0" r="2.2" fill="#f97316"/>
+
+    <text x="886" y="294" text-anchor="middle" fill="#e6edf3" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Patriot</text>
+    <text x="886" y="308" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">130G intercept</text>
+
+    <!-- Ground / Sea datum markers: Launch, SAM Battery, Target -->
+    <circle cx="674.0" cy="366.0" r="3.2" fill="#0d1117" stroke="#e6edf3" stroke-width="1.4"/>
+    <text x="674.0" y="382.0" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">Launch</text>
+
+    <polygon points="940.0,361.0 936.0,368.0 944.0,368.0" fill="#0d1117" stroke="#e6edf3" stroke-width="1.2"/>
+    <text x="940.0" y="382.0" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">SAM</text>
+
+    <circle cx="1026.0" cy="366.0" r="4.5" fill="none" stroke="#e6edf3" stroke-width="1.25"/>
+    <circle cx="1026.0" cy="366.0" r="1.6" fill="#e6edf3"/>
+    <text x="1026.0" y="382.0" text-anchor="middle" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">Target</text>
+
+    <!-- Quiet borderless legend strip below plot -->
+    <g transform="translate(646, 412)">
+      <line x1="0" y1="0" x2="18" y2="0" stroke="#e6edf3" stroke-width="1.6"/>
+      <text x="24" y="3.5" fill="#8b949e" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="11">Powered curve</text>
+
+      <line x1="126" y1="0" x2="144" y2="0" stroke="#e6edf3" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <text x="150" y="3.5" fill="#8b949e" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="11">SAM pursuit</text>
+
+      <circle cx="242" cy="0" r="3.2" fill="#f97316"/>
+      <text x="251" y="3.5" fill="#8b949e" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="11">Thermal / ignition</text>
+    </g>
+    <text x="646" y="432" fill="#8b949e" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10" opacity="0.82">Guaranteed arrival at t = duration() across weave &amp; salvo spread</text>
+  </g>
+</svg>

@@ -52,7 +52,11 @@ python3 -m http.server 8080 --directory demo
 ### Anatomy
 
 <p align="center">
-  <img src="docs/assets/exploded-missile-anatomy.svg" alt="Exploded view of procedural missile anatomy and flight phase archetypes in Apogee" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/exploded-missile-anatomy-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/exploded-missile-anatomy-light.svg">
+    <img src="docs/assets/exploded-missile-anatomy-dark.svg" alt="Orthographic exploded view of procedural missile anatomy and unified flight archetype profiles in Apogee" width="100%">
+  </picture>
 </p>
 
 <br />
