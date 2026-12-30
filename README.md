@@ -1,14 +1,14 @@
 <p align="center"><img src="docs/assets/app-icon.png" alt="Apogee icon" width="88"></p>
 <h1 align="center">Apogee</h1>
-<p align="center">Header-only C++20 missile flight curves, procedural 3D airframes, threat evasion, and SAM interception—with guaranteed target arrival.</p>
+<p align="center">Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception—with guaranteed target arrival.</p>
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/">Live 3D Sandbox</a> ·
-  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Video</a> ·
-  <a href="#why-apogee">Why Apogee</a> ·
-  <a href="#anatomy-and-flight-phases">Anatomy</a> ·
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K60 Film</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#live-3d-sandbox">Sandbox</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#profiles">Profiles</a> ·
+  <a href="#reference">Reference</a> ·
   <a href="#license-and-attribution">License</a>
 </p>
 
@@ -20,36 +20,50 @@
 </p>
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/promo-video-4k.webp" alt="Watch Apogee and Shockwave 4K60 interactive WebGL2 showcase on YouTube" width="100%"></a>
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/hero-loop.webp" alt="Animated showcase of Apogee Newtonian Kalibr VLS cold launch, sea-skim chase, and Patriot hit-to-kill interception" width="100%"></a>
 </p>
 
 <p align="center">
-  Watch in 4K60: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> &nbsp;·&nbsp; <a href="https://iddictive.github.io/Apogee/"><strong>Launch Interactive 3D Sandbox →</strong></a> &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Shockwave">Shockwave</a>
+  <a href="https://iddictive.github.io/Apogee/"><strong>Launch Interactive 3D Sandbox →</strong></a> &nbsp;·&nbsp; Watch full 4K60 film with sound: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Shockwave">Shockwave</a>
 </p>
 
-## Why Apogee
+## Highlights
 
-Parabolic arcs and linear interpolation look stiff in combat games, while full 6-DoF rigid-body solvers miss targets whenever range or frame pacing shifts. **Apogee** ships deterministic, multi-phase ordnance motion in one zero-dependency C++20 header pack:
+Simple parabolic arcs feel mechanical in combat games, while full 6-DoF solvers miss targets whenever range or frame pacing shifts. Drop `include/apogee/` into any C++20 engine for cinematic multi-phase trajectories that always connect:
 
-| Capability | What ships in `include/apogee/` |
-| --- | --- |
-| **Seven distinct flight identities** | Real-time `1.38 s` Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot, `C²` cruise handoff for `Kalibr`), scramjet sea-skimming (`Zircon`), steep ballistic dives (`Oreshnik`), lofted aeroballistics (`Kinzhal`), heavy salvos (`Shtorm`), and SAM interceptors (`Patriot`, `Pantsir`). |
-| **Guaranteed arrival under variation** | Every `position(type, start, target, t, totalDuration, var)` curve hits `target` on time even with seeded S-curve weave (`approachSeed`), speed multipliers, or salvo dispersion. |
-| **Procedural 3D airframes (`+Z` forward)** | `apogee::geometry()` emits ready-to-upload 12-sided vertex-shaded airframes, swept fins, and recessed exhaust cavities with zero `.obj` or texture files required. |
-| **Guidance, evasion & GPU VFX** | Aerodynamic nose heating, 130G Patriot pursuit, threat-evasion triggers, stateless SAM contact checks, 80-byte VFX sprite emitters, and portable Metal shaders. |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Seven real flight identities</strong><br>
+      Ship <code>Kalibr</code>'s real-time 1.38 s Newtonian VLS cold launch (18–23 m apex, gravity sag, divert pivot, C² sea-skim), <code>Zircon</code> scramjets, <code>Oreshnik</code> steep dives, <code>Kinzhal</code> arcs, <code>Shtorm</code> salvos, and <code>Patriot</code> / <code>Pantsir</code> interceptors.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Guaranteed hit under variation</strong><br>
+      Every <code>position()</code> curve reaches its target at normalized time—even when you add seeded S-curve weave, speed multipliers, or salvo dispersion.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Procedural 3D airframes, zero files</strong><br>
+      <code>apogee::geometry()</code> emits ready-to-upload 12-sided vertex-shaded airframes, swept fins, and recessed exhaust cavities (<code>+Z</code> forward) with no <code>.obj</code> or texture pipeline required.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Interception, evasion & GPU VFX</strong><br>
+      Includes 130G Patriot guidance, reentry thermal nose heating, threat-evasion helpers, stateless SAM contact checks, 80-byte GPU sprite emitters, and Metal VFX shaders.
+    </td>
+  </tr>
+</table>
 
 Pair Apogee with **[Shockwave](https://github.com/iddictive/Shockwave)** for a complete header-only C++20 ballistics, interception, volumetric detonation, and blast-wave ocean stack.
 
 ## Live 3D Sandbox
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Apogee/)** to fire live salvos and SAM interceptions from a Project 22350 Admiral Gorshkov frigate. Hold `Shift + Click` anywhere on the sea or coastal cliffs to launch, switch to `Model 3D` to inspect or export `.obj` airframes, and copy ready-to-compile C++20 snippets from the `{} C++` modal.
+Fire live salvos and SAM interceptions from a Project 22350 Admiral Gorshkov frigate right in your browser. Hold `Shift + Click` on the sea or coastal cliffs to launch, switch to `Model 3D` to export `.obj` airframes, and copy ready-to-compile C++20 code from `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr Newtonian VLS cold launch from a Project 22350 Admiral Gorshkov frigate transitioning into sea-skimming flight" width="49%"></a>
   <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-model.png" alt="Interactive Model 3D procedural Kalibr airframe inspector in Apogee" width="49%"></a>
 </p>
-
-Run the sandbox locally:
 
 ```sh
 python3 -m http.server 8080 --directory demo
@@ -63,7 +77,7 @@ python3 -m http.server 8080 --directory demo
 
 ## Quick Start
 
-Drop `include/` into your engine or add Apogee as a CMake subdirectory. Only the C++20 standard library is required:
+Add Apogee as a CMake subdirectory or copy `include/` into your project. Zero external dependencies—only the C++20 standard library:
 
 ```cmake
 add_subdirectory(third_party/apogee)
@@ -77,8 +91,6 @@ const apogee::Vec3 start{0.f, 12.f, 0.f};
 const apogee::Vec3 target{0.f, 0.f, 3500.f};
 
 apogee::FlightVariation var{};
-var.configuredSpeed = 1.0f;
-var.arcScale = 1.0f;
 var.approachSeed = 0x13572468u; // deterministic salvo weave
 
 // 1. Sample guaranteed-arrival trajectory at elapsed seconds
@@ -91,14 +103,17 @@ apogee::geometry(apogee::Type::Kinzhal, [&](apogee::Vertex a, apogee::Vertex b, 
 });
 ```
 
-Run the bundled C++20 test suite and quickstart example:
+Run the C++20 test suite and quickstart example:
 
 ```sh
 clang++ -std=c++20 -O2 -Iinclude tests/test_missiles.cpp -o /tmp/apogee_tests && /tmp/apogee_tests
 clang++ -std=c++20 -O2 -Iinclude examples/quickstart.cpp -o /tmp/apogee_quick && /tmp/apogee_quick
 ```
 
-## Profiles
+## Reference
+
+<details>
+<summary><strong>Flight Profiles (7 built-in archetypes)</strong></summary>
 
 All speeds and altitudes are tuned for readable game-scale combat:
 
@@ -112,7 +127,10 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | `Patriot` | 1800 u/s | 350 u | 2.20 s | Two-pulse long-range SAM interceptor |
 | `Pantsir` | 1450 u/s | 240 u | 0.75 s | Rapid-reaction point-defense SAM interceptor |
 
-## Additional Modules
+</details>
+
+<details>
+<summary><strong>Additional Modules & Headers (guidance, VFX, Metal shaders, warheads)</strong></summary>
 
 | Header | Responsibility |
 | --- | --- |
@@ -124,17 +142,20 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | `include/apogee/warheads.hpp` | Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag physics, and blast pressure fronts |
 | `include/apogee/evasion.hpp` & `intercept.hpp` | Threat observation reaction delays, evasive vector selection, and stateless SAM interception checks |
 
+</details>
+
 ## License and Attribution
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE).
-
-If you use this library or its procedural missile models in your project, include attribution in your credits or third-party notices:
+Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). If you use this library or its procedural missile models in your project, include attribution in your credits or third-party notices:
 
 ```text
 Missile flight & trajectory module by iddictive
 https://github.com/iddictive/Apogee
 ```
 
-### Third-Party Demo Assets
+<details>
+<summary><strong>Third-Party Demo Assets (CC BY 4.0)</strong></summary>
 
 - Launch frigate model in `demo/assets/models/warship-cruiser.glb`: *"Admiral Gorshkov-class frigate"* by [42manako](https://sketchfab.com/42manako) ([Sketchfab](https://sketchfab.com/3d-models/admiral-gorshkov-class-frigate-ce703cd12a544ae581d53af40a61e433)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [NOTICE](NOTICE) for full third-party credits.
+
+</details>
