@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Apogee — Interactive 3D Missile Sandbox</title>
-  <link rel="icon" type="image/png" href="./favicon.png" />
-  <link rel="stylesheet" href="./style.css?v=19" />
+  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./style.css?v=22" />
   <script type="importmap">
     {
       "imports": {
@@ -19,58 +20,105 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Brand + Compact Selector Trigger -->
-    <header class="floating-top-left glass">
+    <!-- Top-Left: Calm Brand + Missile Selector + Repo Link -->
+    <header class="floating-top-left chrome-bar">
       <div class="title-group">
-        <span class="pill-badge">C++20</span>
         <h1>Apogee</h1>
       </div>
-      <span class="header-sep" aria-hidden="true"></span>
       <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
         <span id="type-picker-dot" class="dot"></span>
         <span id="type-picker-name">Kinzhal</span>
-        <span class="picker-chev" aria-hidden="true">▾</span>
+        <svg class="ui-icon ui-icon-xs picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
       </button>
-      <span class="header-sep" aria-hidden="true"></span>
-      <a class="gh-link" href="https://github.com/iddictive/Apogee" target="_blank" rel="noopener" title="GitHub Repository">
-        GitHub ↗
+      <a class="gh-link" href="https://github.com/iddictive/Apogee" target="_blank" rel="noopener" title="Apogee on GitHub">
+        <svg class="ui-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M8 1.25a6.75 6.75 0 0 0-2.134 13.154c.338.062.461-.146.461-.325 0-.16-.006-.585-.009-1.148-1.878.408-2.275-.905-2.275-.905-.307-.78-.75-.988-.75-.988-.613-.419.046-.41.046-.41.678.047 1.035.696 1.035.696.602 1.032 1.58.734 1.965.561.061-.436.236-.734.429-.903-1.499-.17-3.076-.75-3.076-3.337 0-.737.263-1.34.695-1.812-.07-.17-.301-.857.066-1.787 0 0 .567-.182 1.856.692a6.47 6.47 0 0 1 3.38 0c1.289-.874 1.855-.692 1.855-.692.368.93.137 1.617.067 1.787.433.472.694 1.075.694 1.812 0 2.593-1.579 3.165-3.083 3.332.243.209.459.62.459 1.25 0 .903-.008 1.63-.008 1.852 0 .18.122.39.465.324A6.75 6.75 0 0 0 8 1.25Z" clip-rule="evenodd" />
+        </svg>
+        <span>GitHub</span>
       </a>
     </header>
 
-    <!-- Mobile live telemetry / tap-aim pill (above bottom dock) -->
-    <div id="mobile-live-hud" class="mobile-live-hud glass mobile-only" aria-live="polite">
-      <span id="mob-hud-phase" class="phase-pill">CRUISE</span>
-      <span id="mob-hud-metrics" class="mob-hud-metrics">0.0s · 0 m · 0 m/s</span>
+    <!-- Mobile live telemetry strip (above bottom dock, zero literal bullet separators) -->
+    <div id="mobile-live-hud" class="mobile-live-hud chrome-surface mobile-only" aria-live="polite">
+      <span id="mob-hud-phase" class="phase-tag">Cruise</span>
+      <div id="mob-hud-metrics" class="mob-hud-metrics">
+        <span id="mob-hud-time">0.0s</span>
+        <span id="mob-hud-alt">0 m</span>
+        <span id="mob-hud-spd">0 m/s</span>
+      </div>
     </div>
 
-    <!-- Top-Right (Desktop) / Bottom Dock (Mobile): Camera & Actions -->
-    <div class="floating-top-right">
-      <div class="glass seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn active" data-cam="overview">Overview</button>
-        <button class="seg-btn" data-cam="follow">Follow</button>
-        <button class="seg-btn" data-cam="inspect">Model 3D</button>
+    <!-- Top-Right (Desktop) / Bottom Dock (Mobile): Camera & Primary Actions -->
+    <nav class="floating-top-right" aria-label="Sandbox controls">
+      <div class="chrome-surface seg-group" role="group" aria-label="Camera mode">
+        <button class="seg-btn active" data-cam="overview" type="button">Overview</button>
+        <button class="seg-btn" data-cam="follow" type="button">Follow</button>
+        <button class="seg-btn" data-cam="inspect" type="button">Model 3D</button>
       </div>
-      <div class="glass action-group">
-        <button id="btn-replay" class="icon-btn primary" title="Replay Salvo">↻ Replay</button>
-        <button id="btn-pause" class="icon-btn" title="Pause / Resume" aria-label="Pause or resume">⏸</button>
-        <label class="speed-pill desktop-only" title="Simulation Time Scale">
+      <div class="chrome-bar action-group">
+        <button id="btn-replay" class="icon-btn primary" type="button" title="Replay salvo">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8A4.75 4.75 0 1 1 4.65 11.35M3.25 4.25V8H7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Replay</span>
+        </button>
+        <button id="btn-pause" class="icon-btn icon-only" type="button" data-paused="false" title="Pause or resume" aria-label="Pause or resume">
+          <svg class="ui-icon icon-pause" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="4.25" y="3.25" width="2.5" height="9.5" rx="0.8" fill="currentColor" />
+            <rect x="9.25" y="3.25" width="2.5" height="9.5" rx="0.8" fill="currentColor" />
+          </svg>
+          <svg class="ui-icon icon-play" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M5 3.6L12.4 8L5 12.4V3.6Z" fill="currentColor" />
+          </svg>
+        </button>
+        <label class="speed-pill desktop-only" title="Simulation time scale">
           <span id="val-quick-speed">1.0×</span>
-          <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+          <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation time scale" />
         </label>
-        <button id="btn-mobile-aim" class="icon-btn mobile-only" title="Toggle Tap sea to fire">⌖ Aim</button>
-        <button id="btn-params" class="icon-btn mobile-only" aria-expanded="false" aria-controls="inspector" title="Open parameters sheet">⚙ Params</button>
-        <button id="btn-obj" class="icon-btn desktop-only" title="Download 3D .OBJ mesh">↓ .OBJ</button>
-        <button id="btn-cpp" class="icon-btn" title="Open C++20 FlightVariation snippet">{} C++</button>
+        <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea to fire">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="4.5" stroke="currentColor" stroke-width="1.4" />
+            <path d="M8 2V4M8 12V14M2 8H4M12 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <span>Aim</span>
+        </button>
+        <button id="btn-params" class="icon-btn" type="button" aria-expanded="false" aria-controls="inspector" title="Toggle parameters drawer">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
+            <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+            <circle cx="7" cy="11.5" r="1.4" fill="currentColor" />
+          </svg>
+          <span>Params</span>
+        </button>
+        <button id="btn-obj" class="icon-btn desktop-only" type="button" title="Download 3D .OBJ mesh">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 2.75V10.25M5.25 7.75L8 10.5L10.75 7.75M3.25 12.75H12.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>.OBJ</span>
+        </button>
+        <button id="btn-cpp" class="icon-btn" type="button" title="Open C++20 FlightVariation snippet">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M5.75 4.25L2.5 8L5.75 11.75M10.25 4.25L13.5 8L10.25 11.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>C++</span>
+        </button>
       </div>
-    </div>
+    </nav>
 
-    <!-- Right: Floating Parameter Inspector -->
-    <aside class="floating-inspector glass" id="inspector">
+    <!-- Right: Collapsible Parameter Inspector (closed by default on cold load so 3D ocean owns viewport) -->
+    <aside class="floating-inspector chrome-surface" id="inspector" aria-label="Simulation parameters">
       <div class="inspector-head">
         <span class="section-label">Parameters</span>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <button id="btn-reset" class="text-btn">Reset</button>
-          <button id="btn-collapse" class="text-btn" title="Collapse / Expand">−</button>
+        <div class="inspector-head-actions">
+          <button id="btn-reset" class="text-btn" type="button">Reset</button>
+          <button id="btn-collapse" class="icon-btn icon-only compact-close" type="button" title="Close parameters" aria-label="Close parameters">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
       </div>
 
@@ -87,7 +135,7 @@
               <input id="ctrl-targetY" type="range" min="0" max="300" step="5" value="0" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Arc Scale</span><output id="val-arc">1.00×</output></div>
+              <div class="slider-meta"><span>Arc scale</span><output id="val-arc">1.00×</output></div>
               <input id="ctrl-arc" type="range" min="0.30" max="1.65" step="0.05" value="1.0" />
             </label>
             <label class="slider-row">
@@ -95,9 +143,9 @@
               <input id="ctrl-pattern" type="range" min="0" max="2" step="1" value="0" />
             </label>
           </div>
-          <label class="toggle-tile" style="margin-top:2px;">
+          <label class="toggle-tile">
             <input id="ctrl-islands" type="checkbox" checked />
-            <span class="toggle-ui"><span>Sea Cliffs</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            <span class="toggle-ui"><span>Sea cliffs</span><span class="toggle-switch" aria-hidden="true"></span></span>
           </label>
         </div>
 
@@ -129,15 +177,15 @@
 
         <div class="control-group" id="warhead-group">
           <div class="group-label">Warhead</div>
-          <div class="seg-group warhead-pills" role="group" aria-label="Warhead type">
-            <button class="wh-btn active" data-wh="1">HE</button>
-            <button class="wh-btn" data-wh="2">Nuclear</button>
-            <button class="wh-btn" data-wh="4">Cluster</button>
-            <button class="wh-btn" data-wh="6">Thermo</button>
-            <button class="wh-btn" data-wh="7">Focused</button>
+          <div class="warhead-pills" role="group" aria-label="Warhead type">
+            <button class="wh-btn active" data-wh="1" type="button">HE</button>
+            <button class="wh-btn" data-wh="2" type="button">Nuclear</button>
+            <button class="wh-btn" data-wh="4" type="button">Cluster</button>
+            <button class="wh-btn" data-wh="6" type="button">Thermo</button>
+            <button class="wh-btn" data-wh="7" type="button">Focused</button>
           </div>
           <label class="slider-row" id="nuclear-tier-row" hidden>
-            <div class="slider-meta"><span>Yield Tier</span><output id="val-tier">1×</output></div>
+            <div class="slider-meta"><span>Yield tier</span><output id="val-tier">1×</output></div>
             <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
           </label>
         </div>
@@ -145,7 +193,7 @@
         <div class="control-group mobile-only" id="mobile-speed-group">
           <div class="group-label">Playback</div>
           <label class="slider-row">
-            <div class="slider-meta"><span>Time Scale</span><output id="val-mobile-speed">1.0×</output></div>
+            <div class="slider-meta"><span>Time scale</span><output id="val-mobile-speed">1.0×</output></div>
             <input id="ctrl-mobile-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
           </label>
         </div>
@@ -158,7 +206,7 @@
             <div class="spec-item"><span>Triangles</span><strong id="spec-tris">128</strong></div>
             <div class="spec-item"><span>Length</span><strong id="spec-len">10.3 u</strong></div>
             <div class="spec-item"><span>Radius</span><strong id="spec-body">0.72 u</strong></div>
-            <div class="spec-item"><span>Fin Span</span><strong id="spec-span">1.25 u</strong></div>
+            <div class="spec-item"><span>Fin span</span><strong id="spec-span">1.25 u</strong></div>
           </div>
           <div class="toggles-grid">
             <label class="toggle-tile">
@@ -167,24 +215,29 @@
             </label>
             <label class="toggle-tile">
               <input id="ctrl-autorotate" type="checkbox" checked />
-              <span class="toggle-ui"><span>Auto-Rotate</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Auto-rotate</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
           </div>
-          <button id="btn-mobile-obj" class="icon-btn primary mobile-only" type="button" style="width:100%;justify-content:center;margin-top:4px;">↓ Download 3D .OBJ Mesh</button>
+          <button id="btn-mobile-obj" class="icon-btn primary mobile-only full-width-btn" type="button">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.75V10.25M5.25 7.75L8 10.5L10.75 7.75M3.25 12.75H12.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Download .OBJ</span>
+          </button>
         </div>
       </div>
     </aside>
 
-    <!-- Bottom Dock: Telemetry + Aim Bar (non-overlapping flex layout) -->
-    <div class="bottom-dock">
-      <section class="floating-telemetry glass" id="telemetry-card">
+    <!-- Bottom Dock: Compact Telemetry + Quiet Targeting Control -->
+    <div class="bottom-dock" data-allow-split-bar>
+      <section class="floating-telemetry chrome-surface" id="telemetry-card" aria-label="Live flight telemetry">
         <div class="telem-row">
           <div class="telem-item">
             <span class="telem-label">Phase</span>
-            <span id="hud-phase" class="phase-pill">CRUISE</span>
+            <span id="hud-phase" class="phase-tag">Cruise</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Flight Time</span>
+            <span class="telem-label">Time</span>
             <span id="hud-time" class="telem-val">0.00 / 0.00 s</span>
           </div>
           <div class="telem-item">
@@ -199,48 +252,52 @@
         <div class="charts-row">
           <div class="chart-box">
             <div class="chart-head"><span>Altitude</span><span id="chart-alt-max" class="chart-max">0 m</span></div>
-            <canvas id="chart-alt" width="192" height="62"></canvas>
+            <canvas id="chart-alt" width="168" height="44"></canvas>
           </div>
           <div class="chart-box">
             <div class="chart-head"><span>Speed</span><span id="chart-spd-max" class="chart-max">0 m/s</span></div>
-            <canvas id="chart-spd" width="192" height="62"></canvas>
+            <canvas id="chart-spd" width="168" height="44"></canvas>
           </div>
         </div>
       </section>
 
       <div class="bottom-aim-slot">
-        <div class="floating-fire-bar glass" id="fire-bar">
-          <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Fire manual targeting">
-            <span class="fire-dot"></span>
-            <span id="fire-label">Click-to-Fire: Off</span>
+        <div class="floating-fire-bar chrome-surface" id="fire-bar">
+          <button id="btn-manual" class="fire-toggle" type="button" title="Toggle click-to-fire manual targeting">
+            <span class="fire-dot" aria-hidden="true"></span>
+            <span id="fire-label">Aim: Off</span>
           </button>
-          <span id="aim-readout" class="aim-readout">Shift + Click sea to fire</span>
+          <span id="aim-readout" class="aim-readout">Shift + Click sea</span>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Top-Layer Body Portal Root (above all glass panels & backdrop-filter contexts) -->
+  <!-- Top-Layer Body Portal Root -->
   <div id="portal-root">
-    <div id="type-portal-menu" class="portal-popover glass" role="listbox" aria-label="Missile type" hidden></div>
+    <div id="type-portal-menu" class="portal-popover" role="listbox" aria-label="Missile type" hidden></div>
     <div id="cpp-modal-backdrop" class="portal-backdrop" hidden>
-      <div class="portal-modal glass" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
+      <div class="portal-modal" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
         <div class="portal-head">
-          <div>
-            <span class="pill-badge">C++20 Header-Only</span>
-            <h2 id="cpp-modal-title">Apogee Snippet</h2>
+          <div class="portal-title-stack">
+            <span class="portal-kicker">C++20 header-only</span>
+            <h2 id="cpp-modal-title">Apogee snippet</h2>
           </div>
           <div class="portal-actions">
-            <button id="btn-cpp-copy" class="icon-btn primary">Copy C++20</button>
-            <button id="btn-cpp-close" class="icon-btn" aria-label="Close">✕</button>
+            <button id="btn-cpp-copy" class="icon-btn primary" type="button">Copy C++20</button>
+            <button id="btn-cpp-close" class="icon-btn icon-only" type="button" aria-label="Close">
+              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
           </div>
         </div>
         <pre class="portal-code"><code id="cpp-modal-code"></code></pre>
       </div>
     </div>
-    <div id="copy-toast" class="portal-toast glass" hidden>Copied C++ config</div>
+    <div id="copy-toast" class="portal-toast" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=19"></script>
+  <script type="module" src="./app.js?v=20"></script>
 </body>
 </html>

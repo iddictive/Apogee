@@ -2802,9 +2802,14 @@ function drawSparkline(canvasId, values, color, progress) {
 }
 
 function drawCharts(progress) {
-  const meta = TYPE_META.find((m) => m.id === state.type);
-  drawSparkline('chart-alt', state.chartAltData, meta.color, progress);
-  drawSparkline('chart-spd', state.chartSpdData, '#facc15', progress);
+  drawSparkline('chart-alt', state.chartAltData, '#f2f2f2', progress);
+  drawSparkline('chart-spd', state.chartSpdData, '#a3a3a3', progress);
+}
+
+function formatPhaseLabel(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Cruise';
+  return s.toLowerCase().replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
 }
 
 // --- UI Binding ---
@@ -2817,27 +2822,48 @@ const inspectorEl = document.getElementById('inspector');
 const btnParams = document.getElementById('btn-params');
 const btnMobileAim = document.getElementById('btn-mobile-aim');
 const btnCollapse = document.getElementById('btn-collapse');
+const btnPause = document.getElementById('btn-pause');
 const mobileLiveHud = document.getElementById('mobile-live-hud');
 const mobHudPhase = document.getElementById('mob-hud-phase');
 const mobHudMetrics = document.getElementById('mob-hud-metrics');
+const mobHudTime = document.getElementById('mob-hud-time');
+const mobHudAlt = document.getElementById('mob-hud-alt');
+const mobHudSpd = document.getElementById('mob-hud-spd');
 const isMobileViewport = () => window.matchMedia('(max-width: 900px)').matches;
 
-let lastMobHudMetrics = '0.0s · 0m · 0 m/s';
+let lastMobMetrics = { time: '0.0s', alt: '0 m', spd: '0 m/s' };
 
-function setMobileParamsOpen(open) {
-  inspectorEl.classList.toggle('mobile-open', open);
-  document.body.classList.toggle('mobile-sheet-open', open);
+function syncPauseButton() {
+  if (!btnPause) return;
+  btnPause.dataset.paused = state.paused ? 'true' : 'false';
+  btnPause.setAttribute('aria-label', state.paused ? 'Resume simulation' : 'Pause simulation');
+}
+
+function setInspectorOpen(open) {
+  inspectorEl.classList.toggle('is-open', open);
+  document.body.classList.toggle('mobile-sheet-open', open && isMobileViewport());
   btnParams.classList.toggle('active', open);
   btnParams.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+function setMobileParamsOpen(open) {
+  setInspectorOpen(open);
+}
+
 function syncCollapseLabel() {
-  if (isMobileViewport()) {
-    btnCollapse.textContent = '✕ Done';
-    btnCollapse.title = 'Close parameters';
+  document.body.classList.toggle('mobile-sheet-open', inspectorEl.classList.contains('is-open') && isMobileViewport());
+}
+
+function renderMobileMetrics() {
+  if (!mobHudMetrics) return;
+  if (state.manualAim) {
+    mobHudTime.textContent = 'Tap sea to fire';
+    mobHudAlt.textContent = '';
+    mobHudSpd.textContent = '';
   } else {
-    btnCollapse.textContent = inspectorEl.classList.contains('collapsed') ? '+' : '−';
-    btnCollapse.title = 'Collapse / Expand';
+    mobHudTime.textContent = lastMobMetrics.time;
+    mobHudAlt.textContent = lastMobMetrics.alt;
+    mobHudSpd.textContent = lastMobMetrics.spd;
   }
 }
 
@@ -2974,17 +3000,15 @@ document.querySelectorAll('.wh-btn').forEach((btn) => {
 btnParams.onclick = (e) => {
   e.stopPropagation();
   closeTypeMenu();
-  setMobileParamsOpen(!inspectorEl.classList.contains('mobile-open'));
+  setInspectorOpen(!inspectorEl.classList.contains('is-open'));
 };
 
 btnCollapse.onclick = () => {
-  if (isMobileViewport()) {
-    setMobileParamsOpen(false);
-    return;
-  }
-  inspectorEl.classList.toggle('collapsed');
-  syncCollapseLabel();
+  setInspectorOpen(false);
 };
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && inspectorEl.classList.contains('is-open')) setInspectorOpen(false);
+});
 syncCollapseLabel();
 
 document.getElementById('btn-reset').onclick = () => {
@@ -3034,6 +3058,9 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
     state.camMode = btn.dataset.cam;
     followNeedsSnap = true;
     applyCameraMode(true);
+    if (!isMobileViewport()) {
+      setInspectorOpen(state.camMode === 'inspect');
+    }
   };
 });
 
@@ -3041,13 +3068,13 @@ document.getElementById('btn-replay').onclick = () => {
   state.salvoSeed = (state.salvoSeed + 1) >>> 0;
   state.paused = false;
   followNeedsSnap = true;
-  document.getElementById('btn-pause').textContent = '⏸';
+  syncPauseButton();
   rebuildScenario(false);
 };
 
-document.getElementById('btn-pause').onclick = (e) => {
+btnPause.onclick = () => {
   state.paused = !state.paused;
-  e.target.textContent = state.paused ? '▶' : '⏸';
+  syncPauseButton();
 };
 
 // --- Manual Aim & Fire Overlay ---
@@ -3063,14 +3090,14 @@ function updateManualAimBtn() {
   btn.classList.toggle('active', state.manualAim);
   btnMobileAim.classList.toggle('active', state.manualAim);
   container.classList.toggle('aiming', state.manualAim);
-  lbl.textContent = state.manualAim ? 'Click-to-Fire: On' : 'Click-to-Fire: Off';
-  mobHudMetrics.textContent = state.manualAim ? 'Tap sea or cliff to fire' : lastMobHudMetrics;
+  lbl.textContent = state.manualAim ? 'Aim: On' : 'Aim: Off';
+  renderMobileMetrics();
   if (!state.manualAim) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    readout.textContent = 'Shift + Click sea to fire';
+    readout.textContent = 'Shift + Click sea';
   } else {
-    readout.textContent = 'Click sea or cliff to launch';
+    readout.textContent = 'Click sea or cliff';
   }
 }
 
@@ -3164,7 +3191,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   document.getElementById('ctrl-range').value = Math.round(state.range);
   document.getElementById('val-range').textContent = `${Math.round(state.range)} m`;
   state.paused = false;
-  document.getElementById('btn-pause').textContent = '⏸';
+  syncPauseButton();
   rebuildScenario(false);
 });
 
@@ -3450,14 +3477,18 @@ function animate(now) {
 
       if (idx === 0) {
         const spd = samLaunched ? sLen : 0;
-        const phase = !samAlive ? (m.intercepted ? 'INTERCEPTED' : (threatAlive ? 'MISSED' : 'DECK HIT')) : samLaunched ? 'INTERCEPTING' : 'TRACKING';
+        const phase = formatPhaseLabel(!samAlive ? (m.intercepted ? 'INTERCEPTED' : (threatAlive ? 'MISSED' : 'DECK HIT')) : samLaunched ? 'INTERCEPTING' : 'TRACKING');
         document.getElementById('hud-phase').textContent = phase;
         document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, threatStopTime).toFixed(2)} / ${threatStopTime.toFixed(2)} s`;
         document.getElementById('hud-alt').textContent = `${Math.max(0, pSam.y).toFixed(1)} m`;
         document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
         mobHudPhase.textContent = phase;
-        lastMobHudMetrics = `${Math.min(state.elapsed, threatStopTime).toFixed(1)}s · ${Math.round(Math.max(0, pSam.y))}m · ${Math.round(spd)} m/s`;
-        mobHudMetrics.textContent = state.manualAim ? 'Tap sea or cliff to fire' : lastMobHudMetrics;
+        lastMobMetrics = {
+          time: `${Math.min(state.elapsed, threatStopTime).toFixed(1)}s`,
+          alt: `${Math.round(Math.max(0, pSam.y))} m`,
+          spd: `${Math.round(spd)} m/s`,
+        };
+        renderMobileMetrics();
         drawCharts(tSam);
 
         if (state.camMode === 'follow' && samLaunched) {
@@ -3527,7 +3558,7 @@ function animate(now) {
       }
     }
 
-    // Kalibr side noseover divert gas puffs (exact Corsairs kalibrLaunchJetActive + braking nose/aft placement)
+    // Kalibr side noseover divert gas puffs (exact kalibrLaunchJetActive + braking nose/aft placement)
     if (m.kalibrDivertJet) {
       const inPivot = active && isKalibr && state.elapsed >= kalibrPivotStartT && state.elapsed < kalibrLaunchDur;
       const jetActive = inPivot && kalibrLaunchJetActive(state.elapsed, m.variation);
@@ -3617,14 +3648,18 @@ function animate(now) {
 
     if (idx === 0) {
       const hitPt = m.impactPoint || mTarget;
-      const phase = !active ? (m.hitTerrain ? 'TERRAIN HIT' : 'IMPACT') : getPhaseLabel(state.type, state.elapsed, m.dur, m.variation);
+      const phase = formatPhaseLabel(!active ? (m.hitTerrain ? 'TERRAIN HIT' : 'IMPACT') : getPhaseLabel(state.type, state.elapsed, m.dur, m.variation));
       document.getElementById('hud-phase').textContent = phase;
       document.getElementById('hud-time').textContent = `${Math.min(state.elapsed, effDur).toFixed(2)} / ${effDur.toFixed(2)} s`;
       document.getElementById('hud-alt').textContent = `${Math.max(0, p.y).toFixed(1)} m`;
       document.getElementById('hud-speed').textContent = `${Math.round(spd)} m/s`;
       mobHudPhase.textContent = phase;
-      lastMobHudMetrics = `${Math.min(state.elapsed, effDur).toFixed(1)}s · ${Math.round(Math.max(0, p.y))}m · ${Math.round(spd)} m/s`;
-      mobHudMetrics.textContent = state.manualAim ? 'Tap sea or cliff to fire' : lastMobHudMetrics;
+      lastMobMetrics = {
+        time: `${Math.min(state.elapsed, effDur).toFixed(1)}s`,
+        alt: `${Math.round(Math.max(0, p.y))} m`,
+        spd: `${Math.round(spd)} m/s`,
+      };
+      renderMobileMetrics();
       drawCharts(t);
 
       if (state.elapsed >= effDur && state.warhead === WarheadKind.Nuclear) {
@@ -3771,7 +3806,7 @@ window.__apogeeDebug = {
       });
     }
     state.paused = true;
-    document.getElementById('btn-pause').textContent = '▶';
+    syncPauseButton();
     composer.render();
   },
   setCamera(px, py, pz, tx, ty, tz) {
