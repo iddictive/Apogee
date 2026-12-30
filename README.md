@@ -1,46 +1,42 @@
-<p align="center"><img src="docs/assets/app-icon.png" alt="Apogee icon" width="88"></p>
-<h1 align="center">Apogee</h1>
-<p align="center">Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception—with guaranteed target arrival.</p>
-
-<p align="center">
-  <a href="https://iddictive.github.io/Apogee/">Live 3D Sandbox</a> ·
-  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K60 Film</a> ·
-  <a href="#highlights">Highlights</a> ·
-  <a href="#live-3d-sandbox">Sandbox</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#reference">Reference</a> ·
-  <a href="#license-and-attribution">License</a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-38bdf8?style=flat-square" alt="C++20">
-  <img src="https://img.shields.io/badge/Zero_Dependencies-Header_Only-34d399?style=flat-square" alt="Header-only C++20">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-34d399?style=flat-square" alt="PolyForm-Noncommercial-1.0.0 + Commercial"></a>
-  <a href="https://iddictive.github.io/Apogee/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-38bdf8?style=flat-square" alt="Interactive 3D Demo"></a>
-</p>
+<div align="center">
+  <img src="docs/assets/app-icon.png" alt="Apogee icon" width="76">
+  <br />
+  <br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/apogee-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/apogee-wordmark-light.svg">
+    <img alt="Apogee" src="docs/assets/apogee-wordmark-dark.svg">
+  </picture>
+  <p>Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception.</p>
+  <p>
+    <a href="https://iddictive.github.io/Apogee/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>
+  </p>
+</div>
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/hero-loop.webp" alt="Animated showcase of Apogee Newtonian Kalibr VLS cold launch, sea-skim chase, and Patriot hit-to-kill interception" width="100%"></a>
+  <br />
+  <sub><i><a href="https://iddictive.github.io/Apogee/">Launch interactive 3D sandbox →</a> &nbsp;·&nbsp; Watch in 4K60 (<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">EN</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">RU</a>) &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Shockwave">Shockwave</a></i></sub>
 </p>
 
-<p align="center">
-  <a href="https://iddictive.github.io/Apogee/"><strong>Launch Interactive 3D Sandbox →</strong></a> &nbsp;·&nbsp; Watch full 4K60 film with sound: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Shockwave">Shockwave</a>
-</p>
+<br />
 
-## Highlights
+### Why Apogee
 
-Simple parabolic arcs feel mechanical in combat games, while full 6-DoF solvers miss targets whenever range or frame pacing shifts. Drop `include/apogee/` into any C++20 engine for cinematic multi-phase trajectories that always connect:
+Drop `include/apogee/` into any C++20 engine for multi-phase missile trajectories that always hit their target.
 
-- **Seven real flight identities** — `Kalibr` real-time 1.38 s Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot, `C²` sea-skim), `Zircon` scramjets, `Oreshnik` steep ballistic dives, `Kinzhal` aeroballistic arcs, `Shtorm` salvos, and `Patriot` / `Pantsir` interceptors.
-- **Guaranteed arrival under variation** — Every `position()` curve reaches its target at normalized time, even with seeded S-curve weave, speed multipliers, or salvo dispersion.
-- **Procedural 3D airframes, zero files** — `apogee::geometry()` emits ready-to-upload 12-sided vertex-shaded airframes, swept fins, and recessed exhaust cavities (`+Z` forward) with no `.obj` or texture pipeline required.
-- **Interception, evasion & GPU VFX** — 130G Patriot dual-pulse guidance, aerodynamic nose heating, threat-evasion helpers, stateless SAM contact checks, 80-byte GPU sprite emitters, and Metal VFX shaders.
+- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, `Oreshnik` dives, `Kinzhal` arcs, and SAMs.
+- **Guaranteed arrival:** Every `position()` curve reaches its target even under weave, speed scaling, or salvo spread.
+- **Procedural 3D airframes:** `apogee::geometry()` emits 12-sided vertex-shaded meshes (`+Z` forward) with zero `.obj` or texture files.
+- **Interception & GPU VFX:** 130G Patriot guidance, reentry nose heating, threat evasion, 80-byte sprites, and Metal shaders.
 
-Pair Apogee with **[Shockwave](https://github.com/iddictive/Shockwave)** for a complete header-only C++20 ballistics, interception, volumetric detonation, and blast-wave ocean stack.
+Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric explosions and blast-wave ocean physics.
 
-## Live 3D Sandbox
+<br />
 
-Fire live salvos and SAM interceptions from a Project 22350 Admiral Gorshkov frigate right in your browser. Hold `Shift + Click` on the sea or coastal cliffs to launch, switch to `Model 3D` to export `.obj` airframes, and copy ready-to-compile C++20 code from `{} C++`.
+### Live 3D Sandbox
+
+Launch live salvos from a Gorshkov frigate in your browser, inspect procedural `Model 3D` airframes, and copy C++20 from `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr Newtonian VLS cold launch from a Project 22350 Admiral Gorshkov frigate transitioning into sea-skimming flight" width="49%"></a>
@@ -51,15 +47,19 @@ Fire live salvos and SAM interceptions from a Project 22350 Admiral Gorshkov fri
 python3 -m http.server 8080 --directory demo
 ```
 
-## Anatomy and Flight Phases
+<br />
+
+### Anatomy
 
 <p align="center">
   <img src="docs/assets/exploded-missile-anatomy.svg" alt="Exploded view of procedural missile anatomy and flight phase archetypes in Apogee" width="100%">
 </p>
 
-## Quick Start
+<br />
 
-Add Apogee as a CMake subdirectory or copy `include/` into your project. Zero external dependencies—only the C++20 standard library:
+### Quick Start
+
+Add Apogee via CMake or copy `include/` directly—zero dependencies beyond the C++20 standard library.
 
 ```cmake
 add_subdirectory(third_party/apogee)
@@ -85,14 +85,14 @@ apogee::geometry(apogee::Type::Kinzhal, [&](apogee::Vertex a, apogee::Vertex b, 
 });
 ```
 
-Run the C++20 test suite and quickstart example:
-
 ```sh
 clang++ -std=c++20 -O2 -Iinclude tests/test_missiles.cpp -o /tmp/apogee_tests && /tmp/apogee_tests
 clang++ -std=c++20 -O2 -Iinclude examples/quickstart.cpp -o /tmp/apogee_quick && /tmp/apogee_quick
 ```
 
-## Reference
+<br />
+
+### Reference
 
 <details>
 <summary><strong>Flight Profiles (7 built-in archetypes)</strong></summary>
@@ -126,9 +126,11 @@ All speeds and altitudes are tuned for readable game-scale combat:
 
 </details>
 
-## License and Attribution
+<br />
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). If you use this library or its procedural missile models in your project, include attribution in your credits or third-party notices:
+### License
+
+Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Include attribution in your credits or third-party notices when shipping this library or its procedural models:
 
 ```text
 Missile flight & trajectory module by iddictive
