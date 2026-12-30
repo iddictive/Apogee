@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/">Live 3D Demo</a> ·
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Video</a> ·
   <a href="#why-apogee">Why Apogee</a> ·
   <a href="#anatomy-and-flight-phases">Anatomy</a> ·
   <a href="#quick-start">Quick start</a> ·
