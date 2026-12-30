@@ -19,24 +19,24 @@
 </p>
 
 <p align="center">
-  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Apogee interactive 3D trajectory sandbox showing an Oreshnik ballistic salvo arc from sea launch to target ring" width="100%"></a>
+  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Apogee interactive 3D sandbox showing a Kalibr VLS cold launch from a Project 22350 Admiral Gorshkov frigate transitioning into sea-skimming flight" width="100%"></a>
 </p>
 
 ## Why Apogee
 
-Standard projectile math (parabolic ballistic arcs or simple `lerp` missiles) quickly feels lifeless in combat games, while full 6-DoF rigid-body aerodynamics miss targets whenever range or frame pacing shifts. **Apogee** sits in the sweet spot for tactical games and simulators:
+Simple parabolic arcs and linear interpolation look mechanical in combat games, while full 6-DoF rigid-body aerodynamics miss targets whenever range or frame pacing shifts. **Apogee** combines deterministic target arrival with physically grounded flight phases:
 
-- **Distinct multi-phase flight identities:** Ship seven tuned flight archetypes out of the box—vertical VLS cold-launch with thruster pivot (`Kalibr`), low-altitude scramjet sea-skimming (`Zircon`), high ballistic loop with steep dive (`Oreshnik`), lofted aeroballistics (`Kinzhal`), heavy salvos (`Shtorm`), and SAM interceptors (`Patriot`, `Pantsir`).
-- **Guaranteed target arrival under variation:** Every `position(type, start, target, t, totalDuration, var)` curve reaches `target` at normalized time, even while adding seeded S-curve weave (`approachSeed`), speed multipliers, or salvo dispersion.
-- **Zero asset files required:** `apogee::geometry()` generates ready-to-upload 12-sided vertex-shaded airframes, control fins, and recessed exhaust cavities (`+Z` forward)—and lets you inspect or export `.obj` meshes directly from the web sandbox.
-- **Reentry glow, evasion & interception included:** Aerodynamic thermal nose heating, bounded-G proportional turning, threat-evasion trigger helpers, and stateless sweep-and-prune contact checks for SAM splashes ship in the same `include/apogee/` directory.
+- **Seven multi-phase flight profiles:** Ship distinct combat archetypes out of the box—Newtonian `1.38 s` VLS cold launch with `18–23 m` apex, gravity sag, side divert pivot, and `C²`-continuous cruise handoff (`Kalibr`), low-altitude scramjet sea-skimming (`Zircon`), high ballistic arcs with steep dives (`Oreshnik`), lofted aeroballistics (`Kinzhal`), heavy salvos (`Shtorm`), and SAM interceptors (`Patriot`, `Pantsir`).
+- **Guaranteed target arrival under variation:** Every `position(type, start, target, t, totalDuration, var)` curve hits `target` at normalized time even with seeded S-curve weave (`approachSeed`), speed multipliers, or salvo dispersion.
+- **Zero asset files required:** `apogee::geometry()` emits ready-to-upload 12-sided vertex-shaded airframes, control fins, and recessed exhaust cavities (`+Z` forward), and the web sandbox exports `.obj` meshes on demand.
+- **Reentry glow, evasion, and interception:** Aerodynamic thermal nose heating, bounded-G proportional turning, threat-evasion trigger helpers, and stateless sweep-and-prune SAM contact checks ship in `include/apogee/`.
 
 ## Live 3D Sandbox
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Apogee/)** to switch between strike missiles and SAM interception scenarios, hold `Shift + Click` anywhere on the sea or coastal cliffs to launch live salvos, inspect generated 3D meshes (`Model 3D`), export `.obj` geometry, and copy live C++20 configuration snippets via the `{} C++` modal.
+Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Apogee/)** to fire strike salvos and SAM interceptions from a Project 22350 Admiral Gorshkov frigate. Hold `Shift + Click` on the sea or coastal cliffs to launch live salvos, switch to `Model 3D` to inspect or export `.obj` airframes, and copy C++20 snippets from the `{} C++` modal.
 
 <p align="center">
-  <img src="docs/assets/preview-model.png" alt="Interactive Model 3D procedural airframe inspector in Apogee" width="72%">
+  <img src="docs/assets/preview-model.png" alt="Interactive Model 3D procedural Kalibr airframe inspector in Apogee" width="72%">
 </p>
 
 To run the sandbox locally:
@@ -53,7 +53,7 @@ python3 -m http.server 8080 --directory demo
 
 ## Quick Start
 
-Drop `include/` into your project or add Apogee as a CMake submodule. Only the C++20 standard library is required:
+Drop `include/` into your project or add Apogee as a CMake subdirectory. Only the C++20 standard library is required:
 
 ```cmake
 add_subdirectory(third_party/apogee)
@@ -95,26 +95,26 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | Type | Cruise Speed | Max Altitude | Ramp Time | Trajectory Behavior |
 | --- | ---: | ---: | ---: | --- |
 | `Kinzhal` | 1800 u/s | 650 u | 2.70 s | Aeroballistic arc with selectable climb/dive shaping (`arcPattern` 0–2) |
-| `Kalibr` | 1300 u/s | 42 u | 27.10 s | Vertical VLS ejection, unpowered coast, thruster pivot & sea-skim |
+| `Kalibr` | 1300 u/s | 42 u | 27.10 s | `1.38 s` Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot) & `C²` sea-skim |
 | `Oreshnik` | 3800 u/s | 9000 u | 11.50 s | High ballistic trajectory with short-range 3D loop and ≥ 33° dive |
-| `Zircon` | 2300 u/s | 24 u | 2.15 s | Scramjet acceleration, ultra-low sea-skim & terminal pop-up dive |
+| `Zircon` | 2300 u/s | 24 u | 3.35 s | Scramjet acceleration, ultra-low sea-skim & terminal pop-up dive |
 | `Shtorm` | 640 u/s | 1600 u | 3.50 s | Heavy high-arc barrage salvo |
 | `Patriot` | 1800 u/s | 350 u | 2.20 s | Two-pulse long-range SAM interceptor |
 | `Pantsir` | 1450 u/s | 240 u | 0.75 s | Rapid-reaction point-defense SAM interceptor |
 
 ## Additional Modules
 
-- **`include/apogee/patriot_guidance.hpp`** — Standalone fixed-step Patriot / PAC-3 interceptor guidance (`initializePatriot`, `advancePatriot`, `patriotLaunchFanDirection`, `patriotApproachOffset`, seeker observation noise, dual-pulse motor, 130G `turnToward`, and lateral divert telemetry).
-- **`include/apogee/patriot_visual.hpp`** — Procedural 5.2 m PAC-3 MSE hit-to-kill airframe silhouette (`bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins).
-- **`include/apogee/missile_vfx.hpp`** — Portable zero-dependency CPU missile VFX engine outputting 80-byte GPU-ready sprites: spatially coalesced smoke cohorts, Prandtl-Glauert transonic `ShockCone`, volumetric exhaust/plasma metadata, PAC-3 lateral `divert()` bursts, `KalibrEject` launch steam, flashes, and `waterSplash` crown + base surge.
-- **`include/apogee/metal/missile_vfx_shaders.hpp`** — Portable Metal Shading Language source for raymarched Fresnel Mach vapor rings, detached parabolic bow-shock plasma (zero fuselage striping), standing X-diamond oblique-shock exhaust plumes (no polka-dots), PAC-3 divert jets, and cross-faded 8×8 wispy smoke sprites.
-- **`include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp`** — Aerodynamic thermal glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot thrust schedule, and substep trail emission.
-- **`include/apogee/warheads.hpp`** — Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag physics, and blast pressure fronts.
-- **`include/apogee/evasion.hpp` & `intercept.hpp`** — Threat observation reaction delays, evasive vector selection, and stateless SAM interception checks.
+- **`include/apogee/patriot_guidance.hpp`**: Fixed-step Patriot / PAC-3 interceptor guidance (`initializePatriot`, `advancePatriot`, `patriotLaunchFanDirection`, `patriotApproachOffset`, seeker observation noise, dual-pulse motor, 130G `turnToward`, and lateral divert telemetry).
+- **`include/apogee/patriot_visual.hpp`**: Procedural 5.2 m PAC-3 MSE hit-to-kill airframe silhouette (`bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins).
+- **`include/apogee/missile_vfx.hpp`**: Zero-dependency CPU missile VFX emitter outputting 80-byte GPU-ready sprites: spatially coalesced smoke cohorts, Prandtl-Glauert transonic `ShockCone`, volumetric exhaust/plasma metadata, PAC-3 lateral `divert()` bursts, `KalibrEject` launch steam, flashes, and `waterSplash` crown + base surge.
+- **`include/apogee/metal/missile_vfx_shaders.hpp`**: Metal Shading Language source for raymarched Fresnel Mach vapor rings, detached parabolic bow-shock plasma, standing X-diamond oblique-shock exhaust plumes, PAC-3 divert jets, and cross-faded 8×8 wispy smoke sprites.
+- **`include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp`**: Aerodynamic thermal glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot thrust schedule, and substep trail emission.
+- **`include/apogee/warheads.hpp`**: Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag physics, and blast pressure fronts.
+- **`include/apogee/evasion.hpp` & `intercept.hpp`**: Threat observation reaction delays, evasive vector selection, and stateless SAM interception checks.
 
 ## License and Attribution
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Extracted from ordnance physics developed for [Corsairs Remaster](https://github.com/iddictive/Corsairs-Remaster).
+Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE).
 
 If you use this library or its procedural missile models in your project, include attribution in your credits or third-party notices:
 
@@ -122,3 +122,7 @@ If you use this library or its procedural missile models in your project, includ
 Missile flight & trajectory module by iddictive
 https://github.com/iddictive/Apogee
 ```
+
+### Third-Party Demo Assets
+
+- Launch frigate model in `demo/assets/models/warship-cruiser.glb`: *"Admiral Gorshkov-class frigate"* by [42manako](https://sketchfab.com/42manako) ([Sketchfab](https://sketchfab.com/3d-models/admiral-gorshkov-class-frigate-ce703cd12a544ae581d53af40a61e433)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [NOTICE](NOTICE) for full third-party credits.
