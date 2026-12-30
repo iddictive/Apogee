@@ -1,6 +1,10 @@
-<p align="center"><img src="docs/assets/app-icon.png" alt="Apogee icon" width="88"></p>
-<h1 align="center">Apogee</h1>
-<p align="center">Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception—with guaranteed target arrival.</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editorial-hero-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/editorial-hero-light.webp">
+    <img alt="Apogee — Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception with guaranteed target arrival" src="docs/assets/editorial-hero-dark.webp" width="100%">
+  </picture>
+</p>
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/">Live 3D Sandbox</a> ·
@@ -10,13 +14,6 @@
   <a href="#quick-start">Quick Start</a> ·
   <a href="#reference">Reference</a> ·
   <a href="#license-and-attribution">License</a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-38bdf8?style=flat-square" alt="C++20">
-  <img src="https://img.shields.io/badge/Zero_Dependencies-Header_Only-34d399?style=flat-square" alt="Header-only C++20">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-34d399?style=flat-square" alt="PolyForm-Noncommercial-1.0.0 + Commercial"></a>
-  <a href="https://iddictive.github.io/Apogee/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-38bdf8?style=flat-square" alt="Interactive 3D Demo"></a>
 </p>
 
 <p align="center">
@@ -31,28 +28,13 @@
 
 Simple parabolic arcs feel mechanical in combat games, while full 6-DoF solvers miss targets whenever range or frame pacing shifts. Drop `include/apogee/` into any C++20 engine for cinematic multi-phase trajectories that always connect:
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Seven real flight identities</strong><br>
-      Ship <code>Kalibr</code>'s real-time 1.38 s Newtonian VLS cold launch (18–23 m apex, gravity sag, divert pivot, C² sea-skim), <code>Zircon</code> scramjets, <code>Oreshnik</code> steep dives, <code>Kinzhal</code> arcs, <code>Shtorm</code> salvos, and <code>Patriot</code> / <code>Pantsir</code> interceptors.
-    </td>
-    <td width="50%" valign="top">
-      <strong>Guaranteed hit under variation</strong><br>
-      Every <code>position()</code> curve reaches its target at normalized time—even when you add seeded S-curve weave, speed multipliers, or salvo dispersion.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Procedural 3D airframes, zero files</strong><br>
-      <code>apogee::geometry()</code> emits ready-to-upload 12-sided vertex-shaded airframes, swept fins, and recessed exhaust cavities (<code>+Z</code> forward) with no <code>.obj</code> or texture pipeline required.
-    </td>
-    <td width="50%" valign="top">
-      <strong>Interception, evasion & GPU VFX</strong><br>
-      Includes 130G Patriot guidance, reentry thermal nose heating, threat-evasion helpers, stateless SAM contact checks, 80-byte GPU sprite emitters, and Metal VFX shaders.
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bento-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/bento-light.webp">
+    <img alt="Apogee capabilities: seven flight identities including 1.38 s Newtonian VLS cold launch, procedural 3D airframes with zero asset files, 100% guaranteed arrival under variation, and 130G PAC-3 guidance with Metal VFX" src="docs/assets/bento-dark.webp" width="100%">
+  </picture>
+</p>
 
 Pair Apogee with **[Shockwave](https://github.com/iddictive/Shockwave)** for a complete header-only C++20 ballistics, interception, volumetric detonation, and blast-wave ocean stack.
 
