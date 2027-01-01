@@ -2817,6 +2817,8 @@ const pickerBtn = document.getElementById('type-picker-btn');
 const pickerDot = document.getElementById('type-picker-dot');
 const pickerName = document.getElementById('type-picker-name');
 const typePortalMenu = document.getElementById('type-portal-menu');
+const linksMenuBtn = document.getElementById('links-menu-btn');
+const linksPortalMenu = document.getElementById('links-portal-menu');
 
 const inspectorEl = document.getElementById('inspector');
 const btnParams = document.getElementById('btn-params');
@@ -2886,6 +2888,25 @@ function closeTypeMenu() {
   pickerBtn.setAttribute('aria-expanded', 'false');
 }
 
+function positionLinksMenu() {
+  if (!linksMenuBtn || !linksPortalMenu) return;
+  const rect = linksMenuBtn.getBoundingClientRect();
+  const pad = 12;
+  const vw = window.innerWidth;
+  const menuW = Math.min(214, vw - pad * 2);
+  linksPortalMenu.style.width = `${menuW}px`;
+  const left = Math.max(pad, Math.min(rect.right - menuW, vw - menuW - pad));
+  const top = Math.round(rect.bottom + 8);
+  linksPortalMenu.style.left = `${Math.round(left)}px`;
+  linksPortalMenu.style.top = `${top}px`;
+}
+
+function closeLinksMenu() {
+  if (!linksPortalMenu || !linksMenuBtn) return;
+  linksPortalMenu.hidden = true;
+  linksMenuBtn.setAttribute('aria-expanded', 'false');
+}
+
 function renderTypeButtons() {
   const current = TYPE_META.find((m) => m.id === state.type);
   pickerDot.style.background = current.color;
@@ -2927,6 +2948,7 @@ pickerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const willOpen = typePortalMenu.hidden;
   if (willOpen) {
+    closeLinksMenu();
     setMobileParamsOpen(false);
     positionTypeMenu();
     typePortalMenu.hidden = false;
@@ -2935,13 +2957,42 @@ pickerBtn.addEventListener('click', (e) => {
     closeTypeMenu();
   }
 });
+if (linksMenuBtn && linksPortalMenu) {
+  linksMenuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = linksPortalMenu.hidden;
+    if (willOpen) {
+      closeTypeMenu();
+      setMobileParamsOpen(false);
+      positionLinksMenu();
+      linksPortalMenu.hidden = false;
+      linksMenuBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      closeLinksMenu();
+    }
+  });
+  linksPortalMenu.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => {
+      window.setTimeout(closeLinksMenu, 0);
+    });
+  });
+}
 document.addEventListener('pointerdown', (e) => {
   if (!typePortalMenu.hidden && !typePortalMenu.contains(e.target) && !pickerBtn.contains(e.target)) {
     closeTypeMenu();
   }
+  if (linksPortalMenu && !linksPortalMenu.hidden && !linksPortalMenu.contains(e.target) && !linksMenuBtn.contains(e.target)) {
+    closeLinksMenu();
+  }
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !typePortalMenu.hidden) closeTypeMenu();
+  if (e.key === 'Escape') {
+    if (!typePortalMenu.hidden) closeTypeMenu();
+    if (linksPortalMenu && !linksPortalMenu.hidden) closeLinksMenu();
+  }
+});
+window.addEventListener('resize', () => {
+  if (linksPortalMenu && !linksPortalMenu.hidden) positionLinksMenu();
 });
 window.addEventListener('resize', () => {
   if (!typePortalMenu.hidden) positionTypeMenu();
