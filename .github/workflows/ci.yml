@@ -1,0 +1,97 @@
+name: C++20 & Metal CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-linux:
+    name: C++20 (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAPOGEE_BUILD_TESTS=ON \
+            -DAPOGEE_BUILD_EXAMPLES=ON \
+            -DAPOGEE_ENABLE_WARNINGS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest & quickstart
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/apogee_quickstart
+
+      - name: Verify CMake install & find_package(apogee)
+        run: |
+          cmake --install build --prefix /tmp/apogee-install
+          mkdir -p /tmp/apogee-consumer
+          cat <<'EOF' > /tmp/apogee-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.16)
+          project(apogee_consumer LANGUAGES CXX)
+          find_package(apogee CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE apogee::apogee)
+          EOF
+          cp examples/quickstart.cpp /tmp/apogee-consumer/main.cpp
+          cmake -S /tmp/apogee-consumer -B /tmp/apogee-consumer/build -DCMAKE_PREFIX_PATH=/tmp/apogee-install
+          cmake --build /tmp/apogee-consumer/build --parallel
+          /tmp/apogee-consumer/build/consumer
+
+  cpp-metal-macos:
+    name: C++20 & Apple Metal (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build (C++20 + Metal)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAPOGEE_BUILD_TESTS=ON \
+            -DAPOGEE_BUILD_EXAMPLES=ON \
+            -DAPOGEE_BUILD_METAL_TESTS=ON \
+            -DAPOGEE_ENABLE_WARNINGS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest (apogee_tests + apogee_metal_tests) & quickstart
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/apogee_quickstart
+
+      - name: Strict -Werror compile check (C++20 & Objective-C++ Metal without AppKit)
+        run: |
+          clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wsign-conversion -Werror \
+            -Iinclude tests/test_missiles.cpp -o /tmp/apogee_tests_strict
+          /tmp/apogee_tests_strict
+          clang++ -std=c++20 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude tests/test_metal_shaders.mm -framework Metal -framework Foundation \
+            -o /tmp/apogee_metal_strict
+          /tmp/apogee_metal_strict
+
+      - name: Verify CMake install & find_package(apogee)
+        run: |
+          cmake --install build --prefix /tmp/apogee-install
+          test -z "$(find /tmp/apogee-install -name '.DS_Store')"
+          mkdir -p /tmp/apogee-consumer
+          cat <<'EOF' > /tmp/apogee-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.16)
+          project(apogee_consumer LANGUAGES CXX)
+          find_package(apogee CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE apogee::apogee)
+          EOF
+          cp examples/quickstart.cpp /tmp/apogee-consumer/main.cpp
+          cmake -S /tmp/apogee-consumer -B /tmp/apogee-consumer/build -DCMAKE_PREFIX_PATH=/tmp/apogee-install
+          cmake --build /tmp/apogee-consumer/build --parallel
+          /tmp/apogee-consumer/build/consumer

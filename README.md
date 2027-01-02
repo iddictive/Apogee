@@ -7,7 +7,7 @@
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/apogee-wordmark-light.svg">
     <img alt="Apogee" src="docs/assets/apogee-wordmark-dark.svg">
   </picture>
-  <p>Header-only C++20 missile flight curves, procedural 3D airframes, and SAM interception.</p>
+  <p>Header-only C++20 missile flight curves, procedural 3D airframes, threat evasion, and SAM interception.</p>
   <p>
     <a href="https://iddictive.github.io/Apogee/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>
   </p>
@@ -23,12 +23,12 @@
 
 ### Why Apogee
 
-Drop `include/apogee/` into any C++20 engine for multi-phase missile trajectories that always hit their target.
+Drop `include/apogee/` into any C++20 engine for deterministic, zero-NaN multi-phase missile trajectories and SAM interception with zero external dependencies.
 
-- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, `Oreshnik` dives, `Kinzhal` arcs, and SAMs.
-- **Guaranteed arrival:** Every `position()` curve reaches its target even under weave, speed scaling, or salvo spread.
-- **Procedural 3D airframes:** `apogee::geometry()` emits 12-sided vertex-shaded meshes (`+Z` forward) with zero `.obj` or texture files.
-- **Interception & GPU VFX:** 130G Patriot guidance, reentry nose heating, threat evasion, 80-byte sprites, and Metal shaders.
+- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, 2-stage `Oreshnik` ballistic dives with reentry plasma, `Kinzhal` aeroballistic arcs, `Shtorm` barrages, and `Patriot`/`Pantsir` SAMs.
+- **3D APN/ZEM interception & 22G evasion:** Fixed-step 130G Patriot PAC-3 guidance with forebody ACM divert squibs (`≤ 4.5 m` hit-to-kill), quadratic swept CPA batch resolution, and threat-reactive lateral evasion with water-clearance guards.
+- **Zero-NaN arrival & procedural 3D airframes:** Every `position()` curve is NaN/Inf-guarded and reaches its target across weave or salvo spread; `apogee::geometry()` emits 12-sided vertex-shaded meshes (`132–156` tris, `+Z` forward) with zero `.obj` or texture files.
+- **Apple Metal GPU VFX & live test suite:** 80-byte GPU sprites with altitude-dependent plume expansion, Foundation + Metal renderer wrapper (`missile_vfx_render.hpp`, zero AppKit), and live offscreen GPU verification (`apogee_metal_tests`).
 
 Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric explosions and blast-wave ocean physics.
 
@@ -36,11 +36,11 @@ Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric
 
 ### Live 3D Sandbox
 
-Launch live salvos from a Gorshkov frigate in your browser, inspect procedural `Model 3D` airframes, and copy C++20 from `{} C++`.
+Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at locked 60 FPS Retina 2× (zero CDN requests): launch VLS salvos from a Project 22350 Admiral Gorshkov frigate or coastal M903 Patriot battery with deck/revetment blast confinement, observe 3D OBB cliff and hull shockwave diffraction, switch across 5 cameras (`Overview`, `Follow`, `Launch`, `Intercept`, `Model 3D`), and copy any of 27 live C++20 snippets from `{} C++`.
 
 <p align="center">
-  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr Newtonian VLS cold launch from a Project 22350 Admiral Gorshkov frigate transitioning into sea-skimming flight" width="49%"></a>
-  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-model.png" alt="Interactive Model 3D procedural Kalibr airframe inspector in Apogee" width="49%"></a>
+  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr VLS cold launch and sea-skimming flight from an Admiral Gorshkov frigate in the Apogee 5-pass Linear HDR WebGL2 sandbox" width="49%"></a>
+  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-model.png" alt="Interactive Model 3D airframe inspector with darkroom HUD and telemetry parameters in Apogee" width="49%"></a>
 </p>
 
 ```sh
@@ -63,7 +63,7 @@ python3 -m http.server 8080 --directory demo
 
 ### Quick Start
 
-Add Apogee via CMake or copy `include/` directly—zero dependencies beyond the C++20 standard library.
+Add Apogee via CMake (`add_subdirectory` or `find_package(apogee CONFIG REQUIRED)`) or copy `include/` directly—zero dependencies beyond the C++20 standard library.
 
 ```cmake
 add_subdirectory(third_party/apogee)
@@ -72,26 +72,51 @@ target_link_libraries(your_game PRIVATE apogee::apogee)
 
 ```cpp
 #include <apogee/apogee.hpp>
+#include <cmath>
+#include <cstddef>
 
-const apogee::Vec3 start{0.f, 12.f, 0.f};
-const apogee::Vec3 target{0.f, 0.f, 3500.f};
+int main() {
+    const apogee::Vec3 start{0.f, 12.f, 0.f};
+    const apogee::Vec3 target{0.f, 0.f, 3500.f};
 
-apogee::FlightVariation var{};
-var.approachSeed = 0x13572468u; // deterministic salvo weave
+    apogee::FlightVariation var{};
+    var.approachSeed = 0x13572468u; // deterministic salvo weave
 
-// 1. Sample guaranteed-arrival trajectory at elapsed seconds
-const float totalTime = apogee::duration(apogee::Type::Kalibr, start, target, var);
-const apogee::Vec3 pos = apogee::position(apogee::Type::Kalibr, start, target, t, totalTime, var);
+    // 1. Sample guaranteed-arrival trajectory at normalized progress t in [0, 1]
+    const float totalTime = apogee::duration(apogee::Type::Kalibr, start, target, var);
+    const apogee::Vec3 pos = apogee::position(apogee::Type::Kalibr, start, target, 0.5f, totalTime, var);
 
-// 2. Emit procedural vertex-shaded triangles (+Z forward, zero asset files)
-apogee::geometry(apogee::Type::Kinzhal, [&](apogee::Vertex a, apogee::Vertex b, apogee::Vertex c) {
-    // Upload a/b/c positions and ARGB vertex colors straight to your GPU buffer
-});
+    // 2. Emit procedural vertex-shaded triangles (+Z forward, zero asset files)
+    std::size_t triCount = 0;
+    apogee::geometry(apogee::Type::Kinzhal, [&](apogee::Vertex, apogee::Vertex, apogee::Vertex) {
+        ++triCount; // upload vertex positions and ARGB colors to your GPU buffer
+    });
+
+    // 3. Step 3D APN/ZEM Patriot PAC-3 hit-to-kill interception (<= 4.5 m CPA)
+    apogee::patriot::PatriotState sam{};
+    sam.serial = 7u;
+    sam.launch = start;
+    sam.target = target;
+    const float threatDur = apogee::duration(apogee::Type::Kinzhal, target, start, var);
+    apogee::patriot::initializePatriot(sam, apogee::position(apogee::Type::Kinzhal, target, start, 0.f, threatDur, var));
+
+    constexpr float dt = apogee::patriot::kFixedStepSeconds;
+    for (float elapsed = 0.25f; elapsed <= threatDur && sam.minTargetRange > apogee::patriot::kHitToKillRadius; elapsed += dt) {
+        apogee::patriot::advancePatriot(sam, dt, apogee::Type::Kinzhal, target, start, elapsed, threatDur, var, 0.f);
+    }
+
+    return (std::isfinite(pos.y) && triCount == 132u && sam.minTargetRange <= apogee::patriot::kHitToKillRadius) ? 0 : 1;
+}
 ```
 
 ```sh
-clang++ -std=c++20 -O2 -Iinclude tests/test_missiles.cpp -o /tmp/apogee_tests && /tmp/apogee_tests
-clang++ -std=c++20 -O2 -Iinclude examples/quickstart.cpp -o /tmp/apogee_quick && /tmp/apogee_quick
+cmake -B build -DAPOGEE_BUILD_TESTS=ON -DAPOGEE_BUILD_EXAMPLES=ON
+cmake --build build && ctest --test-dir build --output-on-failure && ./build/apogee_quickstart
+```
+
+```sh
+clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude tests/test_missiles.cpp -o /tmp/apogee_tests && /tmp/apogee_tests
+clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude examples/quickstart.cpp -o /tmp/apogee_quick && /tmp/apogee_quick
 ```
 
 <br />
@@ -103,30 +128,32 @@ clang++ -std=c++20 -O2 -Iinclude examples/quickstart.cpp -o /tmp/apogee_quick &&
 
 All speeds and altitudes are tuned for readable game-scale combat:
 
-| Type | Cruise Speed | Max Altitude | Ramp Time | Trajectory Behavior |
-| --- | ---: | ---: | ---: | --- |
-| `Kinzhal` | 1800 u/s | 650 u | 2.70 s | Aeroballistic arc with selectable climb/dive shaping (`arcPattern` 0–2) |
-| `Kalibr` | 1300 u/s | 42 u | 27.10 s | `1.38 s` Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot) & `C²` sea-skim |
-| `Oreshnik` | 3800 u/s | 9000 u | 11.50 s | High ballistic trajectory with short-range 3D loop and ≥ 33° dive |
-| `Zircon` | 2300 u/s | 24 u | 3.35 s | Scramjet acceleration, ultra-low sea-skim & terminal pop-up dive |
-| `Shtorm` | 640 u/s | 1600 u | 3.50 s | Heavy high-arc barrage salvo |
-| `Patriot` | 1800 u/s | 350 u | 2.20 s | Two-pulse long-range SAM interceptor |
-| `Pantsir` | 1450 u/s | 240 u | 0.75 s | Rapid-reaction point-defense SAM interceptor |
+| Type | Cruise Speed | Max Altitude | Ramp Time | Mesh | Trajectory Behavior |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Kinzhal` | 1800 u/s | 650 u | 2.70 s | 132 tris | Aeroballistic arc with selectable climb/dive shaping (`arcPattern` 0–2) |
+| `Kalibr` | 1300 u/s | 42 u | 27.10 s | 132 tris | `1.38 s` Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot) & `C²` sea-skim |
+| `Oreshnik` | 3800 u/s | 9000 u | 11.50 s | 156 tris | 2-stage high ballistic trajectory with stage separation, hypersonic reentry heating & ≥ 33° dive |
+| `Zircon` | 2300 u/s | 24 u | 3.35 s | 132 tris | Scramjet acceleration, ultra-low sea-skim & terminal pop-up dive |
+| `Shtorm` | 640 u/s | 1600 u | 3.50 s | 132 tris | Heavy high-arc barrage salvo |
+| `Patriot` | 1800 u/s | 350 u | 2.20 s | 132 tris | Two-pulse 130G 3D APN/ZEM SAM interceptor with discrete forebody ACM pulses (`≤ 4.5 m` H2K) |
+| `Pantsir` | 1450 u/s | 240 u | 0.75 s | 144 tris | Rapid-reaction point-defense SAM interceptor |
 
 </details>
 
 <details>
-<summary><strong>Additional Modules & Headers (guidance, VFX, Metal shaders, warheads)</strong></summary>
+<summary><strong>Additional Modules & Headers (guidance, evasion, VFX, Metal renderer, warheads)</strong></summary>
 
 | Header | Responsibility |
 | --- | --- |
-| `include/apogee/patriot_guidance.hpp` | Fixed-step Patriot / PAC-3 interceptor guidance (`initializePatriot`, `advancePatriot`, launch fan, seeker noise, dual-pulse motor, 130G `turnToward`, and lateral divert telemetry) |
-| `include/apogee/patriot_visual.hpp` | Procedural 5.2 m PAC-3 MSE hit-to-kill silhouette (`bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins) |
-| `include/apogee/missile_vfx.hpp` | Zero-dependency CPU VFX emitter outputting 80-byte GPU-ready sprites: coalesced smoke cohorts, Prandtl-Glauert `ShockCone`, PAC-3 `divert()` bursts, `KalibrEject` steam, and `waterSplash` crowns |
-| `include/apogee/metal/missile_vfx_shaders.hpp` | Metal Shading Language source for Fresnel Mach vapor rings, detached parabolic bow-shock plasma, X-diamond exhaust plumes, PAC-3 divert jets, and cross-faded 8×8 smoke sprites |
-| `include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp` | Aerodynamic thermal glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot thrust schedule, and substep trail emission |
-| `include/apogee/warheads.hpp` | Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag physics, and blast pressure fronts |
-| `include/apogee/evasion.hpp` & `intercept.hpp` | Threat observation reaction delays, evasive vector selection, and stateless SAM interception checks |
+| `include/apogee/profiles.hpp` | Zero-NaN flight curves, `Kalibr` VLS cold launch, `Oreshnik` 2-stage separation timing, and procedural `132–156`-triangle 3D airframe emitter |
+| `include/apogee/patriot_guidance.hpp` | Fixed-step 3D APN/ZEM Patriot PAC-3 guidance (`N' = 4.0`, 130G `kMaxLateralG`, `kHitToKillRadius = 4.5 m`, discrete terminal ACM squibs, swept CPA, and `configuredSpeed`/`configuredAcceleration` parity) |
+| `include/apogee/patriot_visual.hpp` | Procedural 5.2 m PAC-3 MSE hit-to-kill silhouette (`100` tris, `bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins) |
+| `include/apogee/evasion.hpp` | Deterministic 12-candidate threat-observation lateral evasion (`22G+` threat jinks, per-threat reaction delay, water-clearance guard) |
+| `include/apogee/intercept.hpp` & `intercept_batch.hpp` | Continuous quadratic swept-segment interception checks and deterministic multi-interceptor batch event resolver (physical-hit preemption, proximity fuse, expiry) |
+| `include/apogee/missile_vfx.hpp` | Zero-dependency CPU VFX emitter outputting 80-byte GPU-ready sprites with altitude-dependent plume under-expansion, Prandtl-Glauert `ShockCone`, PAC-3 `divert()` bursts, `KalibrEject` steam, and `waterSplash` crowns |
+| `include/apogee/metal/missile_vfx_shaders.hpp` & `missile_vfx_render.hpp` | Zero-warning Metal Shading Language shaders (Mach vapor rings, detached parabolic bow-shock plasma, altitude-flared X-diamond plumes, PAC-3 divert jets, 8×8 smoke sprites) plus Foundation + Metal renderer wrapper with procedural 256×256 smoke atlas and `apogee_metal_tests` GPU suite |
+| `include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp` | Aerodynamic thermal stagnation glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot dual-pulse thrust schedule, and substep trail emission |
+| `include/apogee/warheads.hpp` | Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag (`clusterAirDrag = 0.16`), water ricochet, and blast pressure fronts |
 
 </details>
 

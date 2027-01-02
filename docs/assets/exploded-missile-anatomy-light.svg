@@ -135,7 +135,7 @@
       <circle cx="339" cy="262.0" r="2.5" fill="#ffffff" stroke="#1f2328" stroke-width="1.1"/>
       <line x1="339" y1="264.5" x2="339" y2="338" stroke="#d0d7de" stroke-width="0.9"/>
       <text x="339" y="356" text-anchor="middle" fill="#1f2328" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">12-sided fuselage</text>
-      <text x="339" y="372" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">128–164 vertex-lit tris</text>
+      <text x="339" y="372" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10.5">132–156 vertex-lit tris</text>
 
       <!-- 4. Thermal nose -->
       <circle cx="512" cy="248.0" r="2.5" fill="#ffffff" stroke="#ea580c" stroke-width="1.2"/>
@@ -171,7 +171,7 @@
     <path d="M 674.0,366.0 C 716.0,184.0 806.0,122.0 898.0,138.0" stroke="#1f2328" stroke-width="1.7" stroke-linecap="round"/>
     <path d="M 898.0,138.0 C 956.0,150.0 994.0,248.0 1026.0,366.0" stroke="url(#reentryGrad-light)" stroke-width="2.1" stroke-linecap="round"/>
     <text x="836" y="102" text-anchor="middle" fill="#1f2328" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Oreshnik</text>
-    <text x="836" y="117" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">high ballistic, dive ≥ 33°</text>
+    <text x="836" y="117" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">2-stage ballistic, dive ≥ 33°</text>
 
     <!-- Curve 2: Kinzhal Aeroballistic Mid-Arc -->
     <path d="M 674.0,366.0 C 732.0,218.0 890.0,196.0 1026.0,366.0" stroke="#1f2328" stroke-opacity="0.62" stroke-width="1.45" stroke-linecap="round"/>
@@ -201,7 +201,7 @@
     <circle cx="866.0" cy="338.0" r="2.2" fill="#ea580c"/>
 
     <text x="886" y="294" text-anchor="middle" fill="#1f2328" font-family='-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Helvetica, Arial, sans-serif' font-size="12" font-weight="600">Patriot</text>
-    <text x="886" y="308" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">130G intercept</text>
+    <text x="886" y="308" text-anchor="middle" fill="#57606a" font-family='ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace' font-size="10">130G APN/ZEM H2K</text>
 
     <!-- Ground / Sea datum markers: Launch, SAM Battery, Target -->
     <circle cx="674.0" cy="366.0" r="3.2" fill="#ffffff" stroke="#1f2328" stroke-width="1.4"/>
