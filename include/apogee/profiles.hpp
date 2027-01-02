@@ -461,6 +461,210 @@ inline constexpr float oreshnikDescentBias = .08f;
     }
     return cruise * (init + (1.f - init) * std::clamp(t / ramp, 0.f, 1.f));
 }
+// Smooth C2 cubic Hermite velocity integral on [0, duration] from (vA, aA) to (vB, aB).
+[[nodiscard]] inline double oreshnikHermiteDistance(double vA, double aA, double vB, double aB, double durationSec, double dt) noexcept
+{
+    if (durationSec <= 1e-9 || dt <= 0.) return 0.;
+    const double u = std::clamp(dt / durationSec, 0., 1.);
+    const double u2 = u * u, u3 = u2 * u, u4 = u3 * u;
+    const double i00 = u - u3 + .5 * u4;
+    const double i10 = .5 * u2 - (2. / 3.) * u3 + .25 * u4;
+    const double i01 = u3 - .5 * u4;
+    const double i11 = -(1. / 3.) * u3 + .25 * u4;
+    return durationSec * (i00 * vA + i10 * (aA * durationSec) + i01 * vB + i11 * (aB * durationSec));
+}
+// True Newtonian two-stage ballistic Oreshnik trajectory plan:
+//   - Boost (0 -> 36% of flight): range-invariant vertical VLS deck-clear [0, t1] ->
+//     Stage-1 steep gravity-turn climb -> brief interstage coast -> Stage-2 burn -> MECO,
+//     building BOTH strong forward horizontal velocity vz_m AND upward vertical velocity vy_m.
+//   - Ballistic Coast & Reentry (36% -> 100%):
+//     * Horizontal velocity vz(tau) = vz_m * (1 - cd_h * (tau/Tb)^3) remains smooth and
+//       continuous with only subtle lower-atmosphere drag (NEVER stalls in midair!).
+//     * Vertical velocity vy(tau) evolves smoothly under real constant visual gravity g_eff
+//       (vy = vy_m - g_eff * tau + subtle lower-atmosphere drag taper on final reentry),
+//       crossing vy = 0 cleanly at apogee (~57-61%) and accelerating into a steep plunge.
+struct OreshnikBallisticPlan
+{
+    double safeR, effR, y0, y1;
+    double t1, tSep, tIgn2, tMeco, tBall, totalDuration;
+    double d12, d23, d34;
+    double v0, a0, j0, v1, a1, yT1;
+    double fSepZ, fIgnZ, azSepU, zSepU, zIgnU, zMU;
+    double vzM, vyM, vySep, aySep, vyIgn, ayIgn2;
+    double ySep, yIgn, yM;
+    double gEff, cdH, cdY;
+};
+struct OreshnikPlanarPoint { double z, y; };
+[[nodiscard]] inline OreshnikBallisticPlan oreshnikBallisticPlan(float startY, float targetY, float horizontal, FlightVariation v = {}) noexcept
+{
+    constexpr double pi = 3.14159265358979323846;
+    constexpr double g0 = 9.81;
+    OreshnikBallisticPlan pl{};
+    const double safeR = (std::isfinite(horizontal) && horizontal > 0.f) ? double(horizontal) : 0.;
+    const double y0 = std::isfinite(startY) ? double(startY) : 0.;
+    const double y1 = std::isfinite(targetY) ? double(targetY) : 0.;
+    const double spdScale = double(flightScale(v.speedScale)) * double(settingScale(v.configuredSpeed));
+    const double accScale = std::max(.25, double(settingScale(v.configuredAcceleration)) / double(flightScale(v.rampScale)));
+    const double startScl = double(flightScale(v.startScale));
+    const double sqrtA = std::sqrt(accScale);
+    const double arcScl = std::isfinite(v.arcScale) ? std::clamp(double(v.arcScale), .3, 1.65) : 1.;
+    const double arcFrac = (arcScl - .3) / 1.35;
+
+    // MECO flight-path angle (default arcScale=1.0 -> 36.6 deg, cos=0.803 -> spd_apogee / spd_meco ~ 0.80).
+    const double gamDeg = 33.5 + 6.5 * arcFrac;
+    const double gam = gamDeg * (pi / 180.);
+    const double sinGam = std::sin(gam);
+    const double tanGam = std::tan(gam);
+
+    // Range-invariant vertical VLS liftoff [0, t1]: identical early speed across R = 600..18000 m.
+    const double t1 = .85 / sqrtA;
+    const double v0 = 26. * startScl;
+    const double a0 = 44. * accScale;
+    const double j0 = 152. * accScale * sqrtA;
+    const double v1 = v0 + a0 * t1 + .5 * j0 * t1 * t1;
+    const double a1 = a0 + j0 * t1;
+    const double yT1 = y0 + v0 * t1 + .5 * a0 * t1 * t1 + (1. / 6.) * j0 * t1 * t1 * t1;
+
+    constexpr double cdH = .08;
+    constexpr double cdY = .06;
+    constexpr double tmFrac = .36;
+    const double effR = std::max(80., safeR);
+    // Constant visual gravity g_eff targeting tangential gravity component -24.0 G right after MECO
+    // (strictly >= -28 G everywhere across R = 2200, 3200, 5000 m!).
+    const double gTarget = (24.0 * g0 / std::max(.1, sinGam)) * std::pow(spdScale, 1.2);
+
+    const auto buildForT = [&](double T) noexcept -> OreshnikBallisticPlan {
+        OreshnikBallisticPlan st{};
+        st.safeR = safeR;
+        st.effR = effR;
+        st.y0 = y0;
+        st.y1 = y1;
+        st.t1 = t1;
+        st.v0 = v0;
+        st.a0 = a0;
+        st.j0 = j0;
+        st.v1 = v1;
+        st.a1 = a1;
+        st.yT1 = yT1;
+        st.cdH = cdH;
+        st.cdY = cdY;
+
+        const double tm = tmFrac * T;
+        const double Tb = T - tm;
+        const double tSep = std::max(t1 + .25 / sqrtA, std::min(tm - .38 / sqrtA, .205 * T));
+        const double tCoast = std::clamp(.018 * T, .05 / sqrtA, .14 / sqrtA);
+        const double tIgn2 = std::min(tm - .28 / sqrtA, tSep + tCoast);
+        const double d12 = std::max(.12, tSep - t1);
+        const double d23 = std::max(.03, tIgn2 - tSep);
+        const double d34 = std::max(.20, tm - tIgn2);
+
+        const double burnFrac1 = d12 / std::max(.1, d12 + d34);
+        const double fSepZ = std::clamp(.78 * burnFrac1, .14, .42);
+        const double fIgnZ = std::min(.46, fSepZ + .02);
+        const double azSepU = (fSepZ / d12) * 1.10;
+        const double zSepU = oreshnikHermiteDistance(0., 0., fSepZ, azSepU, d12, d12);
+        const double zIgnU = zSepU + oreshnikHermiteDistance(fSepZ, azSepU, fIgnZ, 0., d23, d23);
+        const double zMU = zIgnU + oreshnikHermiteDistance(fIgnZ, 0., 1., 0., d34, d34);
+
+        const double vzM = effR / (zMU + Tb * (1. - cdH * .25));
+        double vyM = vzM * tanGam;
+
+        const double fSepY = std::clamp(1.55 * burnFrac1, .42, .86);
+        double vySep = v1 + std::max(0., vyM - v1) * fSepY;
+        double aySep = std::clamp(((vySep - v1) / d12) * 1.02, 0., a1 * 1.25);
+        double vyIgn = std::min(vyM, vySep + .12 * aySep * d23);
+        double ayIgn2 = std::clamp(((vyM - vyIgn) / d34) * 1.35, 0., 320. * accScale);
+
+        double ySep = yT1 + oreshnikHermiteDistance(v1, a1, vySep, aySep, d12, d12);
+        double yIgn = ySep + oreshnikHermiteDistance(vySep, aySep, vyIgn, 0., d23, d23);
+        double yM = yIgn + oreshnikHermiteDistance(vyIgn, ayIgn2, vyM, 0., d34, d34);
+
+        const double minYM = y1 + std::max(40., .12 * effR);
+        if (yM < minYM) {
+            vyM += (minYM - yM) / std::max(.25, .5 * (d12 + d34));
+            vySep = v1 + std::max(0., vyM - v1) * fSepY;
+            aySep = std::clamp(((vySep - v1) / d12) * 1.02, 0., a1 * 1.25);
+            vyIgn = std::min(vyM, vySep + .12 * aySep * d23);
+            ayIgn2 = std::clamp(((vyM - vyIgn) / d34) * 1.35, 0., 320. * accScale);
+            ySep = yT1 + oreshnikHermiteDistance(v1, a1, vySep, aySep, d12, d12);
+            yIgn = ySep + oreshnikHermiteDistance(vySep, aySep, vyIgn, 0., d23, d23);
+            yM = yIgn + oreshnikHermiteDistance(vyIgn, ayIgn2, vyM, 0., d34, d34);
+        }
+
+        const double gEff = std::max(g0, ((yM - y1) + vyM * Tb) / (Tb * Tb * (.5 - cdY / 20.)));
+        st.tSep = tSep;
+        st.tIgn2 = tIgn2;
+        st.tMeco = tm;
+        st.tBall = Tb;
+        st.totalDuration = T;
+        st.d12 = d12;
+        st.d23 = d23;
+        st.d34 = d34;
+        st.fSepZ = fSepZ;
+        st.fIgnZ = fIgnZ;
+        st.azSepU = azSepU;
+        st.zSepU = zSepU;
+        st.zIgnU = zIgnU;
+        st.zMU = zMU;
+        st.vzM = vzM;
+        st.vyM = vyM;
+        st.vySep = vySep;
+        st.aySep = aySep;
+        st.vyIgn = vyIgn;
+        st.ayIgn2 = ayIgn2;
+        st.ySep = ySep;
+        st.yIgn = yIgn;
+        st.yM = yM;
+        st.gEff = gEff;
+        return st;
+    };
+
+    double tLo = std::max(2.4 / sqrtA, (t1 + .65 / sqrtA) / tmFrac);
+    double tHi = std::max(tLo + 4., 25.);
+    while (buildForT(tHi).gEff > gTarget && tHi < 140.) tHi *= 1.6;
+    for (unsigned i = 0u; i < 36u; ++i) {
+        const double mid = .5 * (tLo + tHi);
+        if (buildForT(mid).gEff > gTarget) tLo = mid; else tHi = mid;
+    }
+    pl = buildForT(.5 * (tLo + tHi));
+    return pl;
+}
+[[nodiscard]] inline OreshnikPlanarPoint oreshnikBallisticEval(const OreshnikBallisticPlan &pl, double elapsedSec) noexcept
+{
+    if (!std::isfinite(elapsedSec) || elapsedSec <= 0.) return {0., pl.y0};
+    if (elapsedSec >= pl.totalDuration) return {pl.safeR, pl.y1};
+    const double zScale = pl.effR > 1e-6 ? (pl.safeR / pl.effR) : 0.;
+    if (elapsedSec <= pl.t1) {
+        const double y = pl.y0 + pl.v0 * elapsedSec + .5 * pl.a0 * elapsedSec * elapsedSec +
+                         (1. / 6.) * pl.j0 * elapsedSec * elapsedSec * elapsedSec;
+        return {0., y};
+    }
+    if (elapsedSec <= pl.tSep) {
+        const double dt = elapsedSec - pl.t1;
+        const double z = pl.vzM * oreshnikHermiteDistance(0., 0., pl.fSepZ, pl.azSepU, pl.d12, dt);
+        const double y = pl.yT1 + oreshnikHermiteDistance(pl.v1, pl.a1, pl.vySep, pl.aySep, pl.d12, dt);
+        return {z * zScale, y};
+    }
+    if (elapsedSec <= pl.tIgn2) {
+        const double dt = elapsedSec - pl.tSep;
+        const double z = pl.vzM * (pl.zSepU + oreshnikHermiteDistance(pl.fSepZ, pl.azSepU, pl.fIgnZ, 0., pl.d23, dt));
+        const double y = pl.ySep + oreshnikHermiteDistance(pl.vySep, pl.aySep, pl.vyIgn, 0., pl.d23, dt);
+        return {z * zScale, y};
+    }
+    if (elapsedSec <= pl.tMeco) {
+        const double dt = elapsedSec - pl.tIgn2;
+        const double z = pl.vzM * (pl.zIgnU + oreshnikHermiteDistance(pl.fIgnZ, 0., 1., 0., pl.d34, dt));
+        const double y = pl.yIgn + oreshnikHermiteDistance(pl.vyIgn, pl.ayIgn2, pl.vyM, 0., pl.d34, dt);
+        return {z * zScale, y};
+    }
+    const double tau = elapsedSec - pl.tMeco;
+    const double u = std::clamp(tau / std::max(1e-6, pl.tBall), 0., 1.);
+    const double u3 = u * u * u;
+    const double u5 = u3 * u * u;
+    const double z = pl.vzM * pl.zMU + pl.vzM * tau * (1. - (pl.cdH * .25) * u3);
+    const double y = pl.yM + pl.vyM * tau - .5 * pl.gEff * tau * tau + pl.cdY * pl.gEff * pl.tBall * pl.tBall * (u5 / 20.);
+    return {z * zScale, y};
+}
 [[nodiscard]] inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variation = {}) noexcept
 {
     if (!isFiniteVec3(start) || !isFiniteVec3(target)) {
@@ -512,19 +716,13 @@ inline constexpr float oreshnikDescentBias = .08f;
         return kalibrLaunchDuration(variation) + std::max(.1f, powered);
     }
     const auto p = profile(type);
-    const float altitude = arcAltitude(type, horizontal, variation);
-    float cruiseSpeed = variedCruise(type, variation);
-    float distance = 0.f;
     if (type == Type::Oreshnik) {
-        const auto curve = oreshnikCurve(horizontal, d.y, altitude, variation);
-        const double baseLen = oreshnikLength(curve, 1.);
-        distance = float(baseLen) * oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1.f);
-        // The final time-warp slope grows by at most this factor; reserve it
-        // in the cruise cap instead of allowing descent to exceed that cap.
-        cruiseSpeed /= 1.f + oreshnikDescentBias;
-    } else {
-        distance = float(arcCurveLength(type, d, right, horizontal, altitude, 1., variation));
+        const auto plan = oreshnikBallisticPlan(start.y, target.y, horizontal, variation);
+        return std::max(p.minDuration, float(plan.totalDuration));
     }
+    const float altitude = arcAltitude(type, horizontal, variation);
+    const float cruiseSpeed = variedCruise(type, variation);
+    const float distance = float(arcCurveLength(type, d, right, horizontal, altitude, 1., variation));
     const float ramp = variedRamp(type, variation), initial = variedInitial(type, variation);
     const auto solveFlight = [ramp, initial](float dist, float speed) noexcept {
         const float needed = dist / std::max(.001f, speed);
@@ -539,9 +737,7 @@ inline constexpr float oreshnikDescentBias = .08f;
         }
         return flight;
     };
-    float flight = solveFlight(distance, cruiseSpeed);
-    if (type == Type::Oreshnik)
-        flight = flight < 1.2f ? (std::sqrt(1.f + 20.f * std::max(0.f, flight)) - 1.f) * .5f : flight + .8f;
+    const float flight = solveFlight(distance, cruiseSpeed);
     return std::max(p.minDuration, flight);
 }
 [[nodiscard]] inline float ignitionFraction(float flightDuration, FlightVariation variation = {}) noexcept
@@ -568,11 +764,15 @@ inline constexpr float oreshnikDescentBias = .08f;
         const float total = zirconTraveled(poweredTime, variation);
         return total > 1e-6f ? std::clamp(zirconTraveled(elapsed, variation) / total, 0.f, 1.f) : 0.f;
     }
-    const float flightTime = type == Type::Oreshnik ? oreshnikPoweredTime(elapsed) : elapsed;
-    const float totalTime = type == Type::Oreshnik ? oreshnikPoweredTime(poweredTime) : poweredTime;
+    if (type == Type::Oreshnik) {
+        const float nominalRange = std::clamp((poweredTime - 2.4f) * 780.f, 600.f, 18000.f);
+        const auto plan = oreshnikBallisticPlan(0.f, 0.f, nominalRange, variation);
+        const auto pt = oreshnikBallisticEval(plan, double(t) * plan.totalDuration);
+        return plan.effR > 1e-6 ? std::clamp(float(pt.z / plan.effR), 0.f, 1.f) : t;
+    }
     const float ramp = variedRamp(type, variation), init = variedInitial(type, variation);
-    const float totalTravel = travelTime(totalTime, ramp, init);
-    return totalTravel > 1e-6f ? std::clamp(travelTime(flightTime, ramp, init) / totalTravel, 0.f, 1.f) : 0.f;
+    const float totalTravel = travelTime(poweredTime, ramp, init);
+    return totalTravel > 1e-6f ? std::clamp(travelTime(elapsed, ramp, init) / totalTravel, 0.f, 1.f) : 0.f;
 }
 [[nodiscard]] inline float kalibrLaunchHeight(FlightVariation variation, float distance = 10000.f) noexcept
 {
@@ -634,15 +834,19 @@ inline constexpr float oreshnikDescentBias = .08f;
     const float total = (std::isfinite(flightDuration) && flightDuration > 0.f) ? flightDuration : duration(type, start, target, variation);
     float travel = trajectoryProgress(type, t, total, variation);
     if (type == Type::Oreshnik) {
-        constexpr float pi = 3.14159265358979323846f;
-        const auto curve = oreshnikCurve(distance, d.y, altitude, variation);
-        travel = oreshnikAirProgress(oreshnikAir(start.y, target.y, curve.altitude), travel);
-        travel = oreshnikParameter(curve, travel);
-        const float fx = distance > .001f ? d.x / distance : 1.f;
+        if (t <= 0.f) return start;
+        if (t >= 1.f) return target;
+        const auto plan = oreshnikBallisticPlan(start.y, target.y, distance, variation);
+        const auto pt = oreshnikBallisticEval(plan, double(t) * plan.totalDuration);
+        const float fx = distance > .001f ? d.x / distance : 0.f;
         const float fz = distance > .001f ? d.z / distance : 0.f;
-        const float sweep = -curve.loopSweep * std::sin(2.f * pi * travel);
-        const float lat = curve.loopWidth * std::sin(pi * travel) + lateralOffset(type, distance, travel, variation);
-        return start + d * travel + Vec3{fx * sweep, 4.f * curve.altitude * travel * (1.f - travel), fz * sweep} + right * lat;
+        const float uLat = distance > .001f ? std::clamp(float(pt.z / double(distance)), 0.f, 1.f) : t;
+        const float lat = lateralOffset(type, distance, uLat, variation);
+        return {
+            start.x + fx * float(pt.z) + right.x * lat,
+            float(pt.y),
+            start.z + fz * float(pt.z) + right.z * lat
+        };
     }
     if (type == Type::Zircon) {
         const float traveled = travel * distance;
@@ -815,17 +1019,16 @@ struct MassSpec
 [[nodiscard]] inline float oreshnikStageSeparationAge(float duration, FlightVariation variation = {}) noexcept
 {
     if (!std::isfinite(duration) || duration <= 0.f) return 1.8f;
-    const float ramp = variedRamp(Type::Oreshnik, variation);
     const float sepVar = variation.approachSeed
-        ? (.78f + .44f * variationBit(variation.approachSeed, 7u))
+        ? (.90f + .20f * variationBit(variation.approachSeed, 7u))
         : 1.f;
-    const float target = std::min(ramp * .68f * sepVar, duration * .40f * sepVar);
+    const float target = duration * .25f * sepVar;
     return std::clamp(target, 1.8f, std::max(1.8f, duration * .56f));
 }
 
 [[nodiscard]] constexpr float oreshnikStage2NozzleZ() noexcept { return 4.2f; }
-[[nodiscard]] constexpr float oreshnikStage2CoastDuration() noexcept { return .55f; }
-[[nodiscard]] constexpr float oreshnikStage2RampDuration() noexcept { return .65f; }
+[[nodiscard]] constexpr float oreshnikStage2CoastDuration() noexcept { return .22f; }
+[[nodiscard]] constexpr float oreshnikStage2RampDuration() noexcept { return .28f; }
 [[nodiscard]] inline float oreshnikStage2Throttle(float sinceSeparation) noexcept
 {
     if (!std::isfinite(sinceSeparation) || sinceSeparation < oreshnikStage2CoastDuration()) return 0.f;

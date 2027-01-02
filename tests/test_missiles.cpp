@@ -103,6 +103,54 @@ int main()
             ++s2Tris;
         });
         assert(s1Tris >= 80 && s2Tris >= 80);
+
+        // True Newtonian ballistic invariants across R = 2200, 3200, 5000 m:
+        // - Horizontal speed remains smooth over apogee (v_horiz(apogee) >= 0.72 * v_horiz(meco), ZERO midair stall!)
+        // - Natural parabolic gravity dip over apogee (0.70 * spd_meco <= spd_apogee <= 0.92 * spd_meco)
+        // - Realistic tangential gravity deceleration everywhere (a_tan >= -28 G, NEVER -100 G!)
+        // - Smooth C1 velocity continuity across boost -> MECO -> apogee -> steep plunge
+        for (float bRange : {2200.f, 3200.f, 5000.f}) {
+            const bm::Vec3 bStart{0.f, 8.4f, 0.f};
+            const bm::Vec3 bTgt{0.f, 0.f, bRange};
+            const bm::FlightVariation bVar{};
+            const float bDur = bm::duration(bm::Type::Oreshnik, bStart, bTgt, bVar);
+            float maxY = -1e9f, apoFrac = 0.f, spdApo = 0.f, vhApo = 0.f;
+            float spdMeco = 0.f, vhMeco = 0.f, minAtanG = 1e9f;
+            for (int k = 1; k < 200; ++k) {
+                const float f = float(k) / 200.f;
+                const bm::Vec3 pt = bm::position(bm::Type::Oreshnik, bStart, bTgt, f, bDur, bVar);
+                const float h = 0.002f;
+                const float f0 = std::max(0.f, f - h), f1 = std::min(1.f, f + h);
+                const bm::Vec3 pm = bm::position(bm::Type::Oreshnik, bStart, bTgt, f0, bDur, bVar);
+                const bm::Vec3 pp = bm::position(bm::Type::Oreshnik, bStart, bTgt, f1, bDur, bVar);
+                const float dt0 = (f - f0) * bDur;
+                const float dt1 = (f1 - f) * bDur;
+                const bm::Vec3 vel = (pp - pm) * (1.f / (dt0 + dt1));
+                const float spd = bm::magnitude(vel);
+                const float vh = std::hypot(vel.x, vel.z);
+                if (k > 2 && k < 198 && dt0 > 1e-5f && dt1 > 1e-5f) {
+                    const bm::Vec3 v0 = (pt - pm) * (1.f / dt0);
+                    const bm::Vec3 v1 = (pp - pt) * (1.f / dt1);
+                    const bm::Vec3 acc = (v1 - v0) * (2.f / (dt0 + dt1));
+                    const float aTanG = (acc.x * vel.x + acc.y * vel.y + acc.z * vel.z) / (std::max(1.f, spd) * 9.81f);
+                    minAtanG = std::min(minAtanG, aTanG);
+                }
+                if (pt.y > maxY) { maxY = pt.y; apoFrac = f; spdApo = spd; vhApo = vh; }
+                if (f >= 0.34f && f <= 0.39f && spd > spdMeco) { spdMeco = spd; vhMeco = vh; }
+            }
+            const bm::Vec3 pImp0 = bm::position(bm::Type::Oreshnik, bStart, bTgt, 0.996f, bDur, bVar);
+            const bm::Vec3 pImp1 = bm::position(bm::Type::Oreshnik, bStart, bTgt, 1.0f, bDur, bVar);
+            const float spdImp = bm::magnitude(pImp1 - pImp0) / (0.004f * bDur);
+            std::printf("  Oreshnik R=%4.0fm -> dur=%.2fs apo=%.2f maxY=%.0fm vMeco=%.0f vApo=%.0f(%.2f) vhRatio=%.3f vImp=%.0f minAtan=%.1fG\n",
+                        double(bRange), double(bDur), double(apoFrac), double(maxY),
+                        double(spdMeco), double(spdApo), double(spdApo / std::max(1.f, spdMeco)),
+                        double(vhApo / std::max(1.f, vhMeco)), double(spdImp), double(minAtanG));
+            assert(apoFrac >= 0.54f && apoFrac <= 0.63f);
+            assert(vhApo >= 0.72f * vhMeco);
+            assert(spdApo >= 0.70f * spdMeco && spdApo <= 0.92f * spdMeco);
+            assert(minAtanG >= -28.0f);
+            assert(spdImp > spdApo * 1.30f);
+        }
     }
 
     // Deterministic wave-normal water ricochet checks

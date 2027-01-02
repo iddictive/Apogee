@@ -12,6 +12,7 @@ option(APOGEE_BUILD_EXAMPLES "Build apogee examples" ${APOGEE_IS_TOP_LEVEL})
 option(APOGEE_BUILD_METAL_TESTS "Build Apple Metal GPU tests on macOS" ${APOGEE_IS_TOP_LEVEL})
 option(APOGEE_ENABLE_WARNINGS "Enable strict compiler warnings on tests and examples" ON)
 option(APOGEE_INSTALL "Generate install and CMake package export rules" ${APOGEE_IS_TOP_LEVEL})
+option(APOGEE_WITH_SHOCKWAVE "Build optional Shockwave C++20 cross-repo bridge example" OFF)
 
 add_library(apogee INTERFACE)
 add_library(apogee::apogee ALIAS apogee)
@@ -39,6 +40,49 @@ if(APOGEE_BUILD_EXAMPLES)
     add_executable(apogee_quickstart examples/quickstart.cpp)
     target_link_libraries(apogee_quickstart PRIVATE apogee::apogee)
     apogee_apply_warnings(apogee_quickstart ON)
+endif()
+
+if(APOGEE_WITH_SHOCKWAVE)
+    set(_apogee_shockwave_target "")
+    if(TARGET shockwave::shockwave)
+        set(_apogee_shockwave_target shockwave::shockwave)
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Shockwave/include/shockwave/shockwave.hpp")
+        add_library(apogee_shockwave_sibling INTERFACE)
+        target_compile_features(apogee_shockwave_sibling INTERFACE cxx_std_20)
+        target_include_directories(apogee_shockwave_sibling SYSTEM INTERFACE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../Shockwave/include"
+        )
+        set(_apogee_shockwave_target apogee_shockwave_sibling)
+        message(STATUS "Apogee: using sibling Shockwave headers at ${CMAKE_CURRENT_SOURCE_DIR}/../Shockwave/include")
+    else()
+        find_package(shockwave CONFIG QUIET)
+        if(TARGET shockwave::shockwave)
+            set(_apogee_shockwave_target shockwave::shockwave)
+            message(STATUS "Apogee: using installed shockwave::shockwave package")
+        else()
+            include(FetchContent)
+            set(SHOCKWAVE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+            set(SHOCKWAVE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(SHOCKWAVE_INSTALL OFF CACHE BOOL "" FORCE)
+            FetchContent_Declare(
+                shockwave
+                GIT_REPOSITORY https://github.com/iddictive/Shockwave.git
+                GIT_TAG main
+                GIT_SHALLOW TRUE
+            )
+            FetchContent_MakeAvailable(shockwave)
+            set(_apogee_shockwave_target shockwave::shockwave)
+            message(STATUS "Apogee: fetched shockwave::shockwave via FetchContent")
+        endif()
+    endif()
+
+    add_executable(apogee_shockwave_impact examples/shockwave_impact.cpp)
+    target_link_libraries(apogee_shockwave_impact PRIVATE apogee::apogee ${_apogee_shockwave_target})
+    apogee_apply_warnings(apogee_shockwave_impact ON)
+    if(APOGEE_BUILD_TESTS)
+        enable_testing()
+        add_test(NAME apogee_shockwave_impact COMMAND apogee_shockwave_impact)
+    endif()
 endif()
 
 if(APOGEE_BUILD_TESTS)

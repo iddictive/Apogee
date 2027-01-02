@@ -155,9 +155,14 @@ struct PatriotState
     float accelerationScale = 1.f;
     float sensorEnableAge = std::numeric_limits<float>::quiet_NaN();
 
-    // Optional caller speed/acceleration multipliers (default 1.0 preserves exact baseline ABI)
+    // Optional caller speed/acceleration multipliers and finite-G actuator envelope
+    // (defaults preserve exact baseline C++20 nominal H2K ABI <= 4.5 m)
     float configuredSpeed = 1.f;
     float configuredAcceleration = 1.f;
+    float maxLateralG = kMaxLateralG;
+    float acmBoostG = kAcmBoostG;
+    float actuatorLagSeconds = 0.f;
+    Vec3 appliedLateralAccel{0.f, 0.f, 0.f};
 
     // Seeker tracking state with range/speed-dependent measurement noise
     float seekerInterval = 0.1f;
@@ -224,6 +229,7 @@ inline void initializePatriot(PatriotState &i, Vec3 observed) noexcept
     i.acmPulseRemaining = 0.f;
     i.acmCooldownRemaining = 0.f;
     i.acmPulseCount = 0u;
+    i.appliedLateralAccel = {0.f, 0.f, 0.f};
     const float cfgSpeed = settingScale(i.configuredSpeed);
     const float cfgAccel = settingScale(i.configuredAcceleration);
     i.speedScale = (0.90f + 0.20f * float(bits & 65535u) / 65535.f) * cfgSpeed;
@@ -387,7 +393,9 @@ inline void advancePatriot(PatriotState &i,
             }
 
             const float speed = magnitude(i.velocity);
-            const float aMax = kMaxLateralG * kGravity;
+            const float cfgMaxG = (std::isfinite(i.maxLateralG) && i.maxLateralG > 1.f) ? i.maxLateralG : kMaxLateralG;
+            const float cfgAcmG = (std::isfinite(i.acmBoostG) && i.acmBoostG >= 0.f) ? i.acmBoostG : kAcmBoostG;
+            const float aMax = cfgMaxG * kGravity;
             Vec3 aCmd{0.f, 0.f, 0.f};
             float tGo = 4.0f;
 
@@ -458,13 +466,26 @@ inline void advancePatriot(PatriotState &i,
                                           (i.acmCooldownRemaining <= 0.f && speed >= kSensorEnableSpeed &&
                                            tGo < kAcmTerminalWindow && rawAMag > kAcmTriggerG * kGravity);
                 // Forebody solid-propellant ACM thrusters augment aerodynamic fin authority during terminal pulses.
-                const float effAMax = acmActiveNow ? ((kMaxLateralG + kAcmBoostG) * kGravity) : aMax;
+                const float effAMax = acmActiveNow ? ((cfgMaxG + cfgAcmG) * kGravity) : aMax;
                 aCmd = rawACmd;
                 if (std::isfinite(rawAMag) && rawAMag > effAMax) {
                     aCmd = aCmd * (effAMax / rawAMag);
                 }
 
-                const Vec3 desiredDir = safeNormalize(i.velocity + aCmd * subDt, uVel);
+                Vec3 aApplied = aCmd;
+                if (std::isfinite(i.actuatorLagSeconds) && i.actuatorLagSeconds > 1.e-4f) {
+                    const float lagAlpha = 1.f - std::exp(-subDt / i.actuatorLagSeconds);
+                    i.appliedLateralAccel = i.appliedLateralAccel * (1.f - lagAlpha) + aCmd * lagAlpha;
+                    aApplied = i.appliedLateralAccel - uVel * dot(i.appliedLateralAccel, uVel);
+                    const float appMag = magnitude(aApplied);
+                    if (std::isfinite(appMag) && appMag > effAMax) {
+                        aApplied = aApplied * (effAMax / appMag);
+                    }
+                } else {
+                    i.appliedLateralAccel = aCmd;
+                }
+
+                const Vec3 desiredDir = safeNormalize(i.velocity + aApplied * subDt, uVel);
                 const float maxAngle = std::min(kMaxTurnRadiansPerStep, effAMax / std::max(speed, 1.f)) * subDt;
                 i.velocity = turnToward(i.velocity, desiredDir, maxAngle);
             } else if (i.targetOwner == 0u && isFinite(i.target)) {
