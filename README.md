@@ -25,10 +25,11 @@
 
 Drop `include/apogee/` into any C++20 engine for deterministic, zero-NaN multi-phase missile trajectories and SAM interception with zero external dependencies.
 
-- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, 2-stage `Oreshnik` ballistic dives with reentry plasma, `Kinzhal` aeroballistic arcs, `Shtorm` barrages, and `Patriot`/`Pantsir` SAMs.
-- **3D APN/ZEM interception & 22G evasion:** Fixed-step 130G Patriot PAC-3 guidance with forebody ACM divert squibs (`≤ 4.5 m` hit-to-kill), quadratic swept CPA batch resolution, and threat-reactive lateral evasion with water-clearance guards.
+- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, Newtonian 2-stage ballistic `Oreshnik` dives with stage separation and reentry plasma, `Kinzhal` aeroballistic arcs, `Shtorm` barrages, and `Patriot`/`Pantsir` SAMs.
+- **Curving SAM dogfights & high-G evasion:** Fixed-step 130G Patriot PAC-3 APN/ZEM guidance with forebody ACM divert squibs (`≤ 4.5 m` hit-to-kill), quadratic swept CPA batch resolution, and threat-reactive `22–29G` S-turn/corkscrew evasion with water-clearance guards and realistic breakthroughs.
 - **Zero-NaN arrival & procedural 3D airframes:** Every `position()` curve is NaN/Inf-guarded and reaches its target across weave or salvo spread; `apogee::geometry()` emits 12-sided vertex-shaded meshes (`132–156` tris, `+Z` forward) with zero `.obj` or texture files.
 - **Apple Metal GPU VFX & live test suite:** 80-byte GPU sprites with altitude-dependent plume expansion, Foundation + Metal renderer wrapper (`missile_vfx_render.hpp`, zero AppKit), and live offscreen GPU verification (`apogee_metal_tests`).
+- **Optional Shockwave C++20 bridge:** Opt-in `-DAPOGEE_WITH_SHOCKWAVE=ON` (`<apogee/shockwave_bridge.hpp>`) hands terminal impacts and PAC-3 airbursts directly into Shockwave blast, 3D OBB diffraction, ocean wave, and crater solvers with zero circular dependency.
 
 Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric explosions and blast-wave ocean physics.
 
@@ -36,11 +37,11 @@ Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric
 
 ### Live 3D Sandbox
 
-Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at locked 60 FPS Retina 2× (zero CDN requests): launch VLS salvos from a Project 22350 Admiral Gorshkov frigate or coastal M903 Patriot battery with deck/revetment blast confinement, observe 3D OBB cliff and hull shockwave diffraction, switch across 5 cameras (`Overview`, `Follow`, `Launch`, `Intercept`, `Model 3D`), and copy any of 27 live C++20 snippets from `{} C++`.
+Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at 60 FPS Retina 2× powered by the live cross-repo **[Shockwave](https://github.com/iddictive/Shockwave)** blast, 3D OBB diffraction, and volumetric plume engine. Launch VLS salvos from a Project 22350 Admiral Gorshkov frigate or coastal M903 Patriot battery across a Nyquist-bandlimited anti-moiré ocean and Faroese stratified basalt cliffs, watch physical far-field HDR exhaust flames, uncut 768-node billowing contrails, and Corsairs-style curving Patriot dogfights with realistic breakthroughs, steer with the cinematic auto-camera director or EN/RU physical-keycode WASD free-flight + hotkeys, use the Apple-Camera mobile darkroom UI, switch across 5 cameras (`Overview`, `Follow`, `Launch`, `Intercept`, `Model 3D`), and copy standalone or combined C++20 snippets from `{} C++`.
 
 <p align="center">
-  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr VLS cold launch and sea-skimming flight from an Admiral Gorshkov frigate in the Apogee 5-pass Linear HDR WebGL2 sandbox" width="49%"></a>
-  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-model.png" alt="Interactive Model 3D airframe inspector with darkroom HUD and telemetry parameters in Apogee" width="49%"></a>
+  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr VLS cold launch salvo with physical HDR exhaust flames and uncut billowing contrails from an Admiral Gorshkov frigate over Nyquist ocean and Faroese basalt cliffs" width="49%"></a>
+  <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-model.png" alt="Interactive Model 3D procedural airframe inspector with Darkroom HUD and mesh parameter drawer in Apogee" width="49%"></a>
 </p>
 
 ```sh
@@ -112,6 +113,8 @@ int main() {
 ```sh
 cmake -B build -DAPOGEE_BUILD_TESTS=ON -DAPOGEE_BUILD_EXAMPLES=ON
 cmake --build build && ctest --test-dir build --output-on-failure && ./build/apogee_quickstart
+# Optional cross-repo Shockwave detonation bridge (links sibling ../Shockwave, installed package, or FetchContent)
+cmake -B build-bridge -DAPOGEE_WITH_SHOCKWAVE=ON && cmake --build build-bridge && ./build-bridge/apogee_shockwave_impact
 ```
 
 ```sh
@@ -132,7 +135,7 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | --- | ---: | ---: | ---: | ---: | --- |
 | `Kinzhal` | 1800 u/s | 650 u | 2.70 s | 132 tris | Aeroballistic arc with selectable climb/dive shaping (`arcPattern` 0–2) |
 | `Kalibr` | 1300 u/s | 42 u | 27.10 s | 132 tris | `1.38 s` Newtonian VLS cold launch (`18–23 m` apex, gravity sag, divert pivot) & `C²` sea-skim |
-| `Oreshnik` | 3800 u/s | 9000 u | 11.50 s | 156 tris | 2-stage high ballistic trajectory with stage separation, hypersonic reentry heating & ≥ 33° dive |
+| `Oreshnik` | 3800 u/s | 9000 u | 11.50 s | 156 tris | Newtonian 2-stage ballistic trajectory with stage separation, hypersonic reentry heating & ≥ 33° dive |
 | `Zircon` | 2300 u/s | 24 u | 3.35 s | 132 tris | Scramjet acceleration, ultra-low sea-skim & terminal pop-up dive |
 | `Shtorm` | 640 u/s | 1600 u | 3.50 s | 132 tris | Heavy high-arc barrage salvo |
 | `Patriot` | 1800 u/s | 350 u | 2.20 s | 132 tris | Two-pulse 130G 3D APN/ZEM SAM interceptor with discrete forebody ACM pulses (`≤ 4.5 m` H2K) |
@@ -154,6 +157,7 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | `include/apogee/metal/missile_vfx_shaders.hpp` & `missile_vfx_render.hpp` | Zero-warning Metal Shading Language shaders (Mach vapor rings, detached parabolic bow-shock plasma, altitude-flared X-diamond plumes, PAC-3 divert jets, 8×8 smoke sprites) plus Foundation + Metal renderer wrapper with procedural 256×256 smoke atlas and `apogee_metal_tests` GPU suite |
 | `include/apogee/reentry.hpp`, `guidance.hpp`, `trail_timing.hpp` | Aerodynamic thermal stagnation glow (`advanceHeat`, `heatedBodyColor`), bounded-G homing (`turnToward`), Patriot dual-pulse thrust schedule, and substep trail emission |
 | `include/apogee/warheads.hpp` | Sublinear `1×–10×` nuclear yield scaling, cluster submunition atmospheric drag (`clusterAirDrag = 0.16`), water ricochet, and blast pressure fronts |
+| `include/apogee/shockwave_bridge.hpp` | Opt-in C++20 bridge (`-DAPOGEE_WITH_SHOCKWAVE=ON`) coupling terminal missile impacts & PAC-3 H2K airbursts into Shockwave blast, 3D OBB diffraction, sea wave, and crater solvers |
 
 </details>
 
