@@ -9,13 +9,13 @@
 // crisp < 1.5 deg sun disc (never a bloom beachball).
 
 import * as THREE from 'three';
-import { clamp } from './missile_math.js?v=25';
+import { clamp } from './missile_math.js?v=26';
 export {
   createPatriotBatterySite,
   createNavalTargetVessel,
   enhanceFrigateGLB,
   createFallbackFrigate,
-} from './airframe_models.js?v=25';
+} from './airframe_models.js?v=26';
 
 // ============================================================================
 // Shared World Constants, Default Islands & Altitude-Sheared Wind SSOT
@@ -536,8 +536,8 @@ function valueNoise2D(x, z, seed) {
   return nx0 + (nx1 - nx0) * uz;
 }
 
-// Smooth C-infinity ridged fBm: 1 - sqrt(v^2 + 0.02) (zero C0 origami sawtooth creases!)
-function smoothRidgedFbm2D(x, z, seed, octaves = 4) {
+// Smooth C-infinity ridged fBm: 1 - sqrt(v^2 + ridgeSoft) (zero C0 origami sawtooth creases!)
+function smoothRidgedFbm2D(x, z, seed, octaves = 4, ridgeSoft = 0.012) {
   let sum = 0;
   let amp = 0.54;
   let norm = 0;
@@ -545,20 +545,23 @@ function smoothRidgedFbm2D(x, z, seed, octaves = 4) {
   let pz = z;
   for (let i = 0; i < octaves; ++i) {
     const n = valueNoise2D(px, pz, seed + i * 37) * 2.0 - 1.0;
-    const ridge = 1.0 - Math.sqrt(n * n + 0.025);
+    const ridge = 1.0 - Math.sqrt(n * n + ridgeSoft);
     sum += ridge * ridge * amp;
     norm += amp;
     const nx = px * 0.80 - pz * 0.60;
     const nz = px * 0.60 + pz * 0.80;
-    px = nx * 2.06 + 3.17;
-    pz = nz * 2.06 - 1.93;
+    px = nx * 2.08 + 3.17;
+    pz = nz * 2.08 - 1.93;
     amp *= 0.48;
   }
   return sum / Math.max(1e-4, norm);
 }
 
 /**
- * Evaluates a single smooth volcanic basalt island's height at world (x, z).
+ * Evaluates a single craggy, stratified volcanic basalt headland/sea-cliff island's
+ * height at world (x, z). Sculpted with steep coastal cliff walls, asymmetric
+ * volcanic ridge spines, secondary sea-stack buttresses, eroded chutes, and
+ * stepped flood-basalt lava-flow strata benches (zero smooth Hershey's-kiss cones!).
  * Returns height in meters (negative = submerged rocky shoal down to -18 m).
  */
 export function evalSingleIslandHeightJS(x, z, spec) {
@@ -569,29 +572,52 @@ export function evalSingleIslandHeightJS(x, z, spec) {
 
   const r = Math.sqrt(r2);
   const ang = Math.atan2(dz, dx);
-  // Organic cove/promontory silhouette warp (smooth, zero jagged spikes)
+  // Organic cove/promontory silhouette warp (1:1 matched to ocean evalIslandShoreDist)
   const cove = 1.0 +
     0.16 * Math.sin(ang * 3.0 + spec.seed * 0.71) +
     0.11 * Math.cos(ang * 5.0 - spec.seed * 1.13) +
     0.06 * Math.sin(ang * 7.0 + spec.seed * 0.37);
   const rn = r / Math.max(0.65, cove);
 
-  // Smooth C-inf ridged volcanic peak + secondary shoulder promontory
-  const ridge1 = smoothRidgedFbm2D(dx * 2.15 + 1.4, dz * 2.15 - 0.9, spec.seed, 4);
-  const ridge2 = smoothRidgedFbm2D(dx * 4.4, dz * 4.4, spec.seed + 97, 3);
-  const shoulder = 0.28 * Math.exp(-((dx - 0.34) * (dx - 0.34) + (dz + 0.22) * (dz + 0.22)) * 4.2);
+  // Per-island strike rotation so every headland has a distinct geological orientation
+  const rot = ((spec.seed % 19) / 19) * Math.PI * 2.0;
+  const cr = Math.cos(rot);
+  const sr = Math.sin(rot);
+  const ux = dx * cr - dz * sr;
+  const uz = dx * sr + dz * cr;
 
-  // Coastal basalt cliff steep drop into broad submerged rocky shoal
-  const coreEnv = Math.pow(Math.max(0.0, 1.0 - smoothstepJS(0.0, 1.06, rn)), 1.28);
+  // Multi-scale C-inf ridged crags, cliff buttresses & radial erosion gullies
+  const ridge1 = smoothRidgedFbm2D(ux * 2.35 + 1.4, uz * 2.35 - 0.9, spec.seed, 4, 0.008);
+  const ridge2 = smoothRidgedFbm2D(ux * 5.4 - 0.6, uz * 5.4 + 1.2, spec.seed + 97, 3, 0.007);
+  const gully  = smoothRidgedFbm2D(Math.cos(ang) * 2.8 + ux * 1.5, Math.sin(ang) * 2.8 + uz * 1.5, spec.seed + 173, 2, 0.015);
+
+  // Steep Faroe/Icelandic volcanic sea-cliff perimeter wall (broad-shouldered, craggy, zero Hershey cone!)
+  const cliffWall = Math.pow(Math.max(0.0, 1.0 - smoothstepJS(0.16, 1.01, rn)), 0.54);
   const shoalEnv = 1.0 - smoothstepJS(0.88, 1.46, rn);
 
-  const cragShape = 0.56 + ridge1 * 0.54 + ridge2 * 0.18 + shoulder;
-  const peakH = spec.height * coreEnv * cragShape;
-  // Smooth basalt step terracing (subtle volcanic strata)
-  const terraced = peakH - 6.5 * Math.sin(peakH * 0.085) * smoothstepJS(14.0, 95.0, peakH) * (1.0 - smoothstepJS(210.0, 340.0, peakH));
-  const shoalFloor = -18.0 + 18.0 * shoalEnv * (0.72 + 0.28 * ridge1);
+  // Asymmetric tilted volcanic headland ridge + sheer sea-cliff face + multi-peak flanking crags
+  const spineDist = uz - 0.14 * Math.sin(ux * 2.4 + spec.seed * 0.43);
+  const mainSpine = Math.exp(-(spineDist * spineDist) / 0.34) * (0.68 + 0.34 * clamp(ux * 0.78 + 0.52, 0.0, 1.15));
+  const dipSlope = clamp(0.48 + 0.32 * ux - 0.16 * uz, 0.22, 0.96);
+  const buttress1 = 0.48 * Math.exp(-((ux + 0.34) * (ux + 0.34) + (uz - 0.26) * (uz - 0.26)) * 4.4);
+  const buttress2 = 0.38 * Math.exp(-((ux - 0.38) * (ux - 0.38) + (uz + 0.28) * (uz + 0.28)) * 5.0);
+  const seaStack  = 0.28 * Math.exp(-((ux + 0.10) * (ux + 0.10) + (uz + 0.48) * (uz + 0.48)) * 7.5);
 
-  return Math.max(shoalFloor, terraced - 4.0 * smoothstepJS(0.75, 1.12, rn));
+  // Rugged multi-peak headland profile with sharp rocky arêtes & carved erosion chutes
+  const formEnv = 0.34 * dipSlope + 0.44 * mainSpine + buttress1 + buttress2 + seaStack;
+  const cragDetail = 0.52 + ridge1 * 0.54 + ridge2 * 0.26 - (1.0 - gully) * 0.16;
+  const rawPeak = spec.height * 0.80 * cliffWall * clamp(formEnv * cragDetail, 0.12, 1.16);
+
+  // Irregular geological flood-basalt shelves (non-periodic & horizontally broken -> ZERO wedding-cake rings!)
+  const shelfBreak = smoothstepJS(0.28, 0.76, valueNoise2D(ux * 3.1 + 2.4, uz * 3.1 - 1.9, spec.seed + 251));
+  const strataTilt = ux * 26.0 - uz * 16.0 + (ridge1 - 0.5) * 24.0;
+  const shelfNoise = valueNoise2D((rawPeak + strataTilt) * 0.042, spec.seed * 0.17, spec.seed + 311) * 2.0 - 1.0;
+  const shelfMask = smoothstepJS(14.0, 48.0, rawPeak) * (1.0 - smoothstepJS(0.80, 0.98, rn)) * shelfBreak;
+  const terraced = rawPeak + shelfNoise * 5.4 * shelfMask;
+
+  // Rugged rocky tidal bench transitioning cleanly into submerged basalt shoal
+  const shoalFloor = -18.0 + 18.0 * shoalEnv * (0.68 + 0.32 * ridge1);
+  return Math.max(shoalFloor, terraced - 4.2 * smoothstepJS(0.76, 1.07, rn));
 }
 
 export function evalIslandElevationJS(x, z, specs = DEFAULT_ISLAND_SPECS) {
@@ -1076,8 +1102,8 @@ function buildPolarOceanGeometry(angSegs = 220, radSegs = 160) {
   let up = 0;
   for (let ir = 0; ir <= radSegs; ++ir) {
     const u = ir / radSegs;
-    // Concentric radial LOD: ~0.8 m spacing near camera -> 85,000 m seamless horizon disc!
-    const radius = 380.0 * Math.pow(u, 1.38) + 84620.0 * Math.pow(u, 5.6);
+    // Concentric radial LOD: denser mid-field ring spacing -> 85,000 m seamless horizon disc!
+    const radius = 1200.0 * Math.pow(u, 1.85) + 83800.0 * Math.pow(u, 6.4);
     for (let ia = 0; ia <= angSegs; ++ia) {
       const v = ia / angSegs;
       const theta = tau * v;
@@ -1167,10 +1193,12 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       uniform int uObsCount;
 
       out vec3 vWorldPos;
+      out vec2 vWorldXZ;
       out vec3 vMacroN;
       out float vSteepness;
       out float vBlastFoam;
       out float vReflBoost;
+      out float vFilteredMacroVar;
 
       ${OBB_DIFFRACTION_GLSL}
 
@@ -1197,12 +1225,15 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       void main() {
         vec4 wp0 = modelMatrix * vec4(position, 1.0);
         vec2 p = wp0.xz;
-        float distCam = length(p - uCamPos.xz);
+        float distCam = length(wp0.xyz - uCamPos);
 
-        // Smooth distance-based anti-aliasing taper so distant ocean has zero aliasing shimmer
-        float attenFar = exp(-distCam * 0.00018);
-        float attenMid = exp(-distCam * 0.00055);
-        float attenNear = exp(-distCam * 0.0018);
+        // Exact polar-disc ring & angular vertex edge spacing + conservative camera-distance footprint
+        // Prevents ANY Gerstner wave octave from aliasing on coarse mid/far vertex rings!
+        float rLocal = length(position.xz);
+        float uRad = max(uv.x, 0.001);
+        float drStep = (1200.0 * 1.85 * pow(uRad, 0.85) + 83800.0 * 6.4 * pow(uRad, 5.4)) / 160.0;
+        float dAngStep = (6.2831853 * rLocal) / 220.0;
+        float vFoot = max(max(drStep, dAngStep), distCam * 0.0016);
 
         float wSpeed = length(uWindXZ);
         vec2 wDir = wSpeed > 0.01 ? (uWindXZ / wSpeed) : vec2(0.86, -0.51);
@@ -1213,14 +1244,33 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         vec3 dX = vec3(1.0, 0.0, 0.0);
         vec3 dZ = vec3(0.0, 0.0, 1.0);
         float steepAcc = 0.0;
+        float filteredMacroVar = 0.0;
 
-        // 6-octave directional Gerstner swell synthesis (aligned to live uWindXZ)
-        addGerstner(p, normalize(wDir * 0.96 + wPerp * 0.28), 118.0, 0.24 * attenFar, 1.15 * attenFar * windGain, 1.05, disp, dX, dZ, steepAcc);
-        addGerstner(p, normalize(wDir * 0.82 - wPerp * 0.57),  74.0, 0.22 * attenFar, 0.72 * attenFar * windGain, 1.32, disp, dX, dZ, steepAcc);
-        addGerstner(p, normalize(wDir * 0.55 + wPerp * 0.84),  46.0, 0.20 * attenMid, 0.44 * attenMid * windGain, 1.65, disp, dX, dZ, steepAcc);
-        addGerstner(p, normalize(-wDir * 0.22 + wPerp * 0.97), 29.0, 0.17 * attenMid, 0.26 * attenMid * windGain, 2.02, disp, dX, dZ, steepAcc);
-        addGerstner(p, normalize(wDir * 0.91 - wPerp * 0.41),  16.5, 0.15 * attenNear, 0.14 * attenNear * windGain, 2.65, disp, dX, dZ, steepAcc);
-        addGerstner(p, normalize(wDir * 0.36 + wPerp * 0.93),   9.8, 0.13 * attenNear, 0.08 * attenNear * windGain, 3.35, disp, dX, dZ, steepAcc);
+        // 6-octave Nyquist-bandlimited directional Gerstner swell synthesis (aligned to uWindXZ)
+        // Filtered-out slope variance is folded smoothly into Toksvig GGX roughness in FS!
+        float wl0 = 118.0; float a0 = 1.05 * windGain; float ny0 = smoothstep(0.38, 0.14, vFoot / wl0);
+        float k0a = (6.2831853 / wl0) * a0; filteredMacroVar += 0.5 * k0a * k0a * (1.0 - ny0 * ny0);
+        if (ny0 > 0.002) addGerstner(p, normalize(wDir * 0.96 + wPerp * 0.28), wl0, 0.22 * ny0, a0 * ny0, 1.05, disp, dX, dZ, steepAcc);
+
+        float wl1 = 74.0; float a1 = 0.66 * windGain; float ny1 = smoothstep(0.38, 0.14, vFoot / wl1);
+        float k1a = (6.2831853 / wl1) * a1; filteredMacroVar += 0.5 * k1a * k1a * (1.0 - ny1 * ny1);
+        if (ny1 > 0.002) addGerstner(p, normalize(wDir * 0.82 - wPerp * 0.57), wl1, 0.20 * ny1, a1 * ny1, 1.32, disp, dX, dZ, steepAcc);
+
+        float wl2 = 46.0; float a2 = 0.40 * windGain; float ny2 = smoothstep(0.38, 0.14, vFoot / wl2);
+        float k2a = (6.2831853 / wl2) * a2; filteredMacroVar += 0.5 * k2a * k2a * (1.0 - ny2 * ny2);
+        if (ny2 > 0.002) addGerstner(p, normalize(wDir * 0.55 + wPerp * 0.84), wl2, 0.18 * ny2, a2 * ny2, 1.65, disp, dX, dZ, steepAcc);
+
+        float wl3 = 29.0; float a3 = 0.24 * windGain; float ny3 = smoothstep(0.38, 0.14, vFoot / wl3);
+        float k3a = (6.2831853 / wl3) * a3; filteredMacroVar += 0.5 * k3a * k3a * (1.0 - ny3 * ny3);
+        if (ny3 > 0.002) addGerstner(p, normalize(-wDir * 0.22 + wPerp * 0.97), wl3, 0.16 * ny3, a3 * ny3, 2.02, disp, dX, dZ, steepAcc);
+
+        float wl4 = 16.5; float a4 = 0.16 * windGain; float ny4 = smoothstep(0.38, 0.14, vFoot / wl4);
+        float k4a = (6.2831853 / wl4) * a4; filteredMacroVar += 0.5 * k4a * k4a * (1.0 - ny4 * ny4);
+        if (ny4 > 0.002) addGerstner(p, normalize(wDir * 0.91 - wPerp * 0.41), wl4, 0.15 * ny4, a4 * ny4, 2.65, disp, dX, dZ, steepAcc);
+
+        float wl5 = 9.8; float a5 = 0.095 * windGain; float ny5 = smoothstep(0.38, 0.14, vFoot / wl5);
+        float k5a = (6.2831853 / wl5) * a5; filteredMacroVar += 0.5 * k5a * k5a * (1.0 - ny5 * ny5);
+        if (ny5 > 0.002) addGerstner(p, normalize(wDir * 0.36 + wPerp * 0.93), wl5, 0.13 * ny5, a5 * ny5, 3.35, disp, dX, dZ, steepAcc);
 
         // Ambient swell diffraction & leeward wake behind basalt cliffs & vessel hulls
         float reflPeak = 0.0;
@@ -1236,6 +1286,7 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
 
         // Dynamic impact / blast ring-wave impulses with 3D OBB cliff reflection (1.8x) & leeward lag
         float blastFoam = 0.0;
+        float ringNyq = smoothstep(0.45, 0.16, max(drStep, dAngStep) / 39.2);
         for (int i = 0; i < ${MAX_IMPACT_WAVES}; ++i) {
           vec4 iw = uImpactWaves[i];
           if (iw.z > 0.0 && iw.w > 0.01) {
@@ -1262,8 +1313,8 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
               float decay = exp(-age * 0.24);
               float waveAmp = iw.w * spread * decay * wDiff.transmission * (1.0 + wDiff.reflectionBoost);
               float kRing = 0.16;
-              float waveY = waveAmp * env * cos(dr * kRing);
-              float dWaveDr = waveAmp * env * (-kRing * sin(dr * kRing) - (2.0 * dr / (bandW * bandW)) * cos(dr * kRing));
+              float waveY = waveAmp * env * cos(dr * kRing) * ringNyq;
+              float dWaveDr = waveAmp * env * (-kRing * sin(dr * kRing) - (2.0 * dr / (bandW * bandW)) * cos(dr * kRing)) * ringNyq;
 
               disp.y += waveY;
               dX.y += dWaveDr * rDir.x;
@@ -1276,11 +1327,13 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
 
         vec3 wp = wp0.xyz + disp;
         vWorldPos = wp;
+        vWorldXZ = wp0.xz;
         vMacroN = normalize(cross(dZ, dX));
         if (vMacroN.y < 0.0) vMacroN = -vMacroN;
         vSteepness = clamp(steepAcc, 0.0, 1.5);
         vBlastFoam = clamp(blastFoam, 0.0, 1.4);
         vReflBoost = clamp(reflPeak, 0.0, 1.2);
+        vFilteredMacroVar = filteredMacroVar;
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
     `,
@@ -1289,10 +1342,12 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       precision highp int;
 
       in vec3 vWorldPos;
+      in vec2 vWorldXZ;
       in vec3 vMacroN;
       in float vSteepness;
       in float vBlastFoam;
       in float vReflBoost;
+      in float vFilteredMacroVar;
 
       out vec4 fragColor;
 
@@ -1349,48 +1404,92 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         return vec3(val * 1.4, grad * 1.4);
       }
 
-      // 5-octave micro-normal synthesis including 2 razor-crisp close-range capillary octaves
-      vec3 evalOceanMicroNormal(vec2 worldXZ, vec3 macroN, float timeSec, vec2 windDir, float dist, out float chopMask, out float roughVar) {
-        float fx = length(dFdx(worldXZ));
-        float fz = length(dFdy(worldXZ));
-        float aniso = sqrt(min(fx, fz) * clamp(max(fx, fz), min(fx, fz), min(fx, fz) * 4.5));
+      // 6-octave strictly Nyquist-bandlimited micro-normal synthesis with exact Toksvig
+      // filtered slope variance tracking (ZERO moire or horizontal striping at any camera height!)
+      vec3 evalOceanMicroNormal(
+        vec2 worldXZ, vec3 rawMacroN, float timeSec, vec2 windDir, float footprint,
+        out float chopMask, out float filteredVar, out float wMacroOut
+      ) {
+        // Bandlimit interpolated vertex macro normal as screen-space footprint widens
+        float wMacro = smoothstep(0.45, 0.14, 0.024 * footprint);
+        wMacroOut = wMacro;
+        vec3 macroN = normalize(mix(vec3(0.0, 1.0, 0.0), rawMacroN, wMacro));
+        float macroTilt2 = dot(rawMacroN.xz, rawMacroN.xz) / max(rawMacroN.y * rawMacroN.y, 0.18);
+        filteredVar = vFilteredMacroVar + macroTilt2 * (1.0 - wMacro * wMacro);
 
-        float fBroad = 1.0 - smoothstep(8.0, 48.0, aniso);
-        float fMid   = 1.0 - smoothstep(2.4, 16.0, aniso);
-        float fCap1  = 1.0 - smoothstep(0.65, 4.2, aniso);
-        float fCap2  = 1.0 - smoothstep(0.22, 1.5, aniso);
+        // Effective gradient-noise bandwidth factor (quintic derivative harmonics ~1.42x lattice freq)
+        // Keeps crisp lively chop/capillaries up close (Follow/Launch) while 100% blocking mid/far moire!
+        const float nyqScale = 1.42;
 
-        vec2 wPerp = vec2(-windDir.y, windDir.x);
+        // Per-octave Nyquist attenuation weights: strictly 0 before sub-pixel aliasing can occur!
+        float w0 = smoothstep(0.45, 0.14, (0.016 * nyqScale) * footprint);
+        float w1 = smoothstep(0.45, 0.14, (0.042 * nyqScale) * footprint);
+        float w2 = smoothstep(0.45, 0.14, (0.105 * nyqScale) * footprint);
+        float w3 = smoothstep(0.45, 0.14, (0.260 * nyqScale) * footprint);
+        float w4 = smoothstep(0.45, 0.14, (0.620 * nyqScale) * footprint);
+        float w5 = smoothstep(0.45, 0.14, (1.480 * nyqScale) * footprint);
+
+        const float a0 = 0.082;
+        const float a1 = 0.092;
+        const float a2 = 0.092;
+        const float a3 = 0.088;
+        const float a4 = 0.074;
+        const float a5 = 0.058;
+
+        // Fold filtered-out slope variance of every attenuated octave cleanly into Toksvig GGX roughness
+        filteredVar += (a0 * a0) * (1.0 - w0 * w0)
+                     + (a1 * a1) * (1.0 - w1 * w1)
+                     + (a2 * a2) * (1.0 - w2 * w2)
+                     + (a3 * a3) * (1.0 - w3 * w3)
+                     + (a4 * a4) * (1.0 - w4 * w4)
+                     + (a5 * a5) * (1.0 - w5 * w5);
+
         mat2 r0 = mat2(windDir.x, -windDir.y, windDir.y, windDir.x);
         mat2 r1 = mat2(0.64, -0.77, 0.77, 0.64);
         mat2 r2 = mat2(0.29, -0.96, 0.96, 0.29);
         mat2 r3 = mat2(-0.56, -0.83, 0.83, -0.56);
-
-        vec2 p0 = r0 * worldXZ;
-        vec2 p1 = r1 * worldXZ;
-        vec2 p2 = r2 * worldXZ;
-        vec2 p3 = r3 * worldXZ;
-
-        // 3 storm chop octaves + 2 close-range capillary wind-ripple octaves (crisp at 8-15 m!)
-        vec3 n0 = seaGradNoiseD(vec2(p0.x * 0.044 - timeSec * 0.34, p0.y * 0.028 + timeSec * 0.12));
-        vec3 n1 = seaGradNoiseD(vec2(p1.x * 0.115 + timeSec * 0.46, p1.y * 0.078 - timeSec * 0.21) + vec2(17.3, -9.1));
-        vec3 n2 = seaGradNoiseD(vec2(p2.x * 0.28 - timeSec * 0.74, p2.y * 0.19 + timeSec * 0.39) + vec2(-5.4, 21.7));
-        vec3 n3 = seaGradNoiseD(vec2(p3.x * 0.72 - timeSec * 1.18, p3.y * 0.56 + timeSec * 0.62) + vec2(3.1, 14.8));
-        vec3 n4 = seaGradNoiseD(vec2(p0.x * 1.75 - timeSec * 1.85, p0.y * 1.38 + timeSec * 0.92) + vec2(-11.7, 6.4));
+        mat2 r4 = mat2(0.84, 0.54, -0.54, 0.84);
 
         vec2 slope = vec2(0.0);
-        slope += (transpose(r0) * n0.yz) * (0.095 * fBroad);
-        slope += (transpose(r1) * n1.yz) * (0.102 * fBroad);
-        slope += (transpose(r2) * n2.yz) * (0.088 * fMid);
-        slope += (transpose(r3) * n3.yz) * (0.078 * fCap1);
-        slope += (transpose(r0) * n4.yz) * (0.056 * fCap2);
+        float chopVal = 0.0;
 
-        float distAtten = 1.0 - 0.64 * smoothstep(260.0, 2200.0, dist);
-        slope *= distAtten;
+        // Early-skip fully filtered octaves (huge GPU speedup across Overview/Intercept!)
+        if (w0 > 0.002) {
+          vec2 p0 = r0 * worldXZ;
+          vec3 n0 = seaGradNoiseD(vec2(p0.x * 0.016 - timeSec * 0.17, p0.y * 0.011 + timeSec * 0.06) + vec2(-3.7, 5.2));
+          slope += (transpose(r0) * n0.yz) * (a0 * w0);
+          chopVal += n0.x * 0.38 * w0;
+        }
+        if (w1 > 0.002) {
+          vec2 p1 = r1 * worldXZ;
+          vec3 n1 = seaGradNoiseD(vec2(p1.x * 0.042 + timeSec * 0.30, p1.y * 0.028 - timeSec * 0.13) + vec2(17.3, -9.1));
+          slope += (transpose(r1) * n1.yz) * (a1 * w1);
+          chopVal += n1.x * 0.36 * w1;
+        }
+        if (w2 > 0.002) {
+          vec2 p2 = r2 * worldXZ;
+          vec3 n2 = seaGradNoiseD(vec2(p2.x * 0.105 - timeSec * 0.52, p2.y * 0.072 + timeSec * 0.24) + vec2(-5.4, 21.7));
+          slope += (transpose(r2) * n2.yz) * (a2 * w2);
+          chopVal += n2.x * 0.26 * w2;
+        }
+        if (w3 > 0.002) {
+          vec2 p3 = r3 * worldXZ;
+          vec3 n3 = seaGradNoiseD(vec2(p3.x * 0.260 - timeSec * 0.78, p3.y * 0.180 + timeSec * 0.41) + vec2(3.1, 14.8));
+          slope += (transpose(r3) * n3.yz) * (a3 * w3);
+        }
+        if (w4 > 0.002) {
+          vec2 p4 = r4 * worldXZ;
+          vec3 n4 = seaGradNoiseD(vec2(p4.x * 0.620 - timeSec * 1.18, p4.y * 0.460 + timeSec * 0.62) + vec2(-11.7, 6.4));
+          slope += (transpose(r4) * n4.yz) * (a4 * w4);
+        }
+        if (w5 > 0.002) {
+          vec2 p5 = r0 * worldXZ;
+          vec3 n5 = seaGradNoiseD(vec2(p5.x * 1.480 - timeSec * 1.75, p5.y * 1.160 + timeSec * 0.88) + vec2(8.6, -13.2));
+          slope += (transpose(r0) * n5.yz) * (a5 * w5);
+        }
 
-        chopMask = clamp((n0.x * 0.36 + n1.x * 0.38 + n2.x * 0.26) * 0.5 + 0.5, 0.0, 1.0);
-        roughVar = (1.0 - fBroad) * 0.28 + (1.0 - fMid) * 0.32 + (1.0 - fCap1) * 0.22 + (1.0 - fCap2) * 0.18;
-        return normalize(vec3(macroN.x - slope.x, max(macroN.y, 0.32), macroN.z - slope.y));
+        chopMask = clamp(chopVal * 0.5 + 0.5, 0.0, 1.0);
+        return normalize(vec3(macroN.x - slope.x, max(macroN.y, 0.36), macroN.z - slope.y));
       }
 
       // Exact matched organic island shoreline signed distance (conformal coves, zero circular teeth!)
@@ -1409,7 +1508,7 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       }
 
       // Analytical Kelvin V-wake (+-19.47 deg half angle) + conformal hull SDF waterline foam
-      float evalShipWakeAndFoam(vec2 p, vec4 pose, float halfW, float halfL, float timeSec) {
+      float evalShipWakeAndFoam(vec2 p, vec4 pose, float halfW, float halfL, float timeSec, float footprint) {
         if (pose.w < 0.5) return 0.0;
         vec2 rel = p - pose.xy;
         float c = cos(pose.z);
@@ -1427,9 +1526,10 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         if (behind > 0.0 && behind < 420.0) {
           float spread = halfW * 0.72 + behind * 0.3535; // tan(19.47 deg) = 0.3535
           float armDist = abs(abs(loc.x) - spread);
-          float armWidth = 4.5 + behind * 0.042;
+          float armWidth = max(4.5 + behind * 0.042, footprint * 0.9);
           float arm = exp(-(armDist * armDist) / (armWidth * armWidth));
-          float ripples = 0.55 + 0.45 * sin(behind * 0.32 - timeSec * 3.2 - abs(loc.x) * 0.14);
+          float wRip = smoothstep(0.45, 0.14, 0.075 * footprint);
+          float ripples = 0.55 + 0.45 * wRip * sin(behind * 0.32 - timeSec * 3.2 - abs(loc.x) * 0.14);
           float centerChurn = exp(-(loc.x * loc.x) / max(halfW * halfW * 1.15, 16.0)) * exp(-behind * 0.011);
           float trailFade = exp(-behind * 0.0055) * smoothstep(0.0, 18.0, behind);
           wake = (arm * ripples * 0.65 + centerChurn * 0.52) * trailFade;
@@ -1457,89 +1557,107 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         vec3 viewDir = -V;
         vec2 p = vWorldPos.xz;
 
+        // Exact screen-space world footprint per fragment + conservative distance fallback
+        vec2 ddx = dFdx(vWorldXZ);
+        vec2 ddy = dFdy(vWorldXZ);
+        float footprint = max(max(length(ddx), length(ddy)), dist * 0.0014);
+
         float wSpd = length(uWindXZ);
         vec2 windDir = wSpd > 0.01 ? (uWindXZ / wSpd) : vec2(0.86, -0.51);
 
         float chopMask = 0.0;
-        float roughVar = 0.0;
-        vec3 N = evalOceanMicroNormal(p, normalize(vMacroN), uTime, windDir, dist, chopMask, roughVar);
+        float filteredVar = 0.0;
+        float wMacro = 1.0;
+        vec3 N = evalOceanMicroNormal(p, normalize(vMacroN), uTime, windDir, footprint, chopMask, filteredVar, wMacro);
 
-        float NdotV = max(dot(N, V), 0.002);
+        float NdotV = max(dot(N, V), 0.004);
         float fresnel = seaFresnel(NdotV);
 
-        // Twilight-to-space reflection using exact shared evalAtmosphereWithSun()
+        // Toksvig / normal-variance GGX roughness inflation (silky glitter path, ZERO sparkle aliasing!)
+        float baseRough = 0.125;
+        float sunRough = clamp(sqrt(baseRough * baseRough + filteredVar * 4.2), 0.125, 0.54);
+
+        // Smooth atmospheric sky reflection (NO unfiltered delta sun disc in R -> eliminates 1px sparkle moire!)
         vec3 R = reflect(-V, N);
-        R.y = max(R.y, 0.008);
-        vec3 reflCol = evalAtmosphereWithSun(normalize(R), uCamAlt, uSunDir);
+        R.y = max(R.y, 0.012 + sunRough * 0.045);
+        vec3 reflCol = evalAtmosphere(normalize(R), uCamAlt, uSunDir);
 
-        // Deep marine abyss + subsurface wave crest scatter (strictly linear HDR)
-        float sss = pow(max(dot(V, normalize(-uSunDir + N * 0.42)), 0.0), 3.2) * (0.35 + 0.65 * vSteepness);
-        vec3 deepCol = vec3(0.007, 0.017, 0.032);
-        vec3 subCol  = vec3(0.018, 0.058, 0.072);
-        vec3 waterBody = mix(deepCol, subCol, clamp(sss * 0.55 + chopMask * 0.16, 0.0, 0.72));
+        // Deep North-Atlantic blue-slate abyss + subtle subsurface wave crest scatter
+        float sss = pow(max(dot(V, normalize(-uSunDir + N * 0.42)), 0.0), 3.2) * (0.28 + 0.72 * vSteepness * wMacro);
+        vec3 deepCol = vec3(0.0055, 0.0155, 0.0310);
+        vec3 subCol  = vec3(0.0145, 0.0480, 0.0640);
+        vec3 waterBody = mix(deepCol, subCol, clamp(sss * 0.48 + chopMask * 0.14, 0.0, 0.65));
 
-        vec3 col = mix(waterBody, reflCol, clamp(fresnel * 1.12, 0.02, 0.96));
+        vec3 col = mix(waterBody, reflCol, clamp(fresnel * 1.04, 0.02, 0.90));
 
-        // Crisp GGX solar glitter across capillary ripples (footprint-widened to eliminate distant salt-and-pepper!)
+        // Energy-conserving Toksvig-filtered GGX golden-silver sun-glitter path
         vec3 H = normalize(V + uSunDir);
         float ndh = max(dot(N, H), 0.0);
         float ndl = max(dot(N, uSunDir), 0.0);
-        float sunRough = clamp(0.08 + roughVar * 0.24 + smoothstep(250.0, 2600.0, dist) * 0.14, 0.08, 0.42);
-        float sunSpec = ggxNDF(ndh, sunRough) * fresnel * ndl * 0.085;
-        col += vec3(1.85, 1.05, 0.52) * min(sunSpec, 3.2);
+        float sunCore = ggxNDF(ndh, sunRough) * fresnel * (0.28 + 0.72 * ndl) * 0.145;
+        float sunSheen = ggxNDF(ndh, min(sunRough * 1.85 + 0.12, 0.76)) * fresnel * (0.25 + 0.75 * ndl) * 0.042;
+        col += vec3(1.92, 1.24, 0.70) * min(sunCore, 2.5) + vec3(1.32, 0.88, 0.52) * min(sunSheen, 0.55);
 
-        // Cellular organic foam & wind streaks (breaking crests + impact ring waves + cliff reflection)
-        float foamN1 = seaGradNoiseD(p * 0.085 + windDir * (uTime * 0.35)).x * 0.5 + 0.5;
-        float foamN2 = seaGradNoiseD(p * 0.24 - windDir * (uTime * 0.52) + vec2(9.1, -4.3)).x * 0.5 + 0.5;
-        float lacyFoam = smoothstep(0.34, 0.78, foamN1 * 0.60 + foamN2 * 0.40);
+        // Strictly Nyquist-bandlimited cellular foam (zero high-freq white speckles in Overview!)
+        float wFoam1 = smoothstep(0.45, 0.14, 0.14 * footprint);
+        float wFoam2 = smoothstep(0.45, 0.14, 0.39 * footprint);
+        float foamN1 = wFoam1 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.085 + windDir * (uTime * 0.35)).x * 0.5 + 0.5, wFoam1) : 0.5;
+        float foamN2 = wFoam2 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.24 - windDir * (uTime * 0.52) + vec2(9.1, -4.3)).x * 0.5 + 0.5, wFoam2) : 0.5;
+        float lacyFoam = smoothstep(0.36, 0.78, foamN1 * 0.62 + foamN2 * 0.38);
 
-        float distFoamFade = 1.0 - smoothstep(1400.0, 7200.0, dist);
-        float crestFoam = smoothstep(0.28, 0.68, vSteepness + (1.0 - N.y) * 1.8) * lacyFoam * 0.34 * distFoamFade;
+        float distFoamFade = (1.0 - smoothstep(1100.0, 4800.0, dist)) * smoothstep(14.0, 2.5, footprint);
+        float crestFoam = smoothstep(0.30, 0.70, vSteepness * wMacro + (1.0 - N.y) * 1.7) * lacyFoam * 0.32 * distFoamFade;
 
         // Conformal organic island shoreline surf foam (+ 1.8x boost when blast waves slam into cliffs!)
         float shoreFoam = 0.0;
         if (uShowIslands > 0.5 && dist < 11000.0) {
+          float wLap = smoothstep(0.45, 0.14, 0.065 * footprint);
           for (int i = 0; i < ${MAX_ISLANDS}; ++i) {
             if (uIslandB[i].z > 0.5) {
               float dShore = evalIslandShoreDist(p, uIslandA[i], uIslandB[i]);
-              if (dShore > -20.0 && dShore < 68.0) {
-                float surfBand = smoothstep(58.0, 2.0, dShore) * smoothstep(-16.0, 0.5, dShore);
-                float lapWave = 0.55 + 0.45 * sin(dShore * 0.24 - uTime * 2.35 + foamN1 * 3.8);
-                float lacySurf = smoothstep(0.22, 0.68, lacyFoam + (1.0 - clamp(dShore / 28.0, 0.0, 1.0)) * 0.48);
+              if (dShore > -20.0 && dShore < 64.0) {
+                float surfBand = smoothstep(46.0, 1.5, dShore) * smoothstep(-12.0, 0.5, dShore);
+                float lapWave = 0.56 + 0.44 * wLap * sin(dShore * 0.24 - uTime * 2.35 + foamN1 * 3.8);
+                float lacySurf = smoothstep(0.30, 0.78, lacyFoam + (1.0 - clamp(dShore / 24.0, 0.0, 1.0)) * 0.40);
                 float surgeBoost = 1.0 + vReflBoost * 0.85;
-                shoreFoam = max(shoreFoam, surfBand * lapWave * lacySurf * 0.76 * surgeBoost);
+                shoreFoam = max(shoreFoam, surfBand * lapWave * lacySurf * 0.56 * surgeBoost);
               }
             }
           }
         }
 
         // Admiral Gorshkov frigate + moored target barge Kelvin V-wakes & hull waterline foam
-        float shipWake = evalShipWakeAndFoam(p, uShipPose, 8.6, 62.0, uTime);
-        float bargeWake = evalShipWakeAndFoam(p, uTargetPose, 11.6, 32.0, uTime);
+        float shipWake = evalShipWakeAndFoam(p, uShipPose, 8.6, 62.0, uTime, footprint);
+        float bargeWake = evalShipWakeAndFoam(p, uTargetPose, 11.6, 32.0, uTime, footprint);
         float wakeFoam = max(shipWake, bargeWake * 0.62) * (0.48 + 0.52 * lacyFoam);
 
-        float totalFoam = clamp(crestFoam + shoreFoam + wakeFoam + vBlastFoam * lacyFoam * 0.72, 0.0, 0.92);
-        vec3 foamAlbedo = mix(vec3(0.14, 0.20, 0.26), vec3(0.46, 0.56, 0.66), clamp(ndl * 1.4 + 0.28, 0.0, 1.0));
+        float totalFoam = clamp(crestFoam + shoreFoam + wakeFoam + vBlastFoam * lacyFoam * 0.72, 0.0, 0.90);
+        vec3 foamAlbedo = mix(vec3(0.11, 0.17, 0.23), vec3(0.38, 0.48, 0.58), clamp(ndl * 1.4 + 0.24, 0.0, 1.0));
         col = mix(col, foamAlbedo, totalFoam);
 
         // Up to 6 dynamic HDR rocket plume & blast flash GGX reflections WITH 3D OBB shadows!
+        // Real water is a dark dielectric: reflect blazing rocket flames via tight specular GGX
+        // + subtle subsurface/foam scatter (never a wide muddy orange diffuse oil-spill!).
         for (int i = 0; i < ${MAX_PLUME_LIGHTS}; ++i) {
           vec3 lCol = uPlumeCol[i];
-          if (dot(lCol, lCol) > 0.0008) {
+          float lLum = max(lCol.r, max(lCol.g, lCol.b));
+          if (lLum > 0.025) {
             vec3 lPos = uPlumePos[i];
             vec3 toL = lPos - vWorldPos;
-            float d2 = dot(toL, toL) + 180.0;
+            float d2 = dot(toL, toL) + 120.0;
             float lDist = sqrt(d2);
             vec3 L = toL / lDist;
-            float atten = 1.0 / (1.0 + d2 * 0.000014);
+            float atten = 1.0 / (1.0 + d2 * 0.000068);
             if (atten > 0.004) {
               float shadowVis = rayObbShadow(vWorldPos + vec3(0.0, 0.6, 0.0), lPos, 10.0, uObsCenterYaw, uObsHalfExt, uObsCount, false);
               float lNdl = max(dot(N, L), 0.0);
               vec3 Hl = normalize(L + V);
               float lNdh = max(dot(N, Hl), 0.0);
-              float lRough = clamp(0.14 + roughVar * 0.18 + totalFoam * 0.35, 0.12, 0.62);
-              float lSpec = ggxNDF(lNdh, lRough) * 0.12;
-              col += lCol * atten * shadowVis * (lNdl * (0.09 + totalFoam * 0.22) + min(lSpec, 2.2));
+              float lRough = clamp(sqrt(0.14 * 0.14 + filteredVar * 3.8) + totalFoam * 0.28, 0.14, 0.62);
+              float lSpec = ggxNDF(lNdh, lRough) * (0.04 + 0.96 * fresnel) * 0.14;
+              // Soft HDR shoulder prevents high-intensity Overview rocket torches from washing sea orange
+              vec3 lColSoft = lCol / (1.0 + lLum * 0.22);
+              col += lColSoft * atten * shadowVis * (lNdl * (0.012 + totalFoam * 0.14) + min(lSpec, 1.8));
             }
           }
         }
@@ -1664,10 +1782,10 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
 }
 
 // ============================================================================
-// Smooth Triplanar Wet Basalt Coastal Cliffs + Conformal Animated Surf
-// (96x48 smooth polar heightfields — ZERO flatShading origami cones or white teeth!)
+// Rugged Stratified Dark Wet Volcanic Basalt Coastal Cliffs + Conformal Surf
+// (144x72 sculpted polar heightfields — ZERO tan Play-Doh cones or white teeth!)
 // ============================================================================
-function buildSmoothBasaltIslandGeometry(spec, angSegs = 96, radSegs = 48) {
+function buildSmoothBasaltIslandGeometry(spec, angSegs = 144, radSegs = 72) {
   const ringStride = angSegs + 1;
   const vertCount = (radSegs + 1) * ringStride;
   const positions = new Float32Array(vertCount * 3);
@@ -1678,7 +1796,7 @@ function buildSmoothBasaltIslandGeometry(spec, angSegs = 96, radSegs = 48) {
   const tau = Math.PI * 2;
   const maxRx = spec.rx * 1.44;
   const maxRz = spec.rz * 1.44;
-  const eps = 2.4;
+  const eps = 1.65;
 
   let vp = 0;
   let np = 0;
@@ -1845,7 +1963,7 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
     uObsCount: { value: obsPacked.count },
   };
 
-  // Shared GLSL3 Triplanar Wet Volcanic Basalt Material (zero flatShading!)
+  // Shared GLSL3 Rugged Stratified Dark Wet Volcanic Basalt Material (zero Play-Doh clay!)
   const cliffMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     depthWrite: true,
@@ -1902,28 +2020,120 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
         );
       }
 
-      float rockFbm(vec2 p) {
+      // Craggy C-inf ridged rock fBm (sharp volcanic arêtes & eroded fissures, zero soft clay!)
+      float rockRidgedFbm(vec2 p, float wMid, float wFine) {
         float v = 0.0;
-        float a = 0.52;
-        mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
-        for (int i = 0; i < 4; ++i) {
-          v += a * rockNoise(p);
-          p = rot * p * 2.08 + vec2(3.1, -1.7);
-          a *= 0.48;
+        float n0 = rockNoise(p) * 2.0 - 1.0;
+        float r0 = 1.0 - sqrt(n0 * n0 + 0.014);
+        v += r0 * r0 * 0.54;
+
+        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+        vec2 p1 = rot * p * 2.12 + vec2(3.1, -1.7);
+        float n1 = rockNoise(p1) * 2.0 - 1.0;
+        float r1 = 1.0 - sqrt(n1 * n1 + 0.014);
+        v += mix(0.55, r1 * r1, wMid) * 0.30;
+
+        if (wFine > 0.002) {
+          vec2 p2 = rot * p1 * 2.18 + vec2(-2.4, 4.3);
+          float n2 = rockNoise(p2) * 2.0 - 1.0;
+          float r2 = 1.0 - sqrt(n2 * n2 + 0.016);
+          v += mix(0.55, r2 * r2, wFine) * 0.16;
+        } else {
+          v += 0.55 * 0.16;
         }
         return v;
       }
 
-      // World-space triplanar basalt detail + vertical columnar hexagonal joint striations
-      float sampleTriplanarBasalt(vec3 wp, vec3 wN) {
-        vec3 blend = pow(max(abs(wN), vec3(0.001)), vec3(4.0));
+      // True 3D-consistent vertical Voronoi polygonal basalt columns in world XZ
+      // (ZERO triplanar 45-deg crosshatch, ZERO uniform picket-fence stripes!)
+      // Returns vec2(crackMask [0=deep fracture, 1=column face], cellHeightStep)
+      vec2 voronoiBasaltPrism(vec2 xz) {
+        vec2 ip = floor(xz);
+        vec2 fp = fract(xz);
+        float d1 = 8.0;
+        float d2 = 8.0;
+        float idVal = 0.5;
+        for (int oy = -1; oy <= 1; ++oy) {
+          for (int ox = -1; ox <= 1; ++ox) {
+            ivec2 cell = ivec2(ip) + ivec2(ox, oy);
+            float h1 = rockHash2(cell);
+            float h2 = rockHash2(cell + ivec2(37, 91));
+            vec2 site = vec2(float(ox), float(oy)) + vec2(0.14 + 0.72 * h1, 0.14 + 0.72 * h2);
+            vec2 diff = site - fp;
+            float dist2 = dot(diff, diff);
+            if (dist2 < d1) {
+              d2 = d1;
+              d1 = dist2;
+              idVal = rockHash2(cell + ivec2(113, 19));
+            } else if (dist2 < d2) {
+              d2 = dist2;
+            }
+          }
+        }
+        float edge = sqrt(d2) - sqrt(d1);
+        float crack = smoothstep(0.025, 0.22, edge);
+        return vec2(crack, idVal);
+      }
+
+      // Multi-scale triplanar volcanic basalt heightfield: irregular lava strata +
+      // true 3D Voronoi columnar basalt fractures + craggy angular rock facets
+      // Returns vec3(heightRelief, cavityAO, strataTone)
+      vec3 evalVolcanicBasalt(vec3 wp, vec3 wN, float rockFoot) {
+        vec3 blend = pow(max(abs(wN), vec3(0.001)), vec3(6.0));
         blend /= max(blend.x + blend.y + blend.z, 1e-4);
 
-        // Steep cliff faces get vertical columnar basalt striation scaling (stretched in Y)
-        float sx = rockFbm(vec2(wp.z * 0.068, wp.y * 0.016)) * 0.65 + rockNoise(vec2(wp.z * 0.24, wp.y * 0.06)) * 0.35;
-        float sz = rockFbm(vec2(wp.x * 0.068, wp.y * 0.016)) * 0.65 + rockNoise(vec2(wp.x * 0.24, wp.y * 0.06)) * 0.35;
-        float sy = rockFbm(wp.xz * 0.036) * 0.65 + rockNoise(wp.xz * 0.14) * 0.35;
-        return sx * blend.x + sy * blend.y + sz * blend.z;
+        float wMid  = smoothstep(0.45, 0.14, 0.060 * rockFoot);
+        float wFine = smoothstep(0.45, 0.14, 0.160 * rockFoot);
+        float wCol1 = smoothstep(0.45, 0.14, 0.085 * rockFoot);
+        float wCol2 = smoothstep(0.45, 0.14, 0.220 * rockFoot);
+
+        // 1. Craggy multi-scale angular volcanic rock fractures (triplanar ridged fBm)
+        // Slight anisotropic horizontal strata stretch + crisp vertical fracture detail
+        float rx = rockRidgedFbm(vec2(wp.z * 0.030, wp.y * 0.044) + vec2(4.2, -1.8), wMid, wFine);
+        float rz = rockRidgedFbm(vec2(wp.x * 0.030, wp.y * 0.044) + vec2(-2.9, 6.1), wMid, wFine);
+        float ry = rockRidgedFbm(wp.xz * 0.034 + vec2(1.7, 3.3), wMid, wFine);
+        float crag = rx * blend.x + ry * blend.y + rz * blend.z;
+
+        // Secondary sharp fine rock grain / angular basalt cleavage facets
+        float fineX = rockRidgedFbm(vec2(wp.z * 0.082, wp.y * 0.056) + vec2(-7.1, 2.4), wFine, 0.0);
+        float fineZ = rockRidgedFbm(vec2(wp.x * 0.082, wp.y * 0.056) + vec2(5.3, -4.6), wFine, 0.0);
+        float fineY = rockRidgedFbm(wp.xz * 0.085 + vec2(-3.2, 8.1), wFine, 0.0);
+        float fineCrag = mix(0.55, fineX * blend.x + fineY * blend.y + fineZ * blend.z, wMid);
+
+        // 2. Irregular non-periodic geological lava-flow strata (broken horizontally -> ZERO wedding-cake rings!)
+        float strataWarp = rockNoise(wp.xz * 0.0085 + vec2(2.3, -4.1)) * 28.0 + crag * 12.0;
+        float yTilted = wp.y + wp.x * 0.085 - wp.z * 0.062 + strataWarp;
+        float bedBroad = rockNoise(vec2(yTilted * 0.045, 1.9));
+        float bedMed   = rockNoise(vec2(yTilted * 0.125, 7.3));
+        float bedFine  = mix(0.5, rockNoise(vec2(yTilted * 0.28, 13.1)), wFine);
+        float strataTone = clamp(bedBroad * 0.48 + bedMed * 0.34 + bedFine * 0.18, 0.0, 1.0);
+        // Occasional sharp undercut volcanic strata ledges broken up laterally across cliff buttresses
+        float ledgeRegion = smoothstep(0.28, 0.72, rockNoise(wp.xz * 0.015 + vec2(-5.2, 3.8)));
+        float undercutDist = abs(bedBroad - 0.48) + abs(bedMed - 0.52) * 0.45;
+        float strataCrease = mix(1.0, smoothstep(0.025, 0.15, undercutDist), ledgeRegion * 0.82);
+
+        // 3. True 3D vertical Voronoi basalt prism columns strictly on sheer cliff faces
+        // (avoids cobblestone look on gentle talus slopes while giving crisp vertical joints on steep walls!)
+        vec2 colWarp = vec2(rockNoise(wp.yz * 0.022), rockNoise(wp.xy * 0.022)) * 0.26;
+        vec2 vp1 = wCol1 > 0.002 ? voronoiBasaltPrism(wp.xz * 0.135 + colWarp) : vec2(0.88, 0.5);
+        vec2 vp2 = wCol2 > 0.002 ? voronoiBasaltPrism(wp.xz * 0.310 - colWarp * 1.2 + vec2(11.4, -7.2)) : vec2(0.90, 0.5);
+        float sheerWall = smoothstep(0.32, 0.76, 1.0 - abs(wN.y));
+        float colZone = smoothstep(0.28, 0.74, rockNoise(wp.xz * 0.014 + vec2(wp.y * 0.009, -2.1)));
+        float colMask = sheerWall * (0.28 + 0.72 * colZone);
+        float colCrack = mix(1.0, mix(1.0, vp1.x, wCol1) * mix(1.0, 0.68 + 0.32 * vp2.x, wCol2), colMask);
+        float colFacet = mix(0.5, vp1.y * 0.72 + vp2.y * 0.28, wCol1 * colMask);
+
+        // Combined craggy rock height & deep volumetric fracture cavity AO
+        float heightVal = crag * 0.44 + fineCrag * 0.22 + strataTone * 0.18 + colFacet * 0.09 + colCrack * 0.07;
+        float cavityAO = clamp((0.28 + 0.72 * (crag * 0.68 + fineCrag * 0.32)) * mix(0.34, 1.0, strataCrease) * mix(0.36, 1.0, colCrack), 0.15, 1.0);
+        return vec3(heightVal, cavityAO, strataTone);
+      }
+
+      float rockGgx(float ndh, float rough) {
+        float a = rough * rough;
+        float a2 = a * a;
+        float d = ndh * ndh * (a2 - 1.0) + 1.0;
+        return a2 / max(3.14159265 * d * d, 1e-5);
       }
 
       void main() {
@@ -1932,44 +2142,74 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
         vec3 V = viewVec / max(dist, 0.001);
         vec3 viewDir = -V;
 
+        float rockFoot = max(max(length(dFdx(vWorldPos)), length(dFdy(vWorldPos))), dist * 0.0014);
         vec3 baseN = normalize(vWorldN);
-        float eps = 1.4;
-        float b0 = sampleTriplanarBasalt(vWorldPos, baseN);
-        float bx = sampleTriplanarBasalt(vWorldPos + vec3(eps, 0.0, 0.0), baseN);
-        float by = sampleTriplanarBasalt(vWorldPos + vec3(0.0, eps, 0.0), baseN);
-        float bz = sampleTriplanarBasalt(vWorldPos + vec3(0.0, 0.0, eps), baseN);
-        vec3 grad = vec3(bx - b0, by - b0, bz - b0) / eps;
-        vec3 N = normalize(baseN - grad * 2.15);
 
-        // Wave-height-modulated glossy wet tidal splash zone (zero flat horizontal stripe!)
-        float waveWash = 3.2 * sin(vWorldPos.x * 0.042 + vWorldPos.z * 0.031 + uTime * 1.15) + b0 * 5.2;
-        float wetZone = 1.0 - smoothstep(2.0, 15.5, vWorldPos.y + waveWash);
+        // Band-limited triplanar basalt normal perturbation (crisp dark rock facets, zero shimmer!)
+        float eps = clamp(rockFoot * 0.55, 0.45, 2.8);
+        vec3 b0 = evalVolcanicBasalt(vWorldPos, baseN, rockFoot);
+        float bx = evalVolcanicBasalt(vWorldPos + vec3(eps, 0.0, 0.0), baseN, rockFoot).x;
+        float by = evalVolcanicBasalt(vWorldPos + vec3(0.0, eps, 0.0), baseN, rockFoot).x;
+        float bz = evalVolcanicBasalt(vWorldPos + vec3(0.0, 0.0, eps), baseN, rockFoot).x;
+        vec3 grad = vec3(bx - b0.x, by - b0.x, bz - b0.x) / eps;
+        float bumpScale = mix(4.2, 2.1, smoothstep(1.5, 14.0, rockFoot));
+        vec3 N = normalize(baseN - grad * bumpScale);
 
-        // Dark volcanic basalt base albedo + columnar basalt relief + highland lichen/frost scree
-        vec3 wetBasalt = vec3(0.015, 0.020, 0.028);
-        vec3 dryBasalt = vec3(0.036, 0.044, 0.056) * (0.68 + 0.64 * b0);
-        vec3 mossScree = vec3(0.044, 0.058, 0.046) * (0.74 + 0.52 * b0);
-        vec3 frostCrest = vec3(0.095, 0.112, 0.138);
+        float cavityAO = b0.y;
+        float strataTone = b0.z;
 
-        float mossMask = smoothstep(0.54, 0.78, N.y) * smoothstep(24.0, 85.0, vWorldPos.y) * (1.0 - smoothstep(210.0, 320.0, vWorldPos.y));
-        float crestMask = smoothstep(0.48, 0.74, N.y) * smoothstep(180.0, 305.0, vWorldPos.y);
+        // Dark glossy wet tidal skirt near y = 0..6 m (organically wave-wash modulated, zero hard stripe!)
+        float waveWash = 1.45 * sin(vWorldPos.x * 0.048 + vWorldPos.z * 0.036 + uTime * 1.15) + (b0.x - 0.5) * 3.0;
+        float wetCore = 1.0 - smoothstep(0.4, 5.6, vWorldPos.y + waveWash);
+        float dampSplash = 1.0 - smoothstep(3.2, 10.5, vWorldPos.y + waveWash * 1.1);
+        float wetZone = clamp(wetCore * 0.88 + dampSplash * 0.26, 0.0, 1.0);
 
-        vec3 albedo = mix(dryBasalt, mossScree, mossMask * 0.62);
-        albedo = mix(albedo, frostCrest, crestMask * 0.48);
-        albedo = mix(albedo, wetBasalt, wetZone * 0.72);
+        // Deep cool dark volcanic slate-basalt palette (calibrated under twilight sun -> ZERO tan clay!)
+        vec3 wetObsidian  = vec3(0.0036, 0.0056, 0.0090);
+        vec3 darkBasalt   = vec3(0.0090, 0.0142, 0.0220);
+        vec3 slateBasalt  = vec3(0.0245, 0.0325, 0.0450);
+        vec3 ashStrata    = vec3(0.0355, 0.0435, 0.0560);
+        vec3 darkMoss     = vec3(0.0145, 0.0285, 0.0185); // Muted sub-arctic dark peat-moss
 
-        // Calibrated PBR twilight lighting (key sun + cool twilight sky hemisphere + wet specular)
+        vec3 rockCol = mix(darkBasalt, slateBasalt, smoothstep(0.22, 0.78, b0.x));
+        // Crisp cool mineral strata contrast along fractured lava-flow beds
+        rockCol = mix(rockCol, ashStrata, smoothstep(0.58, 0.88, strataTone) * 0.48);
+
+        // Patchy muted dark Nordic moss strictly on flatter upper basalt shelves (never bright green or tan!)
+        float mossPatch = smoothstep(0.34, 0.70, rockNoise(vWorldPos.xz * 0.022 + vec2(7.1, -3.4)));
+        float ledgeSlope = smoothstep(0.54, 0.78, N.y) * smoothstep(0.46, 0.72, baseN.y);
+        float mossAlt = smoothstep(16.0, 46.0, vWorldPos.y) * (1.0 - smoothstep(165.0, 240.0, vWorldPos.y));
+        float mossMask = ledgeSlope * mossAlt * mossPatch * (1.0 - wetZone);
+
+        // Subtle cool salt-weathered mineral ridge edges near exposed crag crests
+        float ridgeRim = smoothstep(0.58, 0.88, b0.x) * smoothstep(95.0, 220.0, vWorldPos.y) * 0.34;
+
+        vec3 albedo = mix(rockCol, darkMoss, mossMask * 0.72);
+        albedo = mix(albedo, vec3(0.040, 0.049, 0.064), ridgeRim);
+        albedo = mix(albedo, wetObsidian, wetZone * 0.86);
+
+        // Subtle lacy sea-foam lap clinging right at the wet cliff waterline (y = 0..2.0 m)
+        float shoreLap = (1.0 - smoothstep(-0.4, 2.2, vWorldPos.y + waveWash * 0.45))
+                       * smoothstep(0.40, 0.80, rockNoise(vWorldPos.xz * 0.22 + vec2(uTime * 0.25, -uTime * 0.18)));
+        albedo = mix(albedo, vec3(0.16, 0.22, 0.29), shoreLap * 0.38);
+
+        // High-contrast North-Atlantic twilight lighting + deep fracture cavity AO
         float ndl = max(dot(N, uSunDir), 0.0);
-        vec3 sunLight = vec3(1.75, 1.08, 0.64) * ndl;
-        vec3 skyAmb = mix(vec3(0.028, 0.044, 0.068), vec3(0.145, 0.215, 0.325), N.y * 0.5 + 0.5);
-        vec3 col = albedo * (sunLight + skyAmb * 1.45);
+        // Subtle self-shadowing from macro cliff geometry facing away from sun
+        float macroShadow = smoothstep(-0.18, 0.22, dot(baseN, uSunDir));
+        float keyShade = ndl * (0.28 + 0.72 * macroShadow);
+        vec3 sunLight = vec3(1.18, 0.90, 0.68) * keyShade;
+        vec3 skyAmb = mix(vec3(0.016, 0.030, 0.054), vec3(0.132, 0.198, 0.312), N.y * 0.5 + 0.5) * cavityAO;
+        vec3 col = albedo * (sunLight * (0.38 + 0.62 * cavityAO) + skyAmb * 1.28);
 
-        // Glossy wet tidal specular highlight + subtle twilight rim lift on craggy cliff faces
+        // Physically grounded GGX rock/wet-basalt specular (matte dry slate -> cool glossy wet tidal obsidian!)
         vec3 H = normalize(V + uSunDir);
-        float specPow = mix(14.0, 96.0, wetZone);
-        float fresnel = 0.04 + 0.96 * pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 4.5);
-        col += vec3(1.55, 0.98, 0.58) * pow(max(dot(N, H), 0.0), specPow) * ndl * (0.06 + 0.52 * wetZone);
-        col += evalAtmosphere(reflect(-V, N), uCamAlt, uSunDir) * fresnel * (0.14 + 0.48 * wetZone);
+        float ndh = max(dot(N, H), 0.0);
+        float rockRough = mix(0.86, 0.22, wetZone);
+        float fresnel = 0.035 + 0.965 * pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 5.0);
+        float specD = rockGgx(ndh, rockRough);
+        col += vec3(0.96, 0.90, 0.84) * min(specD * keyShade * (0.012 + 0.14 * wetZone), 0.95) * (0.4 + 0.6 * cavityAO);
+        col += evalAtmosphere(reflect(-V, N), uCamAlt, uSunDir) * fresnel * (0.055 + 0.42 * wetZone) * cavityAO;
 
         // Dynamic detonation flash illumination (physically compressed warm orange-amber glint; zero whiteout, zero self-OBB cut!)
         if (uBlastIntensity > 0.01) {
@@ -1981,10 +2221,10 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
           float irrad = rawIrrad / (1.0 + rawIrrad * 0.62);
           float vis = rayObbShadow(vWorldPos + N * 1.4, uBlastPos, 18.0, uObsCenterYaw, uObsHalfExt, uObsCount, true);
           vec3 Hb = normalize(L + V);
-          float bSpec = pow(max(dot(N, Hb), 0.0), specPow) * bNdl * (0.05 + 0.44 * wetZone);
+          float bSpec = min(rockGgx(max(dot(N, Hb), 0.0), rockRough) * bNdl * (0.015 + 0.24 * wetZone), 1.2);
           float bPeak = max(uBlastCol.r, max(uBlastCol.g, max(uBlastCol.b, 1.0)));
           vec3 bWarm = (uBlastCol / bPeak) * vec3(1.15, 0.68, 0.28);
-          col += bWarm * irrad * vis * (albedo * bNdl * 2.4 + bSpec * 0.28);
+          col += bWarm * irrad * vis * (albedo * bNdl * 2.5 * (0.45 + 0.55 * cavityAO) + bSpec * 0.28);
         }
 
         // Exact shared aerial perspective lock
@@ -2070,18 +2310,22 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
         float dist = length(viewVec);
         vec3 viewDir = -viewVec / max(dist, 0.001);
 
-        // Lacy cellular animated breaking surf (smooth edge feathering -> zero polygon teeth!)
-        float n1 = surfNoise(vWorldPos.xz * 0.14 + vec2(uTime * 0.45, -uTime * 0.32));
-        float n2 = surfNoise(vWorldPos.xz * 0.36 - vec2(uTime * 0.72, uTime * 0.58));
-        float lacy = smoothstep(0.28, 0.78, n1 * 0.58 + n2 * 0.42);
-        float wash = 0.55 + 0.45 * sin(vUv.y * 14.0 - uTime * 2.6 + n1 * 3.2);
+        // Footprint-bandlimited lacy cellular breaking surf (organic foam, zero chalky outline!)
+        float surfFoot = max(max(length(dFdx(vWorldPos.xz)), length(dFdy(vWorldPos.xz))), dist * 0.0014);
+        float wS1 = smoothstep(0.45, 0.14, 0.18 * surfFoot);
+        float wS2 = smoothstep(0.45, 0.14, 0.45 * surfFoot);
+        float n1 = mix(0.5, surfNoise(vWorldPos.xz * 0.13 + vec2(uTime * 0.42, -uTime * 0.30)), wS1);
+        float n2 = mix(0.5, surfNoise(vWorldPos.xz * 0.34 - vec2(uTime * 0.68, uTime * 0.54)), wS2);
+        float nBroad = surfNoise(vWorldPos.xz * 0.045 + vec2(-uTime * 0.18, uTime * 0.14));
+        float lacy = smoothstep(0.32, 0.80, n1 * 0.46 + n2 * 0.32 + nBroad * 0.22);
+        float wash = 0.56 + 0.44 * wS1 * sin(vUv.y * 12.0 - uTime * 2.4 + n1 * 3.2);
 
-        float innerFade = smoothstep(0.0, 0.14, vUv.y);
-        float outerFade = pow(max(1.0 - vUv.y, 0.0), 1.55);
-        float distFade = 1.0 - smoothstep(2800.0, 9600.0, dist);
-        float alpha = clamp(innerFade * outerFade * lacy * wash * (0.58 + 0.42 * vSurgeBoost) * distFade, 0.0, 0.84);
+        float innerFade = smoothstep(0.0, 0.16, vUv.y);
+        float outerFade = pow(max(1.0 - vUv.y, 0.0), 2.05);
+        float distFade = 1.0 - smoothstep(1800.0, 6200.0, dist);
+        float alpha = clamp(innerFade * outerFade * lacy * wash * (0.40 + 0.52 * vSurgeBoost) * distFade, 0.0, 0.76);
 
-        vec3 surfCol = mix(vec3(0.36, 0.48, 0.58), vec3(0.66, 0.76, 0.86), clamp(vSurgeBoost * 0.75 + 0.30, 0.0, 1.0));
+        vec3 surfCol = mix(vec3(0.22, 0.31, 0.42), vec3(0.48, 0.58, 0.68), clamp(vSurgeBoost * 0.75 + 0.22, 0.0, 1.0));
         surfCol = evalAerialPerspective(surfCol, viewDir, dist, uCamAlt, uSunDir);
         fragColor = vec4(surfCol, alpha);
       }
@@ -2091,7 +2335,7 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
 
   for (let i = 0; i < islandSpecs.length; ++i) {
     const spec = islandSpecs[i];
-    const geo = buildSmoothBasaltIslandGeometry(spec, 96, 48);
+    const geo = buildSmoothBasaltIslandGeometry(spec, 144, 72);
     disposables.push(geo);
     const mesh = new THREE.Mesh(geo, cliffMat);
     mesh.position.set(spec.x, 0, spec.z);
@@ -2099,7 +2343,7 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
     group.add(mesh);
     meshes.push(mesh);
 
-    const surfGeo = buildConformalSurfCollarGeometry(spec, 96, 5);
+    const surfGeo = buildConformalSurfCollarGeometry(spec, 128, 6);
     disposables.push(surfGeo);
     const surf = new THREE.Mesh(surfGeo, surfMat);
     surf.position.set(spec.x, 0, spec.z);

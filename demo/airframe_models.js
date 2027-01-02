@@ -11,8 +11,8 @@ import {
   bodyRadius,
   outerRadius,
   clamp,
-} from './missile_math.js?v=25';
-import { patriotVisualSpec } from './patriot_sim.js?v=25';
+} from './missile_math.js?v=26';
+import { patriotVisualSpec } from './patriot_sim.js?v=26';
 
 // ============================================================================
 // Deterministic Hash & Value Noise Helpers (Zero Math.random)

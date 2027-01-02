@@ -20,7 +20,7 @@ import {
   oreshnikStageSeparationAge,
   salvoLaunchOffset,
   settingScale,
-} from './missile_math.js?v=25';
+} from './missile_math.js?v=26';
 
 // --- PAC-3 Visual Geometry Spec (1:1 include/apogee/patriot_visual.hpp: 100 tris) ---
 
@@ -184,18 +184,20 @@ export const PATRIOT_CONSTANTS = Object.freeze({
   fixedStepSeconds: 0.025,
   terminalStepSeconds: 0.005,
   maxCatchUpSteps: 32,
-  maxLateralG: 130.0,
-  acmDivertBoostG: 95.0, // PAC-3 solid-propellant forebody ACM lateral divert authority in terminal homing
+  maxLateralG: 56.0,      // Realistic PAC-3 aerodynamic fin-lift authority (NOT 130 G god-mode!)
+  acmDivertBoostG: 12.0,  // Discrete forebody PAC-3 ACM divert squib boost -> 68 G combined envelope!
+  pantsirMaxLateralG: 42.0,
   gravity: 9.81,
-  navGain: 4.0, // Augmented Proportional Navigation / ZEM gain N' = 4.0
+  navGain: 4.1, // Augmented Proportional Navigation / ZEM gain N' = 4.1
   maxTurnRadiansPerStep: 3.0,
   postBurnDragRate: 0.14,
   minCoastSpeed: 120.0,
   overspeedBleed: 350.0,
   sensorEnableSpeed: 350.0,
-  maxObservedAcceleration: 2400.0,
+  maxObservedAcceleration: 520.0,
   h2kContactRadius: 4.5,
   pantsirProximityRadius: 14.0,
+  evasionDetectRadius: 1200.0, // Early Corsairs-style high-G threat evasion detection (~1.3-1.7 s before CPA!)
 });
 
 export function shotVariation(serial, owner, salt) {
@@ -208,8 +210,8 @@ export function shotVariation(serial, owner, salt) {
 
 export function interceptorProfile(patriot) {
   return patriot
-    ? { planningSpeed: 1750, initialSpeed: 95, boostAcceleration: 1050, sustainAcceleration: 250, maxSpeed: 2050 }
-    : { planningSpeed: 1250, initialSpeed: 0, boostAcceleration: 0, sustainAcceleration: 0, maxSpeed: 1250 };
+    ? { planningSpeed: 1340, initialSpeed: 95, boostAcceleration: 650, sustainAcceleration: 245, maxSpeed: 1540 }
+    : { planningSpeed: 1120, initialSpeed: 85, boostAcceleration: 580, sustainAcceleration: 160, maxSpeed: 1280 };
 }
 
 export function patriotMotorActive(age) {
@@ -266,35 +268,39 @@ export function patriotLaunchFanDirection(serial, owner, heading) {
   if (dot(side, side) < 0.001) return dir;
   side = safeNorm3(side, v3(1, 0, 0));
   const up = safeNorm3(cross(dir, side), v3(0, 1, 0));
-  const fanAng = Math.PI * 2 * shotVariation(serial, owner, 0x2c49e10b);
-  const fanSpread = 0.035 + 0.060 * shotVariation(serial, owner, 0x9b51f327);
-  const loftBias = 0.025 + 0.065 * shotVariation(serial, owner, 0x61d24c9a);
+  const laneSlot = ((serial ^ owner) >>> 0) % 3;
+  const fanSign = laneSlot === 0 ? -1 : (laneSlot === 1 ? 1 : (shotVariation(serial, owner, 0x2c49e10b) < 0.5 ? -0.6 : 0.6));
+  const fanSpread = (0.30 + 0.16 * shotVariation(serial, owner, 0x9b51f327)) * fanSign;
+  const loftBias = (laneSlot === 2 ? 0.28 : 0.14) + 0.09 * shotVariation(serial, owner, 0x61d24c9a);
   return safeNorm3(
-    add(add(dir, mul(side, fanSpread * Math.cos(fanAng))), mul(up, fanSpread * Math.sin(fanAng) + loftBias)),
+    add(add(dir, mul(side, fanSpread)), mul(up, loftBias)),
     dir
   );
 }
 
-// Midcourse corridor lofting (smoothly collapses to zero by dist <= 700 m so terminal ZEM achieves < 2.5 m H2K)
+// Midcourse curved pursuit corridor (subtle early midcourse arc collapsing completely by <= 2200 m
+// so full 56-68 G active Ka-band terminal homing chases the weaving Kinzhal cleanly!)
 export function patriotApproachOffset(serial, owner, from, aim, seaFloorY = 0) {
   if (!isFiniteVec3(from) || !isFiniteVec3(aim)) return v3(0, 0, 0);
   const toAim = sub(aim, from);
   const dist = mag(toAim);
-  if (!Number.isFinite(dist) || dist <= 700) return v3(0, 0, 0);
+  if (!Number.isFinite(dist) || dist <= 2200) return v3(0, 0, 0);
   const dir = mul(toAim, 1 / dist);
   let side = cross(dir, v3(0, 1, 0));
   if (dot(side, side) < 0.001) side = cross(dir, v3(1, 0, 0));
   if (dot(side, side) < 0.001) return v3(0, 0, 0);
   side = safeNorm3(side, v3(1, 0, 0));
   const up = safeNorm3(cross(dir, side), v3(0, 1, 0));
-  const u = clamp((dist - 700) / 1400, 0, 1);
+  const u = clamp((dist - 2200) / 1100, 0, 1);
   const env = u * u * (3 - 2 * u);
-  const angle = Math.PI * 2 * shotVariation(serial, owner, 0x91e4a2b7);
-  const magFrac = 0.015 + 0.020 * shotVariation(serial, owner, 0x3c7d8519);
-  const radius = Math.min(75, dist * magFrac) * env;
-  const offset = add(mul(side, radius * Math.cos(angle)), mul(up, radius * Math.sin(angle)));
+  const laneSlot = ((serial ^ owner) >>> 0) % 3;
+  const baseAngles = [-0.22, Math.PI + 0.22, Math.PI * 0.50];
+  const angle = baseAngles[laneSlot] + (shotVariation(serial, owner, 0x91e4a2b7) - 0.5) * 0.40;
+  const magFrac = 0.040 + 0.020 * shotVariation(serial, owner, 0x3c7d8519);
+  const radius = Math.min(120, dist * magFrac) * env;
+  const offset = add(mul(side, radius * Math.cos(angle)), mul(up, radius * Math.sin(angle) * 0.65));
   const safeFloor = Number.isFinite(seaFloorY) ? seaFloorY : 0;
-  const minY = safeFloor + 8;
+  const minY = safeFloor + 36;
   if (aim.y + offset.y < minY) offset.y = Math.max(0, minY - aim.y);
   return offset;
 }
@@ -518,7 +524,8 @@ export function initializePatriot(state, observed) {
   const s = { ...state };
   const launch = isFiniteVec3(s.launch) ? { ...s.launch } : { ...COASTAL_BATTERY_SITE.patriot.padOrigin };
   const obs = isFiniteVec3(observed) ? observed : add(launch, v3(0, 100, 1000));
-  s.patriot = true;
+  const isPatriot = s.samType !== Type.Pantsir;
+  s.patriot = isPatriot;
   s.finished = false;
   s.launch = launch;
   s.position = { ...launch };
@@ -530,12 +537,17 @@ export function initializePatriot(state, observed) {
   bits ^= bits >>> 16;
   const laneOwner = ((s.targetOwner >>> 0) ^ (s.targetShot >>> 0)) >>> 0;
   s.duration = 12 + (6 * ((bits >>> 16) & 65535)) / 65535;
-  s.missSelfDestructDelay = 0.50 + 2.00 * shotVariation(s.serial, laneOwner, 0x51a7c239);
+  s.missSelfDestructDelay = 0.50 + 0.35 * shotVariation(s.serial, laneOwner, 0x51a7c239);
   let latBits = (bits ^ 0xa3429bd1) >>> 0;
   latBits ^= latBits >>> 16; latBits = Math.imul(latBits, 0x7feb352d) >>> 0;
   latBits ^= latBits >>> 15;
-  // Base midcourse radar uplink interval (tightens automatically under Ka-band active terminal lock)
-  s.seekerInterval = 0.04 + (0.09 * (latBits & 65535)) / 65535;
+  // Realistic radar track-update interval + autopilot actuator lag (varies naturally per missile!)
+  s.seekerInterval = 0.044 + (0.036 * (latBits & 65535)) / 65535;
+  s.actuatorLagSec = isPatriot
+    ? (0.056 + 0.022 * shotVariation(s.serial, s.targetOwner >>> 0, 0x99f1))
+    : (0.072 + 0.024 * shotVariation(s.serial, s.targetOwner >>> 0, 0x99f1));
+  s.appliedLateralAccel = v3(0, 0, 0);
+  s.peakLateralG = 0;
   s.seekerTimer = 0;
   s.seekerElapsed = 0;
   s.seekerHasObservation = false;
@@ -561,8 +573,8 @@ export function initializePatriot(state, observed) {
   const cfgAcc = settingScale(s.configuredAcceleration ?? s.configAccel ?? 1);
   s.configuredSpeed = cfgSpd;
   s.configuredAcceleration = cfgAcc;
-  s.speedScale = (0.90 + (0.20 * (bits & 65535)) / 65535) * cfgSpd;
-  s.accelerationScale = (0.88 + (0.24 * (bits >>> 16)) / 65535) * cfgAcc;
+  s.speedScale = (0.94 + (0.12 * (bits & 65535)) / 65535) * cfgSpd;
+  s.accelerationScale = (0.93 + (0.14 * (bits >>> 16)) / 65535) * cfgAcc;
   s.sensorEnableAge = NaN;
   s.minTargetRange = Infinity;
   s.lostTargetTime = 0;
@@ -574,7 +586,7 @@ export function initializePatriot(state, observed) {
   const initHeading = isFiniteVec3(s.launchDirection) ? s.launchDirection : sub(obs, launch);
   const launchDir = patriotLaunchFanDirection(s.serial, laneOwner, initHeading);
   const launchVel = isFiniteVec3(s.launchVelocity) ? s.launchVelocity : v3(0, 0, 0);
-  s.velocity = add(launchVel, mul(launchDir, interceptorProfile(true).initialSpeed * s.speedScale));
+  s.velocity = add(launchVel, mul(launchDir, interceptorProfile(isPatriot).initialSpeed * s.speedScale));
   return s;
 }
 
@@ -590,14 +602,16 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
   i.previousPosition = { ...i.position };
   i.simulationDebt += Math.min(elapsed, 0.5);
   let tracking = Boolean(hasTarget) && i.lostTargetTime <= 0;
-  const prof = interceptorProfile(true);
-  const aMax = PATRIOT_CONSTANTS.maxLateralG * PATRIOT_CONSTANTS.gravity; // 130 G = 1275.3 m/s^2
-  const navGain = PATRIOT_CONSTANTS.navGain; // N' = 4.0
+  const isPatriot = i.patriot !== false;
+  const prof = interceptorProfile(isPatriot);
+  const baseMaxG = isPatriot ? PATRIOT_CONSTANTS.maxLateralG : PATRIOT_CONSTANTS.pantsirMaxLateralG;
+  const acmBonusG = isPatriot ? PATRIOT_CONSTANTS.acmDivertBoostG : 0.0;
+  const navGain = PATRIOT_CONSTANTS.navGain; // N' = 4.1
 
   for (let n = 0; n < PATRIOT_CONSTANTS.maxCatchUpSteps && i.simulationDebt > 1e-6 && i.age < i.duration; ++n) {
-    // Adaptive terminal sub-stepping: 25 ms midcourse -> 5 ms inside 750 m for < 4.5 m Hit-to-Kill precision
+    // Adaptive terminal sub-stepping: 25 ms midcourse -> 5 ms inside 1400 m for crisp curving dogfights
     const estDist = tracking && i.seekerHasObservation ? mag(sub(i.seekerPosition, i.position)) : 9999;
-    const baseStep = estDist < 750 ? PATRIOT_CONSTANTS.terminalStepSeconds : PATRIOT_CONSTANTS.fixedStepSeconds;
+    const baseStep = estDist < 1400 ? PATRIOT_CONSTANTS.terminalStepSeconds : PATRIOT_CONSTANTS.fixedStepSeconds;
     const step = Math.min(baseStep, i.simulationDebt);
     const remaining = Math.max(0, i.simulationDebt - step);
     let observed = isFiniteVec3(i.target) ? i.target : i.position;
@@ -610,11 +624,11 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
         const rawTrue = targetPosFn(currentAge);
         const rawTrueVel = targetVelFn(currentAge);
         const trueDistNow = isFiniteVec3(rawTrue) ? mag(sub(rawTrue, i.position)) : 9999;
-        // AN/MPQ-65 radar uplink (<2200 m) -> active Ka-band seeker lock (<1000 m)
-        const lockBlend = clamp((trueDistNow - 150) / 1450, 0, 1);
+        // AN/MPQ-65 radar uplink (<2400 m) -> active Ka-band seeker lock (<1250 m) with realistic update cadence
+        const lockBlend = clamp((trueDistNow - 220) / 1300, 0, 1);
         const effectiveInterval = i.forceMiss
           ? i.seekerInterval
-          : (0.008 + Math.min(0.035, i.seekerInterval) * lockBlend);
+          : (0.018 + i.seekerInterval * lockBlend);
 
         const measurement = (age) => {
           const pos = targetPosFn(age);
@@ -634,8 +648,8 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
           const tVel = targetVelFn(age);
           const targetSpd = isFiniteVec3(tVel) ? mag(tVel) : 0;
           const vNorm = targetSpd * 0.001;
-          const speedBlur = (0.35 + 2.8 * lockBlend) + targetSpd * (0.00025 + 0.0016 * lockBlend) + 1.4 * vNorm * vNorm * lockBlend;
-          const radius = (0.0022 * distance * (1 + 0.15 * extraSec) + speedBlur) * (i.forceMiss ? 1.8 : lockBlend * lockBlend + 0.015);
+          const speedBlur = (0.25 + 2.2 * lockBlend) + targetSpd * (0.0002 + 0.0014 * lockBlend) + 1.1 * vNorm * vNorm * lockBlend;
+          const radius = (0.0018 * distance * (1 + 0.14 * extraSec) + speedBlur) * (i.forceMiss ? 1.8 : lockBlend * lockBlend + 0.012);
           return add(
             add(pos, mul(lateral, radius * Math.sin(age * 0.7 + phase))),
             mul(up, radius * 0.6 * Math.sin(age * 0.47 - phase))
@@ -652,11 +666,10 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
           const earlier = Math.max(0, currentAge - velSampleDt);
           const sample = currentAge - earlier;
           if (isFiniteVec3(rawTrueVel) && !i.forceMiss) {
-            // Active Doppler seeker velocity with small range-scaled uncertainty
             const measVel = sample > 0.001
               ? mul(sub(i.seekerPosition, measurement(earlier)), 1 / sample)
               : rawTrueVel;
-            const fdBlend = 0.08 * lockBlend;
+            const fdBlend = 0.06 * lockBlend;
             i.seekerVelocity = add(mul(rawTrueVel, 1 - fdBlend), mul(measVel, fdBlend));
           } else if (sample > 0.001) {
             i.seekerVelocity = mul(sub(i.seekerPosition, measurement(earlier)), 1 / sample);
@@ -667,8 +680,8 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
           if (hadPrev && prevInterval > 0.001) {
             let acc = mul(sub(i.seekerVelocity, priorVel), 1 / prevInterval);
             acc = clampMag3(acc, PATRIOT_CONSTANTS.maxObservedAcceleration);
-            // Responsive alpha filter on target maneuver acceleration for APN augmentation
-            i.seekerAcceleration = add(mul(i.seekerAcceleration, 0.22), mul(acc, 0.78));
+            // Realistic target maneuver acceleration tracker filter (finite responsiveness to sudden late jinks!)
+            i.seekerAcceleration = add(mul(i.seekerAcceleration, 0.56), mul(acc, 0.44));
           } else {
             i.seekerAcceleration = v3(0, 0, 0);
           }
@@ -680,16 +693,17 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
         i.seekerElapsed += step;
       }
       targetVelocity = i.seekerVelocity;
-      observed = add(
-        add(i.seekerPosition, mul(targetVelocity, i.seekerElapsed)),
-        mul(i.seekerAcceleration, 0.5 * i.seekerElapsed * i.seekerElapsed)
-      );
+      observed = add(i.seekerPosition, mul(targetVelocity, i.seekerElapsed));
     }
 
     const speed = mag(i.velocity);
     const uVel = safeNorm3(i.velocity, v3(0, 1, 0));
     let tGo = 4.0;
     let aCmd = v3(0, 0, 0);
+
+    // Dynamic-pressure scaled aerodynamic lift (56 G max) + discrete ACM thruster burst (+12 G = 68 G max!)
+    const aeroAuthority = clamp(speed / 720, 0.38, 1.0);
+    const acmReadyNow = isPatriot && (i.age < i.acmActiveUntil || (i.age >= i.acmCooldownUntil && i.acmPulsesFired < 18));
 
     if (tracking) {
       const laneOwner = ((i.targetOwner >>> 0) ^ (i.targetShot >>> 0)) >>> 0;
@@ -701,7 +715,6 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
       const vr = sub(targetVelocity, i.velocity);
       const closing = -dot(rHat, vr);
 
-      // Exact boost-compensated zero-effort travel distance over horizon tau
       const curBaseAcc = i.age < 2.5 ? prof.boostAcceleration : (i.age >= 4.0 && i.age < 5.0 ? prof.sustainAcceleration : 0);
       const curAcc = curBaseAcc * i.accelerationScale;
       const maxSpd = prof.maxSpeed * i.speedScale;
@@ -715,105 +728,107 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
         return dAcc + vEnd * (tau - tMax);
       };
 
-      // Solve boost-compensated intercept time-to-go (3 fast fixed-point iterations)
-      // Midcourse uses pure PN (no premature a_T over-extrapolation); terminal homing (<1.0s)
-      // engages full APN target-acceleration augmentation to nail high-G hooks & evasive jinks!
-      tGo = clamp(distance / Math.max(300, closing > 180 ? closing : speed + mag(targetVelocity) * 0.6), 0.012, 4.0);
-      const termU = clamp((1.15 - tGo) / 0.65, 0, 1);
+      tGo = clamp(distance / Math.max(280, closing > 180 ? closing : speed + mag(targetVelocity) * 0.6), 0.012, 4.0);
+      const termU = clamp((1.15 - tGo) / 0.60, 0, 1);
       const conf = termU * termU * (3 - 2 * termU);
       for (let it = 0; it < 3; ++it) {
-        const accelHorizon = Math.min(tGo, 0.55);
+        const accelHorizon = Math.min(tGo, 0.38);
         const pPred = add(
           add(aimObserved, mul(targetVelocity, tGo)),
-          mul(i.seekerAcceleration, 0.5 * conf * accelHorizon * accelHorizon)
+          mul(i.seekerAcceleration, 0.44 * conf * accelHorizon * accelHorizon)
         );
         const dPred = mag(sub(pPred, i.position));
-        const vAvg = Math.max(250, zeroEffortDist(tGo) / Math.max(0.012, tGo));
+        const vAvg = Math.max(240, zeroEffortDist(tGo) / Math.max(0.012, tGo));
         tGo = clamp(dPred / vAvg, 0.012, 4.0);
       }
 
-      // Exact 3D Zero-Effort-Miss Augmented Proportional Navigation (ZEM-APN):
-      //   pM_ze = p_M + u_v * s_ze(t_go)
-      //   pT_ze = p_T + v_T * t_go + 0.5 * conf * a_T * min(t_go, h_a)^2
-      //   ZEM   = pT_ze - pM_ze,  ZEM_perp = ZEM - (ZEM . u_v) * u_v
-      //   a_cmd = clampMag((N' / t_go^2) * ZEM_perp, a_max)
-      const termU2 = clamp((1.15 - tGo) / 0.65, 0, 1);
+      const termU2 = clamp((1.15 - tGo) / 0.60, 0, 1);
       const conf2 = termU2 * termU2 * (3 - 2 * termU2);
-      const accelHorizon = Math.min(tGo, 0.55);
+      const accelHorizon = Math.min(tGo, 0.38);
       const pTargetZe = add(
         add(aimObserved, mul(targetVelocity, tGo)),
-        mul(i.seekerAcceleration, 0.5 * conf2 * accelHorizon * accelHorizon)
+        mul(i.seekerAcceleration, 0.44 * conf2 * accelHorizon * accelHorizon)
       );
-      pTargetZe.y = Math.max(safeFloor + 5, pTargetZe.y);
+      pTargetZe.y = Math.max(safeFloor + 12, pTargetZe.y);
       const toPred = sub(pTargetZe, i.position);
       const predAlign = dot(safeNorm3(toPred, uVel), uVel);
 
-      if (predAlign > 0.35 && speed > 140) {
+      const effMaxG = baseMaxG * aeroAuthority + (acmReadyNow && tGo < 1.45 ? acmBonusG : 0.0);
+      const effMaxA = effMaxG * PATRIOT_CONSTANTS.gravity;
+
+      if (predAlign > 0.25 && speed > 130) {
         const sZe = zeroEffortDist(tGo);
         const pMissileZe = add(i.position, mul(uVel, sZe));
         const zem = sub(pTargetZe, pMissileZe);
         const zemPerp = sub(zem, mul(uVel, dot(zem, uVel)));
         const invTgo2 = 1 / Math.max(0.000144, tGo * tGo);
-        // Terminal Ka-band + forebody ACM squibs add instantaneous lateral divert authority
-        // above aerodynamic tail-fin lift so PAC-3 nails high-G hooks and >=18 G evasive jinks!
-        const acmTermBlend = clamp((1.15 - tGo) / 0.55, 0, 1);
-        const effMaxA = aMax + PATRIOT_CONSTANTS.acmDivertBoostG * PATRIOT_CONSTANTS.gravity * acmTermBlend;
         aCmd = clampMag3(mul(zemPerp, navGain * invTgo2), effMaxA);
 
         // Sea-floor altitude protection
         const predY = i.position.y + i.velocity.y * 0.2 + 0.5 * aCmd.y * 0.04;
-        if (predY < safeFloor + 5) {
-          aCmd = add(aCmd, v3(0, (safeFloor + 8 - predY) * 20, 0));
+        if (predY < safeFloor + 10) {
+          aCmd = add(aCmd, v3(0, (safeFloor + 14 - predY) * 18, 0));
           aCmd = sub(aCmd, mul(uVel, dot(aCmd, uVel)));
           aCmd = clampMag3(aCmd, effMaxA);
         }
 
-        // Apply pure lateral rotation from aCmd without distorting axial thrust magnitude
-        const aMag = mag(aCmd);
+        // Realistic fin + ACM autopilot actuator lag (produces genuine curving chases and close overshoots!)
+        const lagTau = Math.max(0.015, i.actuatorLagSec || 0.062);
+        const lagAlpha = 1 - Math.exp(-step / lagTau);
+        i.appliedLateralAccel = add(
+          mul(i.appliedLateralAccel || v3(0, 0, 0), 1 - lagAlpha),
+          mul(aCmd, lagAlpha)
+        );
+        let aApplied = sub(i.appliedLateralAccel, mul(uVel, dot(i.appliedLateralAccel, uVel)));
+        aApplied = clampMag3(aApplied, effMaxA);
+        const aMag = mag(aApplied);
+        i.peakLateralG = Math.max(i.peakLateralG || 0, aMag / PATRIOT_CONSTANTS.gravity);
         if (aMag > 1e-4 && speed > 1) {
           const dTheta = Math.min(PATRIOT_CONSTANTS.maxTurnRadiansPerStep * step, (aMag * step) / speed);
-          const aDir = mul(aCmd, 1 / aMag);
+          const aDir = mul(aApplied, 1 / aMag);
           const nextDir = safeNorm3(add(mul(uVel, Math.cos(dTheta)), mul(aDir, Math.sin(dTheta))), uVel);
           i.velocity = mul(nextDir, speed);
         }
       } else {
-        // Initial launch turnover / wide-angle acquisition onto boost-compensated lead point
-        const maxAngle = Math.min(PATRIOT_CONSTANTS.maxTurnRadiansPerStep, aMax / Math.max(speed, 1)) * step;
+        const maxAngle = Math.min(PATRIOT_CONSTANTS.maxTurnRadiansPerStep, effMaxA / Math.max(speed, 1)) * step;
         const nextVel = turnToward(i.velocity, toPred, maxAngle);
         aCmd = mul(sub(nextVel, i.velocity), 1 / Math.max(1e-4, step));
+        i.appliedLateralAccel = aCmd;
+        i.peakLateralG = Math.max(i.peakLateralG || 0, mag(aCmd) / PATRIOT_CONSTANTS.gravity);
         i.velocity = nextVel;
       }
     } else if (!i.targetOwner) {
+      const aMax = baseMaxG * PATRIOT_CONSTANTS.gravity;
       const maxAngle = Math.min(PATRIOT_CONSTANTS.maxTurnRadiansPerStep, aMax / Math.max(speed, 1)) * step;
       i.velocity = turnToward(i.velocity, sub(i.target, i.position), maxAngle);
     }
 
-    // Discrete Terminal PAC-3 Forebody ACM Lateral Divert Squibs (4..18 crisp 30-75 ms pulses!)
+    // Discrete Terminal PAC-3 Forebody ACM Lateral Divert Squibs (crisp 30-75 ms pulses!)
     const aLatMag = mag(aCmd);
     const aLatG = aLatMag / PATRIOT_CONSTANTS.gravity;
     i.commandedLateralG = aLatG;
 
-    if (i.age < i.acmActiveUntil) {
+    if (isPatriot && i.age < i.acmActiveUntil) {
       i.diverting = true;
       i.divertExhaust = mul(i.acmExhaustDir, i.acmStrength);
     } else {
       i.diverting = false;
       i.divertExhaust = v3(0, 0, 0);
       const canFire =
+        isPatriot &&
         tracking &&
         i.age >= 0.35 &&
         i.age >= i.acmCooldownUntil &&
         i.acmPulsesFired < 18 &&
         aLatMag > 1e-3;
       if (canFire) {
-        // Trigger discrete squib pulses in terminal homing (tGo < 1.45 s) or during hard high-G jinks (> 28 G)
-        const terminalWindow = tGo < 1.45;
-        const terminalThreshG = i.acmPulsesFired < 6 ? 4.5 : (i.acmPulsesFired < 12 ? 12.0 : 26.0);
-        const trigger = (terminalWindow && aLatG >= terminalThreshG) || (tGo < 2.2 && aLatG >= 28.0);
+        const terminalWindow = tGo < 1.55;
+        const terminalThreshG = i.acmPulsesFired < 6 ? 6.0 : (i.acmPulsesFired < 12 ? 12.0 : 20.0);
+        const trigger = (terminalWindow && aLatG >= terminalThreshG) || (tGo < 2.35 && aLatG >= 20.0);
         if (trigger) {
-          const strength = clamp(0.38 + (aLatG / 95) * 0.62, 0.38, 1.0);
-          const pulseDur = clamp(0.032 + 0.042 * clamp(aLatG / 100, 0, 1), 0.030, 0.075);
-          const interGap = clamp(0.045 + 0.055 * (1 - clamp(aLatG / 90, 0, 1)), 0.045, 0.115);
+          const strength = clamp(0.42 + (aLatG / 68) * 0.58, 0.42, 1.0);
+          const pulseDur = clamp(0.032 + 0.042 * clamp(aLatG / 68, 0, 1), 0.030, 0.075);
+          const interGap = clamp(0.045 + 0.050 * (1 - clamp(aLatG / 65, 0, 1)), 0.045, 0.105);
           const exhaustDir = safeNorm3(mul(aCmd, -1), v3(1, 0, 0));
           const portIndex = quantizeAcmPort(exhaustDir, i.velocity);
 
@@ -884,8 +899,8 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
         if (Number.isFinite(trueDist)) {
           i.minTargetRange = Math.min(i.minTargetRange, trueDist);
           const rr = dot(sub(actualVel, i.velocity), relTrue);
-          const passedCpa = i.age >= 0.45 && i.minTargetRange < 260 && trueDist > i.minTargetRange + 35 && rr > 0;
-          const passedBehind = i.age >= 1.25 && rr > 0 && dot(relTrue, i.velocity) < 0;
+          const passedCpa = i.age >= 0.45 && i.minTargetRange < 260 && trueDist > i.minTargetRange + 22 && rr > 0;
+          const passedBehind = i.age >= 1.20 && rr > 0 && dot(relTrue, i.velocity) < 0;
           if (passedCpa || passedBehind) {
             i.seekerHasObservation = false;
             i.lostTargetTime = Math.max(i.lostTargetTime, 0.001);
@@ -896,6 +911,8 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
           }
         }
       }
+    } else if (i.lostTargetTime > 0) {
+      i.missCoastTime += step;
     }
   }
 
@@ -954,12 +971,13 @@ export function simulatePatriotIntercept(
   const enableEvasion = opts.enableEvasion !== false;
   const cellIndex = opts.cellIndex ?? opts.canisterIndex ?? 0;
   const salvoIndex = opts.salvoIndex ?? 0;
+  const salvoSeed = (opts.salvoSeed ?? 1) >>> 0;
 
   // Coastal concrete M903 Patriot / Pantsir battery launch site (NOT Russian frigate!)
   const batteryOrigin = isFiniteVec3(defensePos)
     ? v3(defensePos.x, Math.max(COASTAL_BATTERY_SITE.patriot.padTopY, defensePos.y), defensePos.z)
     : { ...(samType === Type.Pantsir ? COASTAL_BATTERY_SITE.pantsir.padOrigin : COASTAL_BATTERY_SITE.patriot.padOrigin) };
-  const safeThreatStart = isFiniteVec3(threatStart) ? { ...threatStart } : v3(0, 18, 3500);
+  const safeThreatStart = isFiniteVec3(threatStart) ? { ...threatStart } : v3(0, 280, 3850);
   const batteryPose = computeBatteryLaunchPose(batteryOrigin, safeThreatStart, cellIndex, samType);
   const launchPos = isFiniteVec3(opts.exactLaunchOrigin) ? { ...opts.exactLaunchOrigin } : batteryPose.canisterOrigin;
 
@@ -967,7 +985,7 @@ export function simulatePatriotIntercept(
     ? threatDur
     : duration(threatType, safeThreatStart, batteryOrigin, threatVar);
 
-  const rippleStep = samType === Type.Pantsir ? 0.32 : 0.38;
+  const rippleStep = samType === Type.Pantsir ? 0.34 : 0.42;
   const launchDelay = Number.isFinite(opts.launchDelay)
     ? Math.max(0.05, opts.launchDelay)
     : (0.25 + Math.max(0, salvoIndex) * rippleStep);
@@ -986,16 +1004,32 @@ export function simulatePatriotIntercept(
     return a1 - a0 > 1e-4 ? mul(sub(nominalPos(a1), nominalPos(a0)), 1 / (a1 - a0)) : v3(0, 0, 0);
   };
 
-  // Pre-launch threat history + dynamic evasion.hpp jink state (>= 18 G lateral weave!)
+  // Pre-launch threat history + Corsairs-style high-G evasion (22-29 G S-turns, corkscrews, late dive-whips!)
   const dt = 0.025;
   const evasionState = createEvasionState();
-  const evasionAccelMps2 = (opts.evasionG ?? 24.0) * PATRIOT_CONSTANTS.gravity; // 24 G default (>= 18 G!)
-  const evasionDetectRadius = opts.evasionRadius ?? 220;
+  const profileRoll = shotVariation(serial, salvoSeed, 0x8f31c205);
+  const archetypeIdx = Number.isInteger(opts.maneuverArchetype)
+    ? ((opts.maneuverArchetype % 3) + 3) % 3
+    : ((salvoIndex + salvoSeed) % 3);
+  const MANEUVER_NAMES = ['S-Turn', 'Corkscrew', 'LateBreak'];
+  const maneuverProfile = MANEUVER_NAMES[archetypeIdx];
+  const defaultEvasionG = archetypeIdx === 2
+    ? (26.2 + 2.4 * profileRoll)
+    : archetypeIdx === 1
+      ? (22.5 + 2.2 * profileRoll)
+      : (22.0 + 2.0 * profileRoll);
+  const evasionAccelMps2 = (opts.evasionG ?? defaultEvasionG) * PATRIOT_CONSTANTS.gravity;
+  const evasionDetectRadius = opts.evasionRadius ?? PATRIOT_CONSTANTS.evasionDetectRadius; // 1,200 m!
+  const whipTriggerDist = 780 + 240 * shotVariation(serial, salvoSeed, 0x44a1);
+
   let evOffset = v3(0, 0, 0);
   let evVel = v3(0, 0, 0);
   let evCmdDir = v3(0, 0, 0);
-  let evRamp = 0;
+  let evBaseDir = null;
+  let evActiveAge = 0;
+  let whipTriggered = false;
   let peakThreatLateralG = 0;
+  let maxEvasionDisplacementM = 0;
   let threatEvadingSteps = 0;
 
   const threatPath = [];
@@ -1013,7 +1047,7 @@ export function simulatePatriotIntercept(
     });
   }
 
-  // Sample threat position/velocity smoothly from recorded threatPath + live current evasion offset
+  // Sample threat position/velocity smoothly from recorded threatPath
   const sampleThreatPathPos = (age) => {
     if (threatPath.length === 0) return nominalPos(age);
     const last = threatPath[threatPath.length - 1];
@@ -1058,8 +1092,9 @@ export function simulatePatriotIntercept(
   const initObs = posFn(launchDelay);
   const sam = initializePatriot({
     serial,
+    samType,
     targetOwner: 2,
-    targetShot: 11,
+    targetShot: 11 + salvoIndex,
     launch: launchPos,
     launchDirection: batteryPose.canisterDir,
     launchVelocity: v3(0, 0, 0),
@@ -1084,6 +1119,7 @@ export function simulatePatriotIntercept(
   let missDistance = Infinity;
   let samEndTime = safeThreatDur;
   let samEndPt = { ...launchPos };
+  let samDone = false;
   let hitThreatVel = nominalVel(safeThreatDur);
   let hitSamVel = { ...sam.velocity };
 
@@ -1096,63 +1132,100 @@ export function simulatePatriotIntercept(
 
     const prevThreat = threatPath[threatPath.length - 1];
     const prevSamPos = { ...sam.position };
+    const samThreatDist = mag(sub(sam.position, prevThreat.pos));
 
-    // 1) Advance incoming threat with evasion.hpp terminal >= 18 G defensive jink weave
+    // 1) Advance incoming threat with early Corsairs-style 22-29 G S-turn / corkscrew / late-break evasion!
     const nomPosNow = nominalPos(tSec);
     const nomVelNow = nominalVel(tSec);
     let stepLateralG = 0;
     let evading = false;
 
-    if (enableEvasion && sam.age >= 0.25) {
+    if (enableEvasion && !samDone && sam.lostTargetTime <= 0 && sam.age >= 0.15) {
       const evInput = {
         time: tPrev,
         position: prevThreat.pos,
         velocity: prevThreat.vel,
         acceleration: evasionAccelMps2,
         waterClearance: Math.max(0, prevThreat.pos.y),
-        waterReserve: 22.0,
-        missileSeed: (0x4a7c9e11 ^ (serial * 2654435761)) >>> 0,
+        waterReserve: 28.0,
+        missileSeed: (0x4a7c9e11 ^ Math.imul(serial, 2654435761)) >>> 0,
       };
       const evRes = evadeSelect(evasionState, evInput, [{
         id: threatId,
         position: sam.position,
         velocity: sam.velocity,
-        radius: evasionDetectRadius,
+        radius: evasionDetectRadius + 700,
       }]);
 
       if (evRes.ready > 0 && dot(evRes.direction, evRes.direction) > 0.5) {
         evading = true;
         threatEvadingSteps += 1;
-        // Smooth jink direction update + sinusoidal terminal weave modulation so APN visibly responds
-        const weavePhase = Math.cos((tSec - launchDelay) * 4.2);
-        const weaveBlend = weavePhase >= -0.25 ? 1.0 : -0.75;
-        const targetDir = mul(evRes.direction, weaveBlend);
-        evCmdDir = safeNorm3(add(mul(evCmdDir, 0.45), mul(targetDir, 0.55)), evRes.direction);
-        evRamp = Math.min(1.0, evRamp + dt / 0.06);
-        // Apply high-G lateral weave acceleration, tapering gracefully only in last 0.08 s of flight
-        const endTaper = clamp((safeThreatDur - tSec) / 0.08, 0, 1);
-        const appliedAccel = evasionAccelMps2 * evRamp * endTaper;
+        evActiveAge += dt;
+        const fwdT = safeNorm3(prevThreat.vel, v3(0, 0, -1));
+        if (!evBaseDir) {
+          evBaseDir = safeNorm3(sub(evRes.direction, mul(fwdT, dot(evRes.direction, fwdT))), evRes.direction);
+        }
+        const baseOrtho = safeNorm3(sub(evBaseDir, mul(fwdT, dot(evBaseDir, fwdT))), evRes.direction);
+        const ortho2 = safeNorm3(cross(fwdT, baseOrtho), v3(0, 1, 0));
+
+        let manDir = baseOrtho;
+        let gScale = 1.0;
+        if (archetypeIdx === 0) {
+          // Bold S-Turn Weave: fluid high-G sweeping S-curve (105..150 m lateral ribbon) clearly visible across the sky!
+          const sWave = Math.cos(evActiveAge * 1.95);
+          const sBank = Math.sign(sWave) * Math.pow(Math.abs(sWave), 0.55);
+          manDir = safeNorm3(add(mul(baseOrtho, sBank * 0.92), mul(ortho2, 0.39 * Math.sin(evActiveAge * 2.1))), baseOrtho);
+        } else if (archetypeIdx === 1) {
+          // Corkscrew Barrel-Roll: sweeping 3D helical ribbon (105..140 m spiral) forcing curving Patriot chase arcs!
+          const spin = evActiveAge * 2.25;
+          manDir = safeNorm3(add(mul(baseOrtho, Math.cos(spin)), mul(ortho2, Math.sin(spin))), baseOrtho);
+        } else {
+          // Aggressive Late Break-Dive Jink: sweeps wide early, then snaps a sustained ~27-30 G orthogonal break-whip
+          // right inside Patriot's finite 56-68 G + actuator-lag envelope!
+          if (!whipTriggered && samThreatDist <= whipTriggerDist) {
+            whipTriggered = true;
+          }
+          if (!whipTriggered) {
+            gScale = 0.80;
+            manDir = safeNorm3(add(mul(baseOrtho, 0.92), mul(ortho2, 0.39)), baseOrtho);
+          } else {
+            gScale = 1.08;
+            manDir = safeNorm3(add(mul(baseOrtho, -0.86), mul(ortho2, -0.51)), mul(baseOrtho, -1));
+          }
+        }
+        if (prevThreat.pos.y < 80 && manDir.y < 0) {
+          manDir = safeNorm3(v3(manDir.x, Math.abs(manDir.y) * 0.62 + 0.38, manDir.z), v3(0, 1, 0));
+        }
+
+        evCmdDir = whipTriggered
+          ? safeNorm3(add(mul(evCmdDir, 0.06), mul(manDir, 0.94)), manDir)
+          : safeNorm3(add(mul(evCmdDir, 0.42), mul(manDir, 0.58)), manDir);
+        const appliedAccel = evasionAccelMps2 * gScale;
         evVel = add(evVel, mul(evCmdDir, appliedAccel * dt));
-        // Clamp lateral velocity & offset smoothly so threat still presses toward coastal battery
-        const maxEvVel = 340;
+        const maxEvVel = 560;
         if (mag(evVel) > maxEvVel) evVel = mul(safeNorm3(evVel), maxEvVel);
         stepLateralG = appliedAccel / PATRIOT_CONSTANTS.gravity;
         peakThreatLateralG = Math.max(peakThreatLateralG, stepLateralG);
-      } else {
-        evRamp = Math.max(0, evRamp - dt / 0.15);
-        evVel = mul(evVel, Math.exp(-1.2 * dt));
       }
       evOffset = add(evOffset, mul(evVel, dt));
-      // Keep evaded threat cleanly above ocean surface
-      const candidateY = nomPosNow.y + evOffset.y;
-      if (candidateY < 14) {
-        evOffset.y = 14 - nomPosNow.y;
-        if (evVel.y < 0) evVel.y = 0;
-      }
+    } else if (enableEvasion) {
+      // Survived past Patriot! Curve gracefully out of the break-turn and plunge straight onto coastal target!
+      const remT = Math.max(0.08, safeThreatDur - tSec);
+      const decay = Math.exp(-dt * (2.8 / Math.min(1.0, remT)));
+      evOffset = mul(evOffset, decay);
+      evVel = mul(evOffset, -2.5 / Math.max(0.16, remT));
+    }
+
+    // Keep evaded threat cleanly above ocean until terminal impact
+    const candidateY = nomPosNow.y + evOffset.y;
+    if (candidateY < 14 && safeThreatDur - tSec > 0.12) {
+      evOffset.y = 14 - nomPosNow.y;
+      if (evVel.y < 0) evVel.y = 0;
     }
 
     const curThreatPos = add(nomPosNow, evOffset);
     const curThreatVel = add(nomVelNow, evVel);
+    maxEvasionDisplacementM = Math.max(maxEvasionDisplacementM, mag(evOffset));
     threatPath.push({
       t: tSec,
       pos: curThreatPos,
@@ -1161,7 +1234,9 @@ export function simulatePatriotIntercept(
       evading,
     });
 
-    // 2) Advance Patriot PAC-3 via 3D ZEM-APN + discrete forebody ACM squibs
+    if (samDone) continue;
+
+    // 2) Advance Patriot PAC-3 / Pantsir via finite-G 3D ZEM-APN + discrete forebody ACM squibs
     advancePatriot(sam, dt, true, tSec, posFn, velFn, 0);
 
     // 3) Swept continuous quadratic CPA check between [prevSamPos->sam.position] and [prevThreat.pos->curThreatPos]
@@ -1208,14 +1283,38 @@ export function simulatePatriotIntercept(
       lateralG: sam.commandedLateralG,
     });
 
-    if (sam.lostTargetTime > 0 && sam.missCoastTime > 0.35) {
+    if (sam.lostTargetTime > 0 && sam.missCoastTime >= (sam.missSelfDestructDelay || 0.55)) {
+      // Patriot overshot & self-destructs midair, while threatPath KEEPS RUNNING all the way to coastal impact!
+      samDone = true;
       samEndTime = tSec;
       samEndPt = { ...sam.position };
       hitThreatVel = { ...curThreatVel };
       hitSamVel = { ...sam.velocity };
-      break;
     }
   }
+
+  // Ensure exact terminal landing sample for breakthrough threats
+  if (!intercepted && threatPath.length > 0) {
+    const lastTP = threatPath[threatPath.length - 1];
+    if (lastTP.t < safeThreatDur - 1e-4) {
+      const endNom = nominalPos(safeThreatDur);
+      const endVel = nominalVel(safeThreatDur);
+      threatPath.push({
+        t: safeThreatDur,
+        pos: add(endNom, mul(evOffset, 0.25)),
+        vel: endVel,
+        lateralG: 0,
+        evading: false,
+      });
+    }
+    if (!samDone) {
+      samEndTime = samPath[samPath.length - 1].t;
+      samEndPt = { ...samPath[samPath.length - 1].pos };
+    }
+  }
+  const breakthroughImpactPos = !intercepted && threatPath.length > 0
+    ? { ...threatPath[threatPath.length - 1].pos }
+    : null;
 
   // Convert ACM pulse ages -> absolute scenario timestamps for VFX consumers
   const acmPulses = sam.acmPulseLog
@@ -1265,6 +1364,10 @@ export function simulatePatriotIntercept(
     acmPulses,
     divertSteps: sam.divertSteps,
     peakThreatLateralG,
+    peakSamLateralG: sam.peakLateralG || 0,
+    maxEvasionDisplacementM,
+    maneuverProfile,
+    breakthroughImpactPos,
     threatEvaded: threatEvadingSteps > 0,
     momentumSum: momentum.momentumSum,
     debrisVelocity: momentum.debrisVelocity,

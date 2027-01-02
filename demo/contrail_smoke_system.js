@@ -181,23 +181,29 @@ export const CONTRAIL_VOL_VS = /* glsl */ `
 in vec3 aSideDir;
 in float aSide;
 in float aAgeNorm;
+in float aAgeSec;
 in float aDistAft;
+in float aArcLen;
 in float aHalfWidth;
 in float aAlt;
 in float aSeed;
 in float aDensity;
 in float aStyle;
+in float aFloorY;
 
 out vec3 vWorldPos;
 out vec3 vSideDir;
 out float vSide;
 out float vAgeNorm;
+out float vAgeSec;
 out float vDistAft;
+out float vArcLen;
 out float vHalfWidth;
 out float vAlt;
 out float vSeed;
 out float vDensity;
 out float vStyle;
+out float vFloorY;
 out float vViewZ;
 
 void main() {
@@ -207,12 +213,15 @@ void main() {
   vSideDir = aSideDir;
   vSide = aSide;
   vAgeNorm = aAgeNorm;
+  vAgeSec = aAgeSec;
   vDistAft = aDistAft;
+  vArcLen = aArcLen;
   vHalfWidth = aHalfWidth;
   vAlt = aAlt;
   vSeed = aSeed;
   vDensity = aDensity;
   vStyle = aStyle;
+  vFloorY = aFloorY;
   vViewZ = max(-vp.z, 0.1);
   gl_Position = projectionMatrix * vp;
 }
@@ -226,12 +235,15 @@ in vec3 vWorldPos;
 in vec3 vSideDir;
 in float vSide;
 in float vAgeNorm;
+in float vAgeSec;
 in float vDistAft;
+in float vArcLen;
 in float vHalfWidth;
 in float vAlt;
 in float vSeed;
 in float vDensity;
 in float vStyle;
+in float vFloorY;
 in float vViewZ;
 
 out vec4 fragColor;
@@ -257,87 +269,130 @@ ${SMOKE_COMMON_GLSL}
 void main() {
   if (vAgeNorm >= 0.995 || vDensity <= 0.001 || vHalfWidth <= 0.01) discard;
 
+  // Hard physical spatial floor confinement (y >= 8.4 m VLS deck, y >= 6.2 m M903 pad).
+  float floorMask = 1.0;
+  if (vFloorY > 1.0) {
+    if (vWorldPos.y < vFloorY) discard;
+    floorMask = smoothstep(vFloorY, vFloorY + max(0.35, vHalfWidth * 0.25), vWorldPos.y);
+  }
+
   float s = clamp(vSide, -1.0, 1.0);
-  float zTube = sqrt(max(1.0 - s * s, 0.0));
-  if (zTube <= 0.001) discard;
+  if (abs(s) >= 0.998) discard;
 
   vec3 viewDir = safeNormalize(uCamPos - vWorldPos, vec3(0.0, 0.0, 1.0));
   vec3 sideVec = safeNormalize(vSideDir, vec3(1.0, 0.0, 0.0));
-  vec3 cylNormal = safeNormalize(sideVec * s + viewDir * zTube, viewDir);
 
-  // Multi-octave 3D periodic curl billow breakup anchored smoothly in drifted smoke world coordinates.
-  float noiseScale = 0.052 / max(pow(max(vHalfWidth, 0.5), 0.32), 0.65);
-  vec3 p0 = vWorldPos * noiseScale + vec3(vSeed * 0.11, -uTime * 0.045, vSeed * 0.17);
-  vec4 n0 = texture(uNoiseTex, p0);
-  vec3 p1 = vWorldPos * (noiseScale * 2.35) + (n0.rgb - 0.5) * 0.52 + vec3(0.19, -uTime * 0.085, 0.61);
-  vec4 n1 = texture(uNoiseTex, p1);
-  vec4 n2 = texture(uNoiseTex, vWorldPos * (noiseScale * 4.8) + (n1.rgb - 0.5) * 0.35);
-  float billow = n0.g * 0.48 + n1.b * 0.34 + n2.a * 0.18;
+  // Dual-band fixed-scale isotropic 3D Worley+FBM cauliflower billows (ZERO UV-shear comb striping!).
+  // Fixed world-space frequency scales eliminate d(1/vHalfWidth)/dx shearing at any range (0..10 km),
+  // while blending smoothly from 5.5 m turbulent puffs near nozzle to 28 m cumulus billows on mature trails!
+  float maturity = smoothstep(0.0, 2.4, vAgeSec);
+  float widthMix = smoothstep(1.4, 7.0, vHalfWidth);
 
-  // Perturb cylindrical normal with 3D turbulence so smoke puffs read crisply in 3D sunlight.
-  vec3 nPerturb = (n0.rgb * 2.0 - 1.0) * 0.38 + (n1.rgb * 2.0 - 1.0) * 0.22;
-  vec3 shadeN = safeNormalize(cylNormal + nPerturb * (0.60 + 0.40 * vAgeNorm), cylNormal);
+  vec3 pFine = vWorldPos * 0.044 + vec3(vSeed * 0.13, -uTime * 0.012, vSeed * 0.19);
+  vec4 nFine = texture(uNoiseTex, pFine);
+  vec3 pMid = vWorldPos * 0.0175 + (nFine.rgb - 0.5) * 0.058 + vec3(0.27, -uTime * 0.008, 0.43);
+  vec4 nMid = texture(uNoiseTex, pMid);
+  vec4 nWide = nMid;
+  if (widthMix > 0.02) {
+    vec3 pWide = vWorldPos * 0.0076 + (nMid.rgb - 0.5) * 0.046 + vec3(0.61, -uTime * 0.004, 0.17);
+    nWide = texture(uNoiseTex, pWide);
+  }
 
-  // Smooth transition from dense low-alt propellant smoke to sunlit ice-crystal contrail above 4.5 km.
+  // High-contrast 3D Worley cauliflower billows (.g) + smooth FBM (.r/.b) for puffy rounded cloud silhouettes.
+  float worleyMacro = mix(nFine.g * 0.58 + nMid.g * 0.42, nMid.g * 0.54 + nWide.g * 0.46, widthMix);
+  float fbmSoft = mix(nFine.r * 0.55 + nMid.b * 0.45, nMid.r * 0.56 + nWide.r * 0.44, widthMix);
+  float macroPuff = clamp((worleyMacro - 0.46) * 2.75 + 0.5, 0.0, 1.0);
+  float detailTurb = clamp((fbmSoft - 0.47) * 2.15 + 0.5, 0.0, 1.0);
+  float billow = clamp(macroPuff * 0.72 + detailTurb * 0.28, 0.0, 1.0);
+
+  // Expressive lateral puff meander & sculpted billowing cauliflower edges (ZERO straight PVC hose!).
+  float meanderSample = mix(nFine.r, nMid.r, widthMix);
+  float puffShift = (meanderSample - 0.5) * mix(0.28, 0.84, maturity);
+  float sTube = s * 1.85 + puffShift;
+  float rTube = abs(sTube);
+  float edgeLobe = (macroPuff - 0.45) * mix(0.64, 1.28, maturity) + (detailTurb - 0.5) * 0.34;
+  float erodedR = rTube - edgeLobe;
+
+  float bodyMask = 1.0 - smoothstep(0.14, 1.08, erodedR);
+  float quadGuard = 1.0 - smoothstep(0.72, 0.995, abs(s));
+  float sCyl = clamp(sTube / 1.18, -1.0, 1.0);
+  float zTube = sqrt(max(1.0 - sCyl * sCyl, 0.0));
+  if (bodyMask * quadGuard <= 0.001) discard;
+
+  // Reconstructed 3D cylindrical + cauliflower puff normal (keeps full 3D volume on paused 90-deg orbit!).
+  vec3 cylNormal = safeNormalize(sideVec * sCyl + viewDir * (zTube + 0.16), viewDir);
+  vec3 nPerturb = mix(nFine.rgb, nMid.rgb, widthMix) * 2.0 - 1.0;
+  vec3 nPerturb2 = mix(nMid.rgb, nWide.rgb, widthMix) * 2.0 - 1.0;
+  vec3 shadeN = safeNormalize(cylNormal + (nPerturb * 0.62 + nPerturb2 * 0.42) * (0.68 + 0.38 * maturity), cylNormal);
+
+  // Smooth transition from low-alt propellant smoke to sunlit ice-crystal contrail above 4.2 km.
   float iceMix = clamp(smoothstep(4200.0, 6200.0, vAlt) + step(2.5, vStyle), 0.0, 1.0);
   bool isColdSteam = vStyle > 1.5 && vStyle < 2.5;
   bool isCruise = vStyle > 0.5 && vStyle < 1.5;
 
-  // Solar directional lighting: bright sunlit top vs cool shadowed atmospheric slate underside.
+  // Solar directional cloud shading: crisp sunlit upper crests vs cool atmospheric slate undersides.
   vec3 sunDir = safeNormalize(uSunDir, vec3(0.46, 0.22, -0.86));
   float ndl = dot(shadeN, sunDir);
-  float topSun = smoothstep(-0.32, 0.82, ndl);
+  float topSun = smoothstep(-0.36, 0.78, ndl);
   float upHem = shadeN.y * 0.5 + 0.5;
   float cosViewSun = dot(-viewDir, sunDir);
-  float gPhase = mix(0.68, 0.78, iceMix);
-  float hgFwd = clamp(hgPhase(cosViewSun, gPhase) * 0.42, 0.0, 0.32);
+  float gPhase = mix(0.66, 0.78, iceMix);
+  float hgFwd = clamp(hgPhase(cosViewSun, gPhase) * 0.44, 0.0, 0.34);
 
-  // Calibrated twilight albedo (strictly neutral-cool smoke, ZERO fluorescent peach saturation!).
+  // Internal puff self-shadowing & sunlit cauliflower crest lift (high 3D cloud relief!).
+  float puffAo = 0.46 + 0.54 * billow;
+  float crestLit = smoothstep(0.28, 0.86, billow) * topSun;
+  float silverRim = pow(max(1.0 - zTube, 0.0), 1.65) * (0.35 + 0.65 * hgFwd) * smoothstep(0.28, 0.75, detailTurb);
+
+  // Calibrated twilight albedo (clean atmospheric smoke, zero fluorescent neon-peach saturation!).
   vec3 sootAlbedo = isColdSteam
-    ? vec3(0.84, 0.87, 0.91)
+    ? vec3(0.88, 0.91, 0.95)
     : (isCruise
-      ? mix(vec3(0.80, 0.83, 0.87), vec3(0.76, 0.81, 0.87), vAgeNorm)
-      : mix(vec3(0.76, 0.74, 0.72), vec3(0.70, 0.74, 0.80), smoothstep(0.05, 0.55, vAgeNorm)));
-  vec3 iceAlbedo = vec3(0.88, 0.92, 0.97);
+      ? mix(vec3(0.83, 0.85, 0.89), vec3(0.79, 0.83, 0.89), vAgeNorm)
+      : mix(vec3(0.82, 0.80, 0.78), vec3(0.75, 0.79, 0.85), smoothstep(0.06, 0.55, vAgeNorm)));
+  vec3 iceAlbedo = vec3(0.91, 0.94, 0.98);
   vec3 albedo = mix(sootAlbedo, iceAlbedo, iceMix);
 
-  // Distinct top/underside contrast while keeping linear smoke radiance strictly <= 0.34!
-  vec3 shadowCol = mix(vec3(0.036, 0.048, 0.074), vec3(0.058, 0.078, 0.115), upHem) * (0.85 + 0.30 * billow);
-  vec3 sunLitCol = uSunColor * (0.14 + 0.15 * topSun + 0.11 * hgFwd) + uAmbientSky * 0.22;
-  vec3 smokeRgb = albedo * (shadowCol + sunLitCol * (0.35 + 0.65 * topSun));
+  vec3 shadowCol = mix(vec3(0.030, 0.042, 0.070), vec3(0.058, 0.080, 0.120), upHem) * puffAo;
+  vec3 sunLitCol = uSunColor * (0.14 + 0.19 * topSun + 0.10 * crestLit + 0.12 * hgFwd + 0.06 * silverRim)
+    + uAmbientSky * (0.20 + 0.08 * upHem);
+  vec3 smokeRgb = albedo * (shadowCol + sunLitCol * (0.26 + 0.74 * topSun) * (0.64 + 0.36 * puffAo));
 
   // Hard photometric cap on solar/ambient smoke: guarantees <= 0.34 linear everywhere > 32 m aft!
   smokeRgb = min(smokeRgb, vec3(0.34));
 
-  // Distance-limited local nozzle firelight (strictly 0.000 beyond 32 m from active burning nozzle).
+  // Strictly local nozzle firelight (< 26 m aft) bridging blazing flame smoothly into sunlit cool smoke!
   vec3 fireLight = vec3(0.0);
-  if (!isColdSteam && vDistAft < 36.0) {
+  if (!isColdSteam && vDistAft < 28.0) {
     for (int i = 0; i < 6; i++) {
       if (i >= uPlumeCount) break;
       float dNoz = length(vWorldPos - uPlumePos[i].xyz);
-      float nearMask = smoothstep(32.0, 3.5, dNoz);
+      float nearMask = smoothstep(24.0, 2.0, dNoz);
       if (nearMask > 0.001) {
-        float atten = exp(-dNoz / 15.0) * nearMask;
-        fireLight += uPlumeCol[i].rgb * atten * (0.24 + 0.34 * zTube * billow);
+        float atten = exp(-dNoz / 9.5) * nearMask;
+        fireLight += uPlumeCol[i].rgb * atten * (0.14 + 0.20 * (0.35 + 0.65 * zTube) * billow);
       }
     }
   }
   vec3 finalRgb = smokeRgb + fireLight * albedo;
 
-  // Super-linear Beer-Lambert dissipation + organic billowing edge distortion + smooth depth contact.
-  float attachFade = smoothstep(0.0, 0.03, vAgeNorm) * smoothstep(0.0, 2.8, vDistAft);
-  float ageFade = pow(max(1.0 - vAgeNorm, 0.0), 1.85);
-  float edgeWarp = abs(s) + (0.52 - billow) * (0.28 + 0.34 * vAgeNorm);
-  float edgeMask = 1.0 - smoothstep(0.42, 0.98, edgeWarp);
-  float edgeFeather = pow(max(zTube, 0.0), 0.95) * edgeMask;
-  float erodeThresh = mix(0.12, 0.54, vAgeNorm);
-  float wispyBreakup = smoothstep(erodeThresh, erodeThresh + 0.44, billow + 0.24 * zTube * (1.0 - vAgeNorm));
+  // Full-flight natural age dissipation + parabolic rounded feather tip (0.000 at vDistAft=0 -> ZERO blunt cut!).
+  float tipCurve = vDistAft - sq(s) * max(vHalfWidth * 3.2, 4.8) + (macroPuff - 0.5) * 2.4;
+  float attachFade = smoothstep(0.0, max(vHalfWidth * 4.8, 11.0), tipCurve)
+    * smoothstep(0.0, 2.4, vDistAft);
+  float startFade = smoothstep(0.0, 2.2, vArcLen);
+  float ageFade = (1.0 - smoothstep(0.35, 1.0, vAgeNorm)) * mix(1.0, 0.58, smoothstep(0.18, 0.92, vAgeNorm));
+  float erodeThresh = mix(0.14, 0.58, smoothstep(0.28, 0.98, vAgeNorm));
+  float wispyBreakup = smoothstep(erodeThresh, erodeThresh + 0.44, billow + 0.20 * zTube * (1.0 - vAgeNorm * 0.7));
+  // Soft puff pinching breaks trails into distinct curling billowing cumulus puffs instead of a uniform hose.
+  float puffString = mix(0.68 + 0.32 * macroPuff, 0.36 + 0.74 * macroPuff, smoothstep(0.10, 0.68, vAgeNorm));
   float softDepth = sampleSoftDepthFade(
     uSceneDepthTex, uHasDepth, uViewport, uCamNear, uCamFar, vViewZ, max(vHalfWidth * 1.35, 1.8)
   );
 
-  float opticalDens = vDensity * attachFade * ageFade * edgeFeather * (0.42 + 0.72 * wispyBreakup) * softDepth;
-  float finalAlpha = (1.0 - exp(-max(opticalDens, 0.0) * 1.85)) * (1.0 - smoothstep(0.92, 1.0, vAgeNorm));
+  float opticalDens = vDensity * attachFade * startFade * ageFade * bodyMask * quadGuard
+    * (0.22 + 0.92 * wispyBreakup) * puffString * floorMask * softDepth;
+  float finalAlpha = (1.0 - exp(-max(opticalDens, 0.0) * 1.92)) * (1.0 - smoothstep(0.92, 1.0, vAgeNorm));
 
   if (finalAlpha < 0.00008) discard;
   fragColor = vec4(finalRgb, finalAlpha);
@@ -347,36 +402,39 @@ void main() {
 // ============================================================================
 // Factory 1: Photometric Wind-Sheared Cylindrical Contrail System
 // ============================================================================
-const MAX_TRAIL_NODES = 128;
+const MAX_TRAIL_NODES = 768;
 
 function resolveTrailStyle(style) {
   if (style && typeof style === 'object') {
     return {
-      baseRadius: Number.isFinite(style.baseRadius) ? style.baseRadius : 0.75,
-      maxLife: Number.isFinite(style.maxLife) ? style.maxLife : 7.0,
-      density: Number.isFinite(style.density) ? style.density : 0.80,
+      baseRadius: Number.isFinite(style.baseRadius) ? style.baseRadius : 0.82,
+      maxLife: Number.isFinite(style.maxLife) ? style.maxLife : 56.0,
+      density: Number.isFinite(style.density) ? style.density : 0.92,
       styleCode: Number.isFinite(style.styleCode) ? style.styleCode : 0,
       floorY: Number.isFinite(style.floorY) ? style.floorY : 0.35,
-      buoyancy: Number.isFinite(style.buoyancy) ? style.buoyancy : 0.95,
+      buoyancy: Number.isFinite(style.buoyancy) ? style.buoyancy : 0.90,
     };
   }
   const key = typeof style === 'string' ? style.toLowerCase() : 'solid';
   if (key === 'cold_steam' || key === 'vls') {
-    return { baseRadius: 0.92, maxLife: 3.4, density: 0.76, styleCode: 2, floorY: 8.4, buoyancy: 2.2 };
+    return { baseRadius: 1.02, maxLife: 36.0, density: 0.86, styleCode: 2, floorY: 8.4, buoyancy: 1.9 };
   }
   if (key === 'patriot' || key === 'pantsir' || key === 'sam') {
-    return { baseRadius: 0.50, maxLife: 5.5, density: 0.74, styleCode: 0, floorY: 0.35, buoyancy: 0.85 };
+    return { baseRadius: 0.62, maxLife: 54.0, density: 0.90, styleCode: 0, floorY: 0.35, buoyancy: 0.85 };
   }
   if (key === 'scramjet' || key === 'zircon' || key === 'kalibr' || key === 'cruise') {
-    return { baseRadius: 0.56, maxLife: 6.2, density: 0.62, styleCode: 1, floorY: 0.35, buoyancy: 0.75 };
+    return { baseRadius: 0.68, maxLife: 56.0, density: 0.84, styleCode: 1, floorY: 0.35, buoyancy: 0.72 };
+  }
+  if (key === 'reentry') {
+    return { baseRadius: 0.95, maxLife: 52.0, density: 0.74, styleCode: 3, floorY: 0.35, buoyancy: 0.35 };
   }
   if (key === 'submunition' || key === 'cluster') {
-    return { baseRadius: 0.28, maxLife: 3.2, density: 0.56, styleCode: 1, floorY: 0.35, buoyancy: 0.45 };
+    return { baseRadius: 0.34, maxLife: 36.0, density: 0.66, styleCode: 1, floorY: 0.35, buoyancy: 0.45 };
   }
   if (key === 'ice' || key === 'stratosphere') {
-    return { baseRadius: 0.88, maxLife: 9.0, density: 0.66, styleCode: 3, floorY: 0.35, buoyancy: 0.40 };
+    return { baseRadius: 0.96, maxLife: 60.0, density: 0.80, styleCode: 3, floorY: 0.35, buoyancy: 0.40 };
   }
-  return { baseRadius: 0.84, maxLife: 7.4, density: 0.84, styleCode: 0, floorY: 0.35, buoyancy: 0.95 };
+  return { baseRadius: 0.86, maxLife: 58.0, density: 0.96, styleCode: 0, floorY: 0.35, buoyancy: 0.92 };
 }
 
 export function createContrailSystem(noise3D, maxTrails = 14) {
@@ -415,47 +473,42 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     },
   });
 
-  // Pre-build shared index buffer for a 128-node ribbon strip.
-  const indices = new Uint16Array((MAX_TRAIL_NODES - 1) * 6);
-  let ip = 0;
-  for (let i = 0; i < MAX_TRAIL_NODES - 1; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    indices[ip++] = a;
-    indices[ip++] = b;
-    indices[ip++] = c;
-    indices[ip++] = b;
-    indices[ip++] = d;
-    indices[ip++] = c;
-  }
-
   function createTrailSlot(slotIdx) {
     const vCount = MAX_TRAIL_NODES * 2;
     const positions = new Float32Array(vCount * 3);
     const sideDirs = new Float32Array(vCount * 3);
     const sides = new Float32Array(vCount);
     const ageNorms = new Float32Array(vCount);
+    const ageSecs = new Float32Array(vCount);
     const distAfts = new Float32Array(vCount);
+    const arcLens = new Float32Array(vCount);
     const halfWidths = new Float32Array(vCount);
     const alts = new Float32Array(vCount);
     const seeds = new Float32Array(vCount);
     const densities = new Float32Array(vCount);
     const styles = new Float32Array(vCount);
+    const floorYs = new Float32Array(vCount);
+    // Per-slot dynamic index buffer: strictly skips any quad spanning a segment break
+    // so NO triangle can EVER bridge disconnected rocket stages / coast phases!
+    const slotIndices = new Uint16Array((MAX_TRAIL_NODES - 1) * 6);
+    const indexAttr = new THREE.BufferAttribute(slotIndices, 1);
+    indexAttr.setUsage(THREE.DynamicDrawUsage);
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('aSideDir', new THREE.BufferAttribute(sideDirs, 3));
     geo.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
     geo.setAttribute('aAgeNorm', new THREE.BufferAttribute(ageNorms, 1));
+    geo.setAttribute('aAgeSec', new THREE.BufferAttribute(ageSecs, 1));
     geo.setAttribute('aDistAft', new THREE.BufferAttribute(distAfts, 1));
+    geo.setAttribute('aArcLen', new THREE.BufferAttribute(arcLens, 1));
     geo.setAttribute('aHalfWidth', new THREE.BufferAttribute(halfWidths, 1));
     geo.setAttribute('aAlt', new THREE.BufferAttribute(alts, 1));
     geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
     geo.setAttribute('aDensity', new THREE.BufferAttribute(densities, 1));
     geo.setAttribute('aStyle', new THREE.BufferAttribute(styles, 1));
-    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.setAttribute('aFloorY', new THREE.BufferAttribute(floorYs, 1));
+    geo.setIndex(indexAttr);
     geo.setDrawRange(0, 0);
 
     const mesh = new THREE.Mesh(geo, sharedMat);
@@ -474,7 +527,9 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
       head: 0,
       nextSegId: 1,
       nodeCounter: 0,
+      segArcLen: 0.0,
       lastTime: 0,
+      lastCallTime: -1e9,
       curX: new Float32Array(MAX_TRAIL_NODES),
       curY: new Float32Array(MAX_TRAIL_NODES),
       curZ: new Float32Array(MAX_TRAIL_NODES),
@@ -483,6 +538,7 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
       tanZ: new Float32Array(MAX_TRAIL_NODES),
       spawnTime: new Float32Array(MAX_TRAIL_NODES),
       age: new Float32Array(MAX_TRAIL_NODES),
+      arcLen: new Float32Array(MAX_TRAIL_NODES),
       alt: new Float32Array(MAX_TRAIL_NODES),
       seed: new Float32Array(MAX_TRAIL_NODES),
       baseRadius: new Float32Array(MAX_TRAIL_NODES),
@@ -492,17 +548,22 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
       floorY: new Float32Array(MAX_TRAIL_NODES),
       buoyancy: new Float32Array(MAX_TRAIL_NODES),
       segId: new Uint32Array(MAX_TRAIL_NODES),
-      // Vertex attribute array views
+      // Vertex & index attribute array views
       positions,
       sideDirs,
       sides,
       ageNorms,
+      ageSecs,
       distAfts,
+      arcLens,
       halfWidths,
       alts,
       seeds,
       densities,
       styles,
+      floorYs,
+      indices: slotIndices,
+      indexAttr,
     };
   }
 
@@ -534,15 +595,16 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     return trails[chosen];
   }
 
-  function pushNode(id, pos, tangent, alt, style, t) {
+  function pushNode(id, pos, tangent, alt, style, t, floorOverride) {
     if (!pos) return;
     const px = Number.isFinite(pos.x) ? pos.x : 0;
     const py = Number.isFinite(pos.y) ? pos.y : 0;
     const pz = Number.isFinite(pos.z) ? pos.z : 0;
     const slot = getSlotForId(id);
     const st = resolveTrailStyle(style);
+    const effFloorY = Number.isFinite(floorOverride) ? Math.max(st.floorY, floorOverride) : st.floorY;
     const now = Number.isFinite(t) ? t : slot.lastTime;
-    const clampedY = Math.max(py, st.floorY);
+    const clampedY = Math.max(py, effFloorY);
 
     let tx = tangent && Number.isFinite(tangent.x) ? tangent.x : 0;
     let ty = tangent && Number.isFinite(tangent.y) ? tangent.y : 1;
@@ -559,21 +621,40 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     }
 
     let segId = slot.nextSegId;
+    let stepDist = 0.0;
     if (slot.count > 0) {
       const newestIdx = (slot.head + slot.count - 1) % MAX_TRAIL_NODES;
       const dx = px - slot.curX[newestIdx];
       const dy = clampedY - slot.curY[newestIdx];
       const dz = pz - slot.curZ[newestIdx];
       const dist = Math.hypot(dx, dy, dz);
-      const minStep = Math.max(1.2, st.baseRadius * 0.85);
-      if (dist < minStep) return;
-      if (dist > 140.0 || now < slot.spawnTime[newestIdx] - 0.05) {
+      const callGap = now - slot.lastCallTime;
+      const backwardTime = now < slot.spawnTime[newestIdx] - 0.05;
+      const styleChanged = st.styleCode !== slot.styleCode[newestIdx];
+
+      // Hard segment break on coast/emission pause (> 0.14 s), spatial jump (> 220 m),
+      // backward time reset, or style discontinuity -> ZERO phantom bridge lines!
+      if (dist > 220.0 || callGap > 0.14 || backwardTime || styleChanged) {
         slot.nextSegId++;
         segId = slot.nextSegId;
+        slot.segArcLen = 0.0;
+        stepDist = 0.0;
       } else {
+        // Smooth adaptive spacing: 768 nodes cover > 26,900 m with ZERO ring-buffer wrap!
+        const baseStep = Math.min(72.0, 3.2 + slot.segArcLen * 0.0055);
+        if (dist < baseStep) {
+          slot.lastCallTime = now;
+          return;
+        }
         segId = slot.segId[newestIdx];
+        stepDist = dist;
       }
+    } else {
+      slot.segArcLen = 0.0;
     }
+
+    slot.lastCallTime = now;
+    slot.segArcLen += stepDist;
 
     let writeIdx;
     if (slot.count < MAX_TRAIL_NODES) {
@@ -585,7 +666,6 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     }
 
     slot.nodeCounter++;
-    // Continuous trail-wide shader seed eliminates per-segment noise-domain stretching!
     const trailShaderSeed = (slot.slotIdx + 1) * 1.37;
     const nodeCurlSeed = (hashSeed(slot.slotIdx + 17, slot.nodeCounter, segId) % 10000) * 0.001;
 
@@ -597,6 +677,7 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     slot.tanZ[writeIdx] = tz;
     slot.spawnTime[writeIdx] = now;
     slot.age[writeIdx] = 0.0;
+    slot.arcLen[writeIdx] = slot.segArcLen;
     slot.alt[writeIdx] = Number.isFinite(alt) ? Math.max(0, alt) : Math.max(0, clampedY);
     slot.seed[writeIdx] = nodeCurlSeed;
     slot.shaderSeed = trailShaderSeed;
@@ -604,7 +685,7 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     slot.maxLife[writeIdx] = st.maxLife;
     slot.density[writeIdx] = st.density;
     slot.styleCode[writeIdx] = st.styleCode;
-    slot.floorY[writeIdx] = st.floorY;
+    slot.floorY[writeIdx] = effFloorY;
     slot.buoyancy[writeIdx] = st.buoyancy;
     slot.segId[writeIdx] = segId;
     slot.lastTime = now;
@@ -630,12 +711,15 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
       const sideDirArr = slot.sideDirs;
       const sideArr = slot.sides;
       const ageNormArr = slot.ageNorms;
+      const ageSecArr = slot.ageSecs;
       const distAftArr = slot.distAfts;
+      const arcLenArr = slot.arcLens;
       const halfWArr = slot.halfWidths;
       const altArr = slot.alts;
       const seedArr = slot.seeds;
       const densArr = slot.densities;
       const styleArr = slot.styles;
+      const floorYArr = slot.floorYs;
 
       // Compute cumulative arc length aft of newest node (index n-1) for nozzle firelight gating.
       let cumDist = 0.0;
@@ -654,7 +738,7 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
 
         if (i < n - 1) {
           if (seg !== prevSeg) {
-            cumDist += 120.0;
+            cumDist += 160.0;
           } else {
             cumDist += Math.hypot(cx - prevX, cy - prevY, cz - prevZ);
           }
@@ -693,17 +777,28 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
             ty = dty / dl;
             tz = dtz / dl;
           }
+        } else if (hasPrev) {
+          const iA = (slot.head + i - 1) % MAX_TRAIL_NODES;
+          const dtx = cx - slot.curX[iA];
+          const dty = cy - slot.curY[iA];
+          const dtz = cz - slot.curZ[iA];
+          const dl = Math.hypot(dtx, dty, dtz);
+          if (dl > 1e-4) {
+            tx = dtx / dl;
+            ty = dty / dl;
+            tz = dtz / dl;
+          }
         }
 
         // Camera-facing ribbon side vector = normalize(cross(tangent, toCamera))
         let vx = _camPos.x - cx;
         let vy = _camPos.y - cy;
         let vz = _camPos.z - cz;
-        const vLen = Math.hypot(vx, vy, vz);
-        if (vLen > 1e-5) {
-          vx /= vLen;
-          vy /= vLen;
-          vz /= vLen;
+        const distToCam = Math.hypot(vx, vy, vz);
+        if (distToCam > 1e-5) {
+          vx /= distToCam;
+          vy /= distToCam;
+          vz /= distToCam;
         } else {
           vx = 0;
           vy = 0;
@@ -715,7 +810,6 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
         let sz = tx * vy - ty * vx;
         let sLen = Math.hypot(sx, sy, sz);
         if (sLen < 1e-4) {
-          // Camera looking directly down tangent axis: build stable orthogonal fallback.
           const rx = Math.abs(ty) < 0.9 ? 0 : 1;
           const ry = Math.abs(ty) < 0.9 ? 1 : 0;
           sx = ty * 0 - tz * ry;
@@ -727,27 +821,40 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
         sy /= sLen;
         sz /= sLen;
 
-        // Controlled physical entrainment expansion (never balloons into a 60%-screen wall!).
+        // Organic turbulent entrainment expansion: narrow behind nozzle (~1.1x fuselage) ->
+        // billowing 4x-9x wide curling smoke puffs as trail matures!
         const age = Math.max(0, slot.age[ringIdx]);
         const maxLife = Math.max(0.5, slot.maxLife[ringIdx]);
         const ageNorm = Math.min(1.0, age / maxLife);
         const r0 = slot.baseRadius[ringIdx];
-        const maxR = Math.max(r0 * 5.2, 6.2);
-        const halfW = Math.min(maxR, r0 * (1.0 + 3.0 * Math.pow(age, 0.62)));
+        const maxR = Math.min(16.5, Math.max(r0 * 11.0, 11.5));
+        let smokeR = Math.min(maxR, r0 * (1.0 + 4.35 * Math.pow(age, 0.56) + 0.16 * age));
 
-        // Collapse bridge quad across segment discontinuities to zero density & zero width.
-        const segBreak = i < n - 1 && slot.segId[(slot.head + i + 1) % MAX_TRAIL_NODES] !== seg;
-        const dens = segBreak ? 0.0 : slot.density[ringIdx];
-        const effHalfW = segBreak ? 0.0 : halfW;
+        // Subtle anti-aliasing floor ONLY at Overview distance (> 240 m) so thin young trails
+        // stay continuous and never break into sub-pixel dotted dashes.
+        if (distToCam > 240.0) {
+          const farBlend = Math.min(1.0, (distToCam - 240.0) / 500.0);
+          const minFarR = Math.min(5.2, distToCam * 0.0021) * farBlend;
+          smokeR = Math.max(smokeR, minFarR);
+        }
 
-        // Clamp lower vertex above physical floor plane (e.g. y >= 8.4 m for VLS cold steam).
+        // Generous 1.85x quad headroom allows billowing cauliflower puffs to protrude organically
+        // inside [-1, 1] without EVER clipping against a straight ribbon border!
+        const quadHalfW = smokeR * 1.85;
+
+        // Per-slot index buffer strictly omits quads across segId breaks; collapse isolated orphan nodes cleanly.
+        const isOrphan = !hasPrev && !hasNext;
+        const dens = isOrphan ? 0.0 : slot.density[ringIdx];
+        const effQuadW = isOrphan ? 0.0 : quadHalfW;
+
+        // Clamp vertices strictly above physical floor plane (y >= 8.4 m VLS / y >= 6.2 m M903).
         const flY = slot.floorY[ringIdx];
-        const lx = cx - sx * effHalfW;
-        const ly = Math.max(flY, cy - sy * effHalfW);
-        const lz = cz - sz * effHalfW;
-        const rx = cx + sx * effHalfW;
-        const ry = Math.max(flY, cy + sy * effHalfW);
-        const rz = cz + sz * effHalfW;
+        const lx = cx - sx * effQuadW;
+        const ly = Math.max(flY, cy - sy * effQuadW);
+        const lz = cz - sz * effQuadW;
+        const rx = cx + sx * effQuadW;
+        const ry = Math.max(flY, cy + sy * effQuadW);
+        const rz = cz + sz * effQuadW;
 
         const v0 = i * 2;
         const v1 = v0 + 1;
@@ -772,10 +879,14 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
         sideArr[v1] = 1.0;
         ageNormArr[v0] = ageNorm;
         ageNormArr[v1] = ageNorm;
+        ageSecArr[v0] = age;
+        ageSecArr[v1] = age;
         distAftArr[v0] = cumDist;
         distAftArr[v1] = cumDist;
-        halfWArr[v0] = halfW;
-        halfWArr[v1] = halfW;
+        arcLenArr[v0] = slot.arcLen[ringIdx];
+        arcLenArr[v1] = slot.arcLen[ringIdx];
+        halfWArr[v0] = smokeR;
+        halfWArr[v1] = smokeR;
         altArr[v0] = slot.alt[ringIdx];
         altArr[v1] = slot.alt[ringIdx];
         seedArr[v0] = slot.shaderSeed || (slot.slotIdx + 1) * 1.37;
@@ -784,19 +895,62 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
         densArr[v1] = dens;
         styleArr[v0] = slot.styleCode[ringIdx];
         styleArr[v1] = slot.styleCode[ringIdx];
+        floorYArr[v0] = flY;
+        floorYArr[v1] = flY;
       }
 
-      slot.geo.attributes.position.needsUpdate = true;
-      slot.geo.attributes.aSideDir.needsUpdate = true;
-      slot.geo.attributes.aSide.needsUpdate = true;
-      slot.geo.attributes.aAgeNorm.needsUpdate = true;
-      slot.geo.attributes.aDistAft.needsUpdate = true;
-      slot.geo.attributes.aHalfWidth.needsUpdate = true;
-      slot.geo.attributes.aAlt.needsUpdate = true;
-      slot.geo.attributes.aSeed.needsUpdate = true;
-      slot.geo.attributes.aDensity.needsUpdate = true;
-      slot.geo.attributes.aStyle.needsUpdate = true;
-      slot.geo.setDrawRange(0, (n - 1) * 6);
+      // Build per-slot triangle indices STRICTLY within matching segId pairs (zero cross-segment bridges!).
+      const idxArr = slot.indices;
+      let idxCount = 0;
+      for (let i = 0; i < n - 1; i++) {
+        const segA = slot.segId[(slot.head + i) % MAX_TRAIL_NODES];
+        const segB = slot.segId[(slot.head + i + 1) % MAX_TRAIL_NODES];
+        if (segA !== segB) continue;
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        idxArr[idxCount++] = a;
+        idxArr[idxCount++] = b;
+        idxArr[idxCount++] = c;
+        idxArr[idxCount++] = b;
+        idxArr[idxCount++] = d;
+        idxArr[idxCount++] = c;
+      }
+
+      if (idxCount === 0) {
+        slot.geo.setDrawRange(0, 0);
+        slot.mesh.visible = false;
+        continue;
+      }
+
+      const vUpload = n * 2;
+      const uploadAttr = (attr, stride) => {
+        if (typeof attr.clearUpdateRanges === 'function') {
+          attr.clearUpdateRanges();
+          attr.addUpdateRange(0, vUpload * stride);
+        }
+        attr.needsUpdate = true;
+      };
+      uploadAttr(slot.geo.attributes.position, 3);
+      uploadAttr(slot.geo.attributes.aSideDir, 3);
+      uploadAttr(slot.geo.attributes.aSide, 1);
+      uploadAttr(slot.geo.attributes.aAgeNorm, 1);
+      uploadAttr(slot.geo.attributes.aAgeSec, 1);
+      uploadAttr(slot.geo.attributes.aDistAft, 1);
+      uploadAttr(slot.geo.attributes.aArcLen, 1);
+      uploadAttr(slot.geo.attributes.aHalfWidth, 1);
+      uploadAttr(slot.geo.attributes.aAlt, 1);
+      uploadAttr(slot.geo.attributes.aSeed, 1);
+      uploadAttr(slot.geo.attributes.aDensity, 1);
+      uploadAttr(slot.geo.attributes.aStyle, 1);
+      uploadAttr(slot.geo.attributes.aFloorY, 1);
+      if (typeof slot.indexAttr.clearUpdateRanges === 'function') {
+        slot.indexAttr.clearUpdateRanges();
+        slot.indexAttr.addUpdateRange(0, idxCount);
+      }
+      slot.indexAttr.needsUpdate = true;
+      slot.geo.setDrawRange(0, idxCount);
       slot.mesh.visible = true;
     }
   }
@@ -844,18 +998,23 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
           slot.age[ringIdx] += safeDt;
           const age = slot.age[ringIdx];
           const alt = slot.alt[ringIdx];
+          const arc = slot.arcLen[ringIdx];
 
           readWindXZ(windFn, alt, tmpWind);
-          const sd = slot.seed[ringIdx];
-          // Deterministic seeded eddy curl turbulence growing smoothly with age.
-          const curlAmp = 0.85 + 1.35 * Math.min(1.0, age * 0.35);
-          const curlX = Math.sin(sd * 17.3 + age * 1.45) * curlAmp;
-          const curlZ = Math.cos(sd * 23.1 - age * 1.25) * curlAmp;
-          const buoy = slot.buoyancy[ringIdx] * Math.exp(-age * 0.42);
+          // Spatially coherent wind-shear eddies along arc length (organic curling trails, never spiky zig-zag!)
+          const p1 = arc * 0.018 + slot.slotIdx * 2.17;
+          const p2 = arc * 0.056 - slot.slotIdx * 1.43;
+          const eddyAmp = (0.70 + 2.20 * Math.min(1.0, age * 0.24)) * Math.exp(-age * 0.035);
+          const curlX = (Math.sin(p1 + age * 0.42) * 0.65 + Math.cos(p2 - age * 0.78) * 0.35) * eddyAmp;
+          const curlZ = (Math.cos(p1 * 0.91 - age * 0.36) * 0.65 + Math.sin(p2 * 1.13 + age * 0.66) * 0.35) * eddyAmp;
+          const curlY = Math.sin(p2 * 0.73 + age * 0.52) * eddyAmp * 0.26;
+          const buoy = slot.buoyancy[ringIdx] * Math.exp(-age * 0.22);
 
-          slot.curX[ringIdx] += (tmpWind[0] + curlX) * safeDt;
-          slot.curY[ringIdx] = Math.max(slot.floorY[ringIdx], slot.curY[ringIdx] + buoy * safeDt);
-          slot.curZ[ringIdx] += (tmpWind[1] + curlZ) * safeDt;
+          // Wind advection scales gently so old trails drift realistically without tearing away from launch ship.
+          const windScale = 0.55 + 0.45 * Math.min(1.0, age * 0.30);
+          slot.curX[ringIdx] += (tmpWind[0] * windScale + curlX) * safeDt;
+          slot.curY[ringIdx] = Math.max(slot.floorY[ringIdx], slot.curY[ringIdx] + (buoy + curlY) * safeDt);
+          slot.curZ[ringIdx] += (tmpWind[1] * windScale + curlZ) * safeDt;
           slot.alt[ringIdx] = Math.max(0.0, slot.curY[ringIdx]);
         }
 
@@ -880,6 +1039,8 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
       const slot = getSlotForId(id);
       slot.count = 0;
       slot.head = 0;
+      slot.segArcLen = 0.0;
+      slot.lastCallTime = -1e9;
       slot.mesh.visible = false;
       slot.geo.setDrawRange(0, 0);
       return;
@@ -887,11 +1048,51 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     for (let i = 0; i < maxTrails; i++) {
       trails[i].count = 0;
       trails[i].head = 0;
+      trails[i].segArcLen = 0.0;
+      trails[i].lastCallTime = -1e9;
       trails[i].key = null;
       trails[i].mesh.visible = false;
       trails[i].geo.setDrawRange(0, 0);
     }
     idMap.clear();
+  }
+
+  function getTrailStats() {
+    const out = [];
+    for (let i = 0; i < maxTrails; i++) {
+      const slot = trails[i];
+      if (slot.count === 0) continue;
+      const oldestIdx = slot.head;
+      const newestIdx = (slot.head + slot.count - 1) % MAX_TRAIL_NODES;
+      let segCount = 1;
+      for (let k = 1; k < slot.count; k++) {
+        const prevSeg = slot.segId[(slot.head + k - 1) % MAX_TRAIL_NODES];
+        const curSeg = slot.segId[(slot.head + k) % MAX_TRAIL_NODES];
+        if (curSeg !== prevSeg) segCount++;
+      }
+      out.push({
+        slotIdx: i,
+        key: slot.key,
+        count: slot.count,
+        head: slot.head,
+        maxNodes: MAX_TRAIL_NODES,
+        segArcLen: Number(slot.segArcLen.toFixed(1)),
+        segments: segCount,
+        oldestAge: Number(slot.age[oldestIdx].toFixed(2)),
+        oldestMaxLife: slot.maxLife[oldestIdx],
+        oldestPos: {
+          x: Number(slot.curX[oldestIdx].toFixed(1)),
+          y: Number(slot.curY[oldestIdx].toFixed(1)),
+          z: Number(slot.curZ[oldestIdx].toFixed(1)),
+        },
+        newestPos: {
+          x: Number(slot.curX[newestIdx].toFixed(1)),
+          y: Number(slot.curY[newestIdx].toFixed(1)),
+          z: Number(slot.curZ[newestIdx].toFixed(1)),
+        },
+      });
+    }
+    return out;
   }
 
   function warmUp(renderer, camera) {
@@ -913,12 +1114,15 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     warmGeo.setAttribute('aSideDir', new THREE.BufferAttribute(new Float32Array(vCount * 3).fill(1), 3));
     warmGeo.setAttribute('aSide', new THREE.BufferAttribute(new Float32Array(vCount), 1));
     warmGeo.setAttribute('aAgeNorm', new THREE.BufferAttribute(new Float32Array(vCount).fill(0.2), 1));
+    warmGeo.setAttribute('aAgeSec', new THREE.BufferAttribute(new Float32Array(vCount).fill(1.5), 1));
     warmGeo.setAttribute('aDistAft', new THREE.BufferAttribute(new Float32Array(vCount).fill(10.0), 1));
+    warmGeo.setAttribute('aArcLen', new THREE.BufferAttribute(new Float32Array(vCount).fill(50.0), 1));
     warmGeo.setAttribute('aHalfWidth', new THREE.BufferAttribute(new Float32Array(vCount).fill(1.0), 1));
     warmGeo.setAttribute('aAlt', new THREE.BufferAttribute(new Float32Array(vCount).fill(100.0), 1));
     warmGeo.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(vCount).fill(0.5), 1));
     warmGeo.setAttribute('aDensity', new THREE.BufferAttribute(new Float32Array(vCount).fill(0.8), 1));
     warmGeo.setAttribute('aStyle', new THREE.BufferAttribute(new Float32Array(vCount), 1));
+    warmGeo.setAttribute('aFloorY', new THREE.BufferAttribute(new Float32Array(vCount).fill(0.35), 1));
 
     const warmMesh = new THREE.Mesh(warmGeo, sharedMat);
     const fwd = new THREE.Vector3();
@@ -950,6 +1154,7 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
     pushNode,
     update,
     updateOrientationOnly,
+    getTrailStats,
     clear,
     warmUp,
     group,

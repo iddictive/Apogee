@@ -15,7 +15,7 @@
 // Zero unseeded Math.random(); zero runtime shader compile stalls via warmUp(renderer, camera).
 
 import * as THREE from 'three';
-import { buildBlueNoise64Texture } from './vfx_post.js?v=25';
+import { buildBlueNoise64Texture } from './vfx_post.js?v=26';
 
 // ============================================================================
 // Deterministic Fallback 3D Noise (only used if caller omits shared 64^3 noise3D)
@@ -354,33 +354,40 @@ void main() {
   if (t1 <= t0 + 1e-4) discard;
 
   bool isScram = uMode > 0.5 && uMode < 1.5;
-  bool isDivert = uMode > 1.5;
+  bool isDivert = uMode > 1.5 && uMode < 2.5;
+  bool isCruise = uMode > 2.5;
 
   // Unified altitude under-expansion [0..1]: crisp sea-level jet -> wide stratospheric vacuum bell at >= 2.5 km.
-  float underExpand = isDivert ? 0.0 : clamp(uUnderExpand, 0.0, 1.0);
+  float underExpand = (isDivert || isCruise) ? 0.0 : clamp(uUnderExpand, 0.0, 1.0);
   float machVal = max(uMach, 0.55);
-  float machFactor = isDivert ? 1.0 : smoothstep(0.70, 1.25, machVal);
+  float machFactor = isDivert ? 1.0 : (isCruise ? smoothstep(0.45, 0.95, machVal) * 0.72 : smoothstep(0.70, 1.25, machVal));
 
   // Standing shock-cell frequency stretches and diffuses smoothly as the nozzle becomes under-expanded aloft.
   float baseFreq = isDivert
     ? 4.2
-    : mix(8.8, 6.8, clamp((machVal - 1.0) / 4.5, 0.0, 1.0));
+    : (isCruise ? 6.4 : mix(8.8, 6.8, clamp((machVal - 1.0) / 4.5, 0.0, 1.0)));
   float shockFreq = baseFreq * mix(1.0, 0.50, underExpand);
-  float diamondVis = isDivert ? 1.0 : (1.0 - smoothstep(0.18, 0.72, underExpand));
+  float diamondVis = isDivert ? 1.0 : (isCruise ? 0.55 : (1.0 - smoothstep(0.18, 0.72, underExpand)));
 
   float flowSpeed = isDivert ? 3.0 : (2.2 + 0.65 * clamp(machVal - 1.0, 0.0, 5.0));
   float advPhase = mod(uTime * flowSpeed + uSeed * 7.13, 64.0);
 
   // Propellant-calibrated linear HDR spectral palettes (bloom threshold = 1.25).
   vec3 outerCol = isDivert
-    ? vec3(1.15, 0.40, 0.06)
-    : (isScram ? vec3(0.16, 0.36, 1.12) : vec3(0.76, 0.13, 0.018));
+    ? vec3(1.25, 0.44, 0.07)
+    : (isScram
+      ? vec3(0.22, 0.48, 1.38)
+      : (isCruise ? vec3(0.92, 0.22, 0.025) : vec3(0.92, 0.18, 0.022)));
   vec3 midCol = isDivert
-    ? vec3(2.30, 1.36, 0.46)
-    : (isScram ? vec3(0.46, 1.02, 2.35) : vec3(1.85, 0.68, 0.10));
+    ? vec3(2.55, 1.52, 0.52)
+    : (isScram
+      ? vec3(0.62, 1.25, 2.85)
+      : (isCruise ? vec3(2.25, 0.88, 0.14) : vec3(2.25, 0.84, 0.14)));
   vec3 hotCol = isDivert
-    ? vec3(4.35, 3.65, 2.45)
-    : (isScram ? vec3(2.90, 3.35, 4.65) : vec3(4.55, 3.75, 2.45));
+    ? vec3(4.65, 3.90, 2.65)
+    : (isScram
+      ? vec3(3.60, 4.10, 5.40)
+      : (isCruise ? vec3(4.60, 3.45, 1.65) : vec3(5.25, 4.35, 2.85)));
   // Stratospheric vacuum plume outer ionized bell veil (translucent lavender-violet-peach).
   vec3 stratVeilCol = isScram
     ? vec3(0.50, 0.76, 1.92)
@@ -822,6 +829,428 @@ void main() {
 `;
 
 // ============================================================================
+// 4. Full-Resolution HDR Rocket Motor Torch & Nozzle Flare (Pass 3c -> hdrRT)
+// ============================================================================
+// Eliminates sub-pixel half-res volRT melting in Overview/Intercept while leaving
+// up-close Follow/Launch Mach diamonds crisp & unobstructed. Reads sceneRT.depthTexture
+// cleanly for exact occlusion behind frigate, cliffs, and terrain.
+export const PLUME_TORCH_VS = /* glsl */ `
+in vec4 aOriginRad; // xyz = nozzle world origin, w = physical nozzle radius (scaled)
+in vec4 aAxisLen;   // xyz = slipstream forward axis (exhaust flows -axis), w = physical plume length (scaled)
+in vec4 aParams;    // x = throttle, y = mode (0=solid,1=scram,2=acm,3=cruise), z = underExpand, w = seed
+in vec4 aBend;      // xyz = world-space parabolic tail-tip wake bend offset (meters), w = unused
+
+out vec2 vLocal;     // x in [-1, 1] across flame width, y in [0, 1] nozzle -> tail tip
+out float vViewZ;
+out float vFarWeight;
+out float vThrottle;
+out float vMode;
+out float vUnderExpand;
+out float vSeed;
+out float vEndOn;
+
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamForward;
+uniform float uTanHalfFov;
+
+void main() {
+  float throttle = aParams.x;
+  if (throttle <= 0.005) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vLocal = vec2(0.0);
+    vViewZ = 1.0;
+    vFarWeight = 0.0;
+    vThrottle = 0.0;
+    vMode = 0.0;
+    vUnderExpand = 0.0;
+    vSeed = 0.0;
+    vEndOn = 0.0;
+    return;
+  }
+
+  vec3 origin = aOriginRad.xyz;
+  float nozR = max(aOriginRad.w, 0.14);
+  vec3 fwdAxis = normalize(aAxisLen.xyz);
+  vec3 tailDir = -fwdAxis;
+  float physLen = max(aAxisLen.w, 1.5);
+  float mode = aParams.y;
+  float underExpand = clamp(aParams.z, 0.0, 1.0);
+
+  bool isDivert = mode > 1.5 && mode < 2.5;
+  bool isCruise = mode > 2.5;
+
+  vec3 toCam = uCamPos - origin;
+  float dist = max(length(toCam), 1.0);
+  vec3 viewDir = toCam / dist;
+
+  // Smooth transition: tight recessed nozzle ember up close (< 70 m) ->
+  // sleek, physically scaled rocket lance & incandescent pinpoint spark at Overview / long range.
+  float farWeight = isDivert
+    ? smoothstep(55.0, 260.0, dist) * 0.42
+    : smoothstep(42.0, 220.0, dist);
+
+  // Strictly bounded far-field visibility:
+  // - Flame length stays strictly physical (NEVER scaled linearly with worldHalfH!)
+  // - Flame radius stays strictly capped so zooming far out yields a crisp incandescent pinpoint spark.
+  float worldHalfH = dist * max(uTanHalfFov, 0.15);
+
+  float closeW = nozR * (isDivert ? 1.0 : 1.18);
+  float closeL = nozR * (isDivert ? 2.0 : 2.5);
+  float farW = isDivert
+    ? min(max(nozR * 1.25, worldHalfH * 0.0022), nozR * 2.4)
+    : (isCruise
+      ? min(max(nozR * 1.35, worldHalfH * 0.0032), nozR * 3.2)
+      : min(max(nozR * 1.65, worldHalfH * 0.0042), nozR * 4.2));
+  float farL = isDivert
+    ? min(physLen * 1.10, physLen + 4.0)
+    : (isCruise
+      ? min(physLen * 1.12, physLen + 8.0)
+      : min(physLen * 1.22, physLen + 14.0));
+
+  float halfW = mix(closeW, farW, farWeight);
+  float totalLen = mix(closeL, farL, farWeight);
+  float leadBack = halfW * 0.68; // slight forward pad so circular nozzle flare sits centered on nozzle lip
+
+  // Camera-facing ribbon aligned along curved exhaust slipstream, with smooth head-on/tail-on fallback.
+  vec3 sideVec = cross(viewDir, tailDir);
+  float sideLen = length(sideVec);
+  float endOn = 1.0 - smoothstep(0.08, 0.34, sideLen);
+  if (sideLen > 1e-4) {
+    sideVec /= sideLen;
+  } else {
+    sideVec = uCamRight;
+  }
+
+  // When looking nearly straight down the exhaust nozzle, blend to billboard flare so it never thins to a line.
+  vec3 upBillboard = cross(sideVec, viewDir);
+  float uCoord = position.y * 0.5 + 0.5; // 0 = nozzle front edge, 1 = downstream tail tip
+  float sCoord = position.x;             // [-1, 1] across width
+
+  vec3 alongVec = mix(tailDir, upBillboard, endOn * 0.85);
+  float effLen = mix(totalLen, halfW * 2.1, endOn * 0.75);
+  float effLead = mix(leadBack, halfW * 1.05, endOn * 0.75);
+
+  // Parabolic aerodynamic slipstream bend: throat stays locked to origin (uTail = 0),
+  // while downstream flame tail flows smoothly along the real curved flight wake!
+  float u0 = mix(0.11, 0.50, endOn * 0.75);
+  float uTail = clamp((uCoord - u0) / max(1.0 - u0, 0.05), 0.0, 1.0);
+  float bendLenRatio = clamp(effLen / max(physLen, 1.5), 0.0, 1.25);
+  vec3 bendTip = aBend.xyz * (bendLenRatio * (1.0 - endOn * 0.78));
+
+  vec3 spinePos = origin
+    + alongVec * (uCoord * (effLen + effLead) - effLead)
+    + bendTip * (uTail * uTail);
+
+  vec3 localTail = alongVec * max(effLen, 0.25) + bendTip * (2.0 * uTail);
+  vec3 localSide = cross(viewDir, localTail);
+  float localSideLen = length(localSide);
+  vec3 ribbonSide = localSideLen > 1e-4 ? (localSide / localSideLen) : sideVec;
+
+  vec3 worldPos = spinePos + ribbonSide * (sCoord * halfW);
+
+  vec4 vp = viewMatrix * vec4(worldPos, 1.0);
+  // Bias occlusion depth slightly toward camera by ~1.8 * nozzleR so the missile's own tail never self-clips its torch.
+  float centerDepth = dot(origin - uCamPos, uCamForward);
+  float fragDepth = max(-vp.z, 0.1);
+  vViewZ = max(0.1, min(fragDepth, centerDepth) - max(nozR * 1.85, 0.75));
+
+  vLocal = vec2(sCoord, uCoord);
+  vFarWeight = farWeight;
+  vThrottle = throttle;
+  vMode = mode;
+  vUnderExpand = underExpand;
+  vSeed = aParams.w;
+  vEndOn = endOn;
+
+  gl_Position = projectionMatrix * vp;
+}
+`;
+
+export const PLUME_TORCH_FS = /* glsl */ `
+precision highp float;
+
+in vec2 vLocal;
+in float vViewZ;
+in float vFarWeight;
+in float vThrottle;
+in float vMode;
+in float vUnderExpand;
+in float vSeed;
+in float vEndOn;
+
+out vec4 fragColor;
+
+uniform sampler2D uSceneDepthTex;
+uniform float uHasDepth;
+uniform vec2 uViewport;
+uniform float uCamNear;
+uniform float uCamFar;
+uniform float uTime;
+
+${VOLUME_COMMON_GLSL}
+
+void main() {
+  if (vThrottle <= 0.005) discard;
+
+  // Exact hardware depth occlusion against frigate, cliffs, islands & terrain (zero feedback loop on hdrRT!).
+  float depthVis = 1.0;
+  if (uHasDepth > 0.5) {
+    vec2 uv = gl_FragCoord.xy / max(uViewport, vec2(1.0));
+    float hwD = texture(uSceneDepthTex, uv).r;
+    if (hwD < 0.99999) {
+      float sceneLinZ = linearizeHwDepth(hwD, uCamNear, uCamFar);
+      depthVis = smoothstep(-2.5, 4.5, sceneLinZ - vViewZ);
+      if (depthVis <= 0.001) discard;
+    }
+  }
+
+  bool isScram = vMode > 0.5 && vMode < 1.5;
+  bool isDivert = vMode > 1.5 && vMode < 2.5;
+  bool isCruise = vMode > 2.5;
+
+  float s = vLocal.x; // [-1, 1] across width
+  float u = vLocal.y; // [0, 1] from nozzle front pad to tail tip
+
+  // Nozzle throat sits near u0 (accounting for leadBack pad)
+  float u0 = mix(0.11, 0.50, vEndOn * 0.75);
+  float uTail = clamp((u - u0) / max(1.0 - u0, 0.05), 0.0, 1.0);
+  float preMask = smoothstep(0.0, u0 + 0.02, u);
+
+  // High-frequency deterministic combustion flicker & supersonic shock pulse (zero Math.random!)
+  float tPhase = uTime * 22.0 + vSeed * 13.7;
+  float flicker = 0.90 + 0.10 * sin(tPhase) * cos(tPhase * 0.63 + 1.4);
+  float shockWave = 0.84 + 0.16 * sin(uTail * 28.0 - uTime * 34.0 + vSeed * 5.0);
+  float turbEdge = 0.05 * sin(uTail * 19.0 - uTime * 26.0 + vSeed * 9.1)
+    + 0.035 * cos(uTail * 37.0 - uTime * 41.0 + s * 3.0);
+
+  // Sleek tapered rocket flame needle profile (razor-sharp core tapering smoothly to fiery tip)
+  float widthEnv = mix(0.24, 0.38, smoothstep(0.0, 0.09, uTail))
+    * pow(max(1.0 - uTail, 0.0), mix(0.84, 0.68, vUnderExpand));
+  float rNorm = abs(s + turbEdge * uTail) / max(widthEnv, 0.032);
+
+  float tailDecay = pow(max(1.0 - uTail, 0.0), 1.48) * preMask;
+  float coreSpine = exp(-rNorm * rNorm * 7.2) * pow(max(1.0 - uTail, 0.0), 1.80) * preMask * shockWave;
+  float midFlame = exp(-rNorm * rNorm * 2.55) * tailDecay * (0.85 + 0.15 * shockWave);
+  float outerHalo = exp(-rNorm * rNorm * 1.12) * pow(max(1.0 - uTail, 0.0), 1.38) * preMask;
+
+  // Razor-sharp incandescent nozzle pinpoint star core at nozzle lip!
+  vec2 dNoz = vec2(s / 0.21, (u - u0) / mix(0.074, 0.22, vEndOn * 0.75));
+  float rNoz2 = dot(dNoz, dNoz);
+  float nozzleCore = exp(-rNoz2 * 2.45);
+  float nozzleGlow = exp(-rNoz2 * 0.68);
+
+  // Subtle horizontal photographic glint strictly at nozzle spark (never bloated)
+  float glintX = exp(-sq(s / 0.54)) * exp(-sq((u - u0) / mix(0.022, 0.068, vEndOn * 0.75))) * 0.16 * vFarWeight;
+
+  // Propellant-calibrated Linear HDR intensities (crisp pinpoint HDR spark -> controlled Dual-Kawase bloom!)
+  vec3 cHot = isScram
+    ? vec3(10.5, 13.0, 17.5)
+    : (isCruise ? vec3(9.8, 6.2, 2.2) : vec3(15.5, 12.2, 6.8));
+  vec3 cMid = isScram
+    ? vec3(2.6, 5.8, 13.2)
+    : (isCruise ? vec3(4.8, 1.65, 0.20) : vec3(7.4, 2.95, 0.36));
+  vec3 cOuter = isScram
+    ? vec3(1.4, 1.8, 4.0)
+    : (isCruise ? vec3(1.65, 0.30, 0.032) : vec3(2.35, 0.44, 0.045));
+
+  // Up close (Follow / Launch), keep ONLY a tight tasteful recessed throat ember so volumetric Mach diamonds shine!
+  float closeScale = mix(0.24, 1.0, vFarWeight);
+  float tailScale = mix(0.06, 1.0, vFarWeight);
+
+  vec3 col = cHot * (nozzleCore * (0.95 * closeScale) + coreSpine * (0.58 * tailScale) + glintX)
+    + cMid * (nozzleGlow * (0.28 * closeScale) + midFlame * (0.60 * tailScale))
+    + cOuter * (outerHalo * (0.26 * tailScale));
+
+  // Subtle warm tail tip shift on scramjet
+  if (isScram) {
+    col += vec3(3.2, 1.20, 0.20) * midFlame * smoothstep(0.22, 0.85, uTail) * 0.44 * tailScale;
+  }
+
+  // Smooth quad boundary feather so quad edges are mathematically invisible
+  float edgeFade = (1.0 - smoothstep(0.76, 0.99, abs(s))) * (1.0 - smoothstep(0.84, 0.99, u)) * smoothstep(0.0, 0.03, u);
+  vec3 finalRgb = col * flicker * edgeFade * depthVis * clamp(vThrottle, 0.0, 1.35);
+
+  if (max(finalRgb.r, max(finalRgb.g, finalRgb.b)) < 0.0004) discard;
+  fragColor = vec4(finalRgb, 1.0);
+}
+`;
+
+// ============================================================================
+// 5. Full-Resolution HDR Hypersonic Reentry Meteor Glow (Pass 3c -> hdrRT)
+// ============================================================================
+export const REENTRY_GLOW_VS = /* glsl */ `
+in vec4 aNoseRad;   // xyz = nose world pos, w = body radius (scaled)
+in vec4 aAxisLen;   // xyz = forward velocity axis, w = sheath length (scaled)
+in vec4 aHeatMach;  // x = heat [0..1], y = mach, z = seed, w = unused
+
+out vec2 vLocal;
+out float vViewZ;
+out float vFarWeight;
+out float vHeat;
+out float vMach;
+out float vSeed;
+out float vEndOn;
+
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamForward;
+uniform float uTanHalfFov;
+
+void main() {
+  float heat = aHeatMach.x;
+  float mach = aHeatMach.y;
+  float activeGain = smoothstep(2.8, 3.6, mach) * smoothstep(0.08, 0.25, heat);
+  if (activeGain <= 0.005) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vLocal = vec2(0.0);
+    vViewZ = 1.0;
+    vFarWeight = 0.0;
+    vHeat = 0.0;
+    vMach = 0.0;
+    vSeed = 0.0;
+    vEndOn = 0.0;
+    return;
+  }
+
+  vec3 nosePos = aNoseRad.xyz;
+  float bodyR = max(aNoseRad.w, 0.35);
+  vec3 fwdAxis = normalize(aAxisLen.xyz);
+  vec3 wakeDir = -fwdAxis;
+  float physLen = max(aAxisLen.w, 12.0);
+
+  vec3 toCam = uCamPos - nosePos;
+  float dist = max(length(toCam), 1.0);
+  vec3 viewDir = toCam / dist;
+
+  // Invisible up close (< 90 m) so volumetric detached bow shock reads pure;
+  // blazes like a true hypersonic reentry fireball from Overview / mid-long range!
+  float farWeight = smoothstep(90.0, 290.0, dist);
+  if (farWeight <= 0.004) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vLocal = vec2(0.0);
+    vViewZ = 1.0;
+    vFarWeight = 0.0;
+    vHeat = 0.0;
+    vMach = 0.0;
+    vSeed = 0.0;
+    vEndOn = 0.0;
+    return;
+  }
+
+  float worldHalfH = dist * max(uTanHalfFov, 0.15);
+  float halfW = min(max(bodyR * 2.2, worldHalfH * 0.0052), bodyR * 5.2) * farWeight;
+  float totalLen = min(physLen * 1.25, physLen + 18.0) * farWeight;
+  float leadFront = halfW * 0.80;
+
+  vec3 sideVec = cross(viewDir, wakeDir);
+  float sideLen = length(sideVec);
+  float endOn = 1.0 - smoothstep(0.08, 0.34, sideLen);
+  if (sideLen > 1e-4) {
+    sideVec /= sideLen;
+  } else {
+    sideVec = uCamRight;
+  }
+  vec3 upBillboard = cross(sideVec, viewDir);
+
+  float uCoord = position.y * 0.5 + 0.5;
+  float sCoord = position.x;
+  vec3 alongVec = mix(wakeDir, upBillboard, endOn * 0.82);
+  float effLen = mix(totalLen, halfW * 2.2, endOn * 0.72);
+  float effLead = mix(leadFront, halfW * 1.1, endOn * 0.72);
+
+  vec3 worldPos = nosePos
+    + alongVec * (uCoord * (effLen + effLead) - effLead)
+    + sideVec * (sCoord * halfW);
+
+  vec4 vp = viewMatrix * vec4(worldPos, 1.0);
+  float centerDepth = dot(nosePos - uCamPos, uCamForward);
+  vViewZ = max(0.1, min(max(-vp.z, 0.1), centerDepth) - max(bodyR * 2.2, 1.5));
+
+  vLocal = vec2(sCoord, uCoord);
+  vFarWeight = farWeight * activeGain;
+  vHeat = heat;
+  vMach = mach;
+  vSeed = aHeatMach.z;
+  vEndOn = endOn;
+
+  gl_Position = projectionMatrix * vp;
+}
+`;
+
+export const REENTRY_GLOW_FS = /* glsl */ `
+precision highp float;
+
+in vec2 vLocal;
+in float vViewZ;
+in float vFarWeight;
+in float vHeat;
+in float vMach;
+in float vSeed;
+in float vEndOn;
+
+out vec4 fragColor;
+
+uniform sampler2D uSceneDepthTex;
+uniform float uHasDepth;
+uniform vec2 uViewport;
+uniform float uCamNear;
+uniform float uCamFar;
+uniform float uTime;
+
+${VOLUME_COMMON_GLSL}
+
+void main() {
+  if (vFarWeight <= 0.004) discard;
+
+  float depthVis = 1.0;
+  if (uHasDepth > 0.5) {
+    vec2 uv = gl_FragCoord.xy / max(uViewport, vec2(1.0));
+    float hwD = texture(uSceneDepthTex, uv).r;
+    if (hwD < 0.99999) {
+      float sceneLinZ = linearizeHwDepth(hwD, uCamNear, uCamFar);
+      depthVis = smoothstep(-3.0, 5.0, sceneLinZ - vViewZ);
+      if (depthVis <= 0.001) discard;
+    }
+  }
+
+  float s = vLocal.x;
+  float u = vLocal.y;
+  float u0 = mix(0.13, 0.50, vEndOn * 0.72);
+  float uWake = clamp((u - u0) / max(1.0 - u0, 0.05), 0.0, 1.0);
+  float preMask = smoothstep(0.0, u0 + 0.025, u);
+
+  float flicker = 0.92 + 0.08 * sin(uTime * 28.0 + vSeed * 11.3);
+  float widthEnv = mix(0.42, 0.72, smoothstep(0.0, 0.14, uWake)) * pow(max(1.0 - uWake, 0.0), 0.65);
+  float rNorm = abs(s) / max(widthEnv, 0.05);
+
+  vec2 dNose = vec2(s / 0.36, (u - u0) / mix(0.12, 0.36, vEndOn * 0.72));
+  float rNose2 = dot(dNose, dNose);
+  float noseCap = exp(-rNose2 * 1.9);
+  float ionHalo = exp(-rNose2 * 0.44);
+  float wakeCore = exp(-rNorm * rNorm * 3.8) * pow(max(1.0 - uWake, 0.0), 1.55) * preMask;
+  float wakeSheath = exp(-rNorm * rNorm * 1.15) * pow(max(1.0 - uWake, 0.0), 1.15) * preMask;
+
+  vec3 colIonCore = vec3(13.5, 13.0, 18.0);  // Blinding N2+/O2 stagnation bow-shock cap
+  vec3 colIonRim  = vec3(3.2, 2.2, 11.5);    // Electric violet-blue ionization precursor
+  vec3 colGold    = vec3(9.5, 5.2, 1.45);    // Incandescent white-gold shoulder plasma
+  vec3 colCrimson = vec3(3.4, 0.62, 0.08);   // Swept ionized crimson-orange wake
+
+  vec3 col = colIonCore * noseCap * (0.75 + 0.35 * vHeat)
+    + colIonRim * ionHalo * 0.38
+    + colGold * wakeCore * 0.72
+    + colCrimson * wakeSheath * 0.44;
+
+  float edgeFade = (1.0 - smoothstep(0.75, 0.99, abs(s))) * (1.0 - smoothstep(0.84, 0.99, u)) * smoothstep(0.0, 0.03, u);
+  vec3 finalRgb = col * flicker * edgeFade * depthVis * vFarWeight;
+
+  if (max(finalRgb.r, max(finalRgb.g, finalRgb.b)) < 0.0004) discard;
+  fragColor = vec4(finalRgb, 1.0);
+}
+`;
+
+// ============================================================================
 // Helper: Build Premultiplied Volume ShaderMaterial & Warm-Up Routine
 // ============================================================================
 function createVolumePassMaterial(fragmentShader, extraUniforms) {
@@ -951,6 +1380,64 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
   boxMesh.frustumCulled = false;
   volScene.add(boxMesh);
 
+  // Full-resolution HDR Rocket Motor Torch & Nozzle Flare (Pass 3c -> hdrRT, 1 instanced draw call)
+  // 8 axial segments allow smooth parabolic aerodynamic slipstream bending without rigid stick snap.
+  const torchBaseQuad = new THREE.PlaneGeometry(2, 2, 1, 8);
+  const torchGeo = new THREE.InstancedBufferGeometry();
+  torchGeo.index = torchBaseQuad.index;
+  torchGeo.attributes.position = torchBaseQuad.attributes.position;
+
+  const torchOriginRadArr = new Float32Array(maxPlumes * 4);
+  const torchAxisLenArr = new Float32Array(maxPlumes * 4);
+  const torchParamsArr = new Float32Array(maxPlumes * 4);
+  const torchBendArr = new Float32Array(maxPlumes * 4);
+
+  const attrTorchOriginRad = new THREE.InstancedBufferAttribute(torchOriginRadArr, 4);
+  const attrTorchAxisLen = new THREE.InstancedBufferAttribute(torchAxisLenArr, 4);
+  const attrTorchParams = new THREE.InstancedBufferAttribute(torchParamsArr, 4);
+  const attrTorchBend = new THREE.InstancedBufferAttribute(torchBendArr, 4);
+  attrTorchOriginRad.setUsage(THREE.DynamicDrawUsage);
+  attrTorchAxisLen.setUsage(THREE.DynamicDrawUsage);
+  attrTorchParams.setUsage(THREE.DynamicDrawUsage);
+  attrTorchBend.setUsage(THREE.DynamicDrawUsage);
+
+  torchGeo.setAttribute('aOriginRad', attrTorchOriginRad);
+  torchGeo.setAttribute('aAxisLen', attrTorchAxisLen);
+  torchGeo.setAttribute('aParams', attrTorchParams);
+  torchGeo.setAttribute('aBend', attrTorchBend);
+  torchGeo.instanceCount = 0;
+
+  const torchMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: PLUME_TORCH_VS,
+    fragmentShader: PLUME_TORCH_FS,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uSceneDepthTex: { value: getDummyTex1x1() },
+      uHasDepth: { value: 0.0 },
+      uViewport: { value: new THREE.Vector2(1, 1) },
+      uCamNear: { value: 0.5 },
+      uCamFar: { value: 95000.0 },
+      uCamPos: { value: new THREE.Vector3() },
+      uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+      uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+      uCamForward: { value: new THREE.Vector3(0, 0, -1) },
+      uTanHalfFov: { value: Math.tan((45 * Math.PI) / 360) },
+      uTime: { value: 0.0 },
+    },
+  });
+
+  const torchScene = new THREE.Scene();
+  const torchMesh = new THREE.Mesh(torchGeo, torchMat);
+  torchMesh.frustumCulled = false;
+  torchScene.add(torchMesh);
+  const _torchCamRight = new THREE.Vector3();
+  const _torchCamUp = new THREE.Vector3();
+
   const slots = Array.from({ length: maxPlumes }, (_, idx) => ({
     active: false,
     origin: new THREE.Vector3(),
@@ -958,6 +1445,8 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     right: new THREE.Vector3(1, 0, 0),
     up: new THREE.Vector3(0, 0, 1),
     center: new THREE.Vector3(),
+    nozzleR: 0.55,
+    plumeLen: 10.0,
     halfW: 1.0,
     halfL: 5.0,
     altitude: 0.0,
@@ -969,6 +1458,7 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     mode: 0,
     seed: idx * 1.6180339 + 0.37,
     bendLocal: new THREE.Vector2(),
+    bendWorld: new THREE.Vector3(),
     distSq: 0.0,
   }));
 
@@ -987,7 +1477,8 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     if (typeof params.palette === 'string') {
       const p = params.palette.toLowerCase();
       if (p === 'acm' || p === 'divert') return 2;
-      if (p === 'scramjet' || p === 'blue' || p === 'cruise' || p === 'kalibr' || p === 'zircon') return 1;
+      if (p === 'kalibr_cruise' || p === 'cruise' || p === 'turbofan') return 3;
+      if (p === 'scramjet' || p === 'blue' || p === 'zircon') return 1;
       return 0;
     }
     return Number.isFinite(params.mode) ? params.mode : 0;
@@ -1003,12 +1494,13 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     }
 
     const mode = resolveMode(params);
-    const isDivert = mode >= 2;
+    const isDivert = mode === 2;
+    const isCruise = mode === 3;
     const throttle = Math.min(1.5, Math.max(0.0, params.throttle ?? 1.0));
     const alt = Math.max(0.0, Number.isFinite(params.altitude) ? params.altitude : 0.0);
     const pressureRatio = Math.exp(-alt / 8500.0);
     // Smooth altitude bell-bloom onset: 0.0 at sea level -> ~0.62 at 2.5 km -> ~0.82 at 4.5 km -> ~0.92 at 6.5 km.
-    const underExpand = isDivert ? 0.0 : Math.min(1.0, Math.max(0.0, 1.0 - Math.exp(-alt / 2600.0)));
+    const underExpand = (isDivert || isCruise) ? 0.0 : Math.min(1.0, Math.max(0.0, 1.0 - Math.exp(-alt / 2600.0)));
     const scale = Math.max(0.1, Number.isFinite(params.scale) ? params.scale : 1.0);
     const radius = Math.max(0.12, Number.isFinite(params.radius) ? params.radius : (isDivert ? 0.24 : 0.55));
     const baseLen = Math.max(1.5, Number.isFinite(params.length) ? params.length : (isDivert ? 3.2 : radius * 18.0));
@@ -1022,8 +1514,10 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     buildOrthonormalBasis(s.axis, s.right, s.up);
 
     // Sea-level tight collimated jet -> stratospheric >= 2.2x wide under-expanded bell bloom at 2.5–6.5 km+.
-    const flareMult = isDivert ? 1.0 : (1.0 + 2.55 * Math.pow(underExpand, 1.05));
-    const lenMult = isDivert ? 1.0 : (1.0 + 0.55 * underExpand);
+    const flareMult = (isDivert || isCruise) ? 1.0 : (1.0 + 2.55 * Math.pow(underExpand, 1.05));
+    const lenMult = (isDivert || isCruise) ? 1.0 : (1.0 + 0.55 * underExpand);
+    s.nozzleR = radius * scale;
+    s.plumeLen = baseLen * lenMult * scale;
     s.halfW = Math.max(isDivert ? 0.34 : 0.72, radius * (isDivert ? 2.15 : 2.45) * flareMult * scale);
     s.halfL = Math.max(1.1, baseLen * 0.5 * lenMult * scale);
     // Anchor nozzle at d ~= 0.02 so throat sits cleanly inside the recessed nozzle exit.
@@ -1038,15 +1532,29 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     s.mode = mode;
     s.seed = Number.isFinite(params.seed) ? params.seed : (slotIdx * 1.6180339 + 0.37);
 
-    // High-G centrifugal bend projected into plume cross-section plane.
+    // Aerodynamic slipstream / centrifugal wake curvature projected into plume cross-section plane.
+    // params.bend is a dimensionless world-space lateral deflection vector (fraction of plumeLen at tail tip).
     if (params.bend) {
       readVec3(params.bend, _tmpVec, 0, 0, 0);
-      const scaleBend = (s.halfL * 2.0) / Math.max(s.halfW, 0.25);
-      const bx = Math.max(-0.42, Math.min(0.42, _tmpVec.dot(s.right) * scaleBend));
-      const by = Math.max(-0.42, Math.min(0.42, _tmpVec.dot(s.up) * scaleBend));
-      s.bendLocal.set(bx, by);
+      const tipScale = s.plumeLen / Math.max(s.halfW, 0.25);
+      const rawBx = _tmpVec.dot(s.right) * tipScale;
+      const rawBy = _tmpVec.dot(s.up) * tipScale;
+      const rawBLen = Math.hypot(rawBx, rawBy);
+      const maxBendLocal = 0.44 - 0.18 * underExpand;
+      const bScale = rawBLen > maxBendLocal ? (maxBendLocal / rawBLen) : 1.0;
+      s.bendLocal.set(rawBx * bScale, rawBy * bScale);
+
+      const wx = _tmpVec.dot(s.right) * s.plumeLen;
+      const wy = _tmpVec.dot(s.up) * s.plumeLen;
+      const wLen = Math.hypot(wx, wy);
+      const maxWorldBend = Math.min(s.plumeLen * 0.24, Math.max(s.halfW * 0.85, s.nozzleR * 3.2));
+      const wScale = wLen > maxWorldBend ? (maxWorldBend / wLen) : 1.0;
+      s.bendWorld
+        .copy(s.right).multiplyScalar(wx * wScale)
+        .addScaledVector(s.up, wy * wScale);
     } else {
       s.bendLocal.set(0, 0);
+      s.bendWorld.set(0, 0, 0);
     }
 
     s.active = true;
@@ -1107,6 +1615,71 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     renderer.autoClear = prevAutoClear;
   }
 
+  function renderTorchPass(renderer, camera, sceneDepthTex, viewport, timeSec = 0.0) {
+    let liveCount = 0;
+    let latestTime = timeSec;
+    for (let i = 0; i < maxPlumes; i++) {
+      const s = slots[i];
+      if (!s.active || s.throttle <= 0.005) continue;
+      const i4 = liveCount * 4;
+      torchOriginRadArr[i4] = s.origin.x;
+      torchOriginRadArr[i4 + 1] = s.origin.y;
+      torchOriginRadArr[i4 + 2] = s.origin.z;
+      torchOriginRadArr[i4 + 3] = s.nozzleR;
+
+      torchAxisLenArr[i4] = s.axis.x;
+      torchAxisLenArr[i4 + 1] = s.axis.y;
+      torchAxisLenArr[i4 + 2] = s.axis.z;
+      torchAxisLenArr[i4 + 3] = s.plumeLen;
+
+      torchParamsArr[i4] = s.throttle;
+      torchParamsArr[i4 + 1] = s.mode;
+      torchParamsArr[i4 + 2] = s.underExpand;
+      torchParamsArr[i4 + 3] = s.seed;
+
+      torchBendArr[i4] = s.bendWorld.x;
+      torchBendArr[i4 + 1] = s.bendWorld.y;
+      torchBendArr[i4 + 2] = s.bendWorld.z;
+      torchBendArr[i4 + 3] = 0.0;
+      if (s.time > latestTime) latestTime = s.time;
+      liveCount++;
+    }
+    if (liveCount === 0) return;
+
+    torchGeo.instanceCount = liveCount;
+    attrTorchOriginRad.needsUpdate = true;
+    attrTorchAxisLen.needsUpdate = true;
+    attrTorchParams.needsUpdate = true;
+    attrTorchBend.needsUpdate = true;
+
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(_tmpCamFwd);
+    _torchCamRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    _torchCamUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+
+    torchMat.uniforms.uSceneDepthTex.value = sceneDepthTex || getDummyTex1x1();
+    torchMat.uniforms.uHasDepth.value = sceneDepthTex ? 1.0 : 0.0;
+    if (viewport) {
+      torchMat.uniforms.uViewport.value.set(
+        Math.max(1, viewport.x ?? viewport.width ?? 1),
+        Math.max(1, viewport.y ?? viewport.height ?? 1)
+      );
+    }
+    torchMat.uniforms.uCamNear.value = camera.near;
+    torchMat.uniforms.uCamFar.value = camera.far;
+    torchMat.uniforms.uCamPos.value.copy(camera.position);
+    torchMat.uniforms.uCamRight.value.copy(_torchCamRight);
+    torchMat.uniforms.uCamUp.value.copy(_torchCamUp);
+    torchMat.uniforms.uCamForward.value.copy(_tmpCamFwd);
+    torchMat.uniforms.uTanHalfFov.value = Math.tan((Math.max(10, camera.fov || 45) * Math.PI) / 360);
+    torchMat.uniforms.uTime.value = latestTime;
+
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.render(torchScene, camera);
+    renderer.autoClear = prevAutoClear;
+  }
+
   function getActivePlumeLights() {
     activeLights.length = 0;
     const candidates = [];
@@ -1124,14 +1697,16 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
       // Offset light slightly aft of nozzle into the brightest first Mach diamond.
       L.position.copy(s.origin).addScaledVector(s.axis, -Math.min(2.6, s.halfL * 0.22));
       if (s.mode === 1) {
-        L.color.setRGB(0.45, 0.78, 1.55);
+        L.color.setRGB(0.55, 0.92, 1.85);
       } else if (s.mode === 2) {
-        L.color.setRGB(1.85, 1.32, 0.62);
+        L.color.setRGB(1.95, 1.42, 0.68);
+      } else if (s.mode === 3) {
+        L.color.setRGB(2.05, 0.96, 0.26);
       } else {
-        L.color.setRGB(1.95, 0.92, 0.28);
+        L.color.setRGB(2.25, 1.12, 0.34);
       }
-      L.intensity = s.throttle * (s.mode === 2 ? 1.15 : 2.15);
-      L.radius = Math.max(18.0, s.halfL * 3.8);
+      L.intensity = s.throttle * (s.mode === 2 ? 1.15 : 2.35);
+      L.radius = Math.max(22.0, s.halfL * 4.2);
       activeLights.push(L);
     }
     return activeLights;
@@ -1142,6 +1717,7 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
       slots[i].active = false;
       slots[i].throttle = 0.0;
     }
+    torchGeo.instanceCount = 0;
     activeLights.length = 0;
   }
 
@@ -1152,18 +1728,94 @@ export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
     mat.uniforms.uUnderExpand.value = 0.25;
     mat.uniforms.uMode.value = 0.0;
     runSingleWarmUpDraw(renderer, camera, volScene, boxMesh, mat);
+
+    // Pre-compile full-res HDR torch PSO at boot (zero mid-flight stall)
+    const dummyRT = new THREE.WebGLRenderTarget(8, 8, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+    const prevRT = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(_tmpCamFwd);
+    const wp = camera.position.clone().addScaledVector(_tmpCamFwd, 120.0);
+    torchOriginRadArr[0] = wp.x;
+    torchOriginRadArr[1] = wp.y;
+    torchOriginRadArr[2] = wp.z;
+    torchOriginRadArr[3] = 0.6;
+    torchAxisLenArr[0] = 0;
+    torchAxisLenArr[1] = 1;
+    torchAxisLenArr[2] = 0;
+    torchAxisLenArr[3] = 12.0;
+    torchParamsArr[0] = 1.0;
+    torchParamsArr[1] = 0.0;
+    torchParamsArr[2] = 0.0;
+    torchParamsArr[3] = 1.0;
+    torchBendArr[0] = 0.0;
+    torchBendArr[1] = 0.0;
+    torchBendArr[2] = 0.0;
+    torchBendArr[3] = 0.0;
+    attrTorchOriginRad.needsUpdate = true;
+    attrTorchAxisLen.needsUpdate = true;
+    attrTorchParams.needsUpdate = true;
+    attrTorchBend.needsUpdate = true;
+    torchGeo.instanceCount = 1;
+    torchMat.uniforms.uHasDepth.value = 0.0;
+    torchMat.uniforms.uSceneDepthTex.value = getDummyTex1x1();
+    torchMat.uniforms.uViewport.value.set(8, 8);
+    torchMat.uniforms.uCamPos.value.copy(camera.position);
+    torchMat.uniforms.uCamForward.value.copy(_tmpCamFwd);
+    renderer.autoClear = false;
+    renderer.setRenderTarget(dummyRT);
+    renderer.render(torchScene, camera);
+    torchGeo.instanceCount = 0;
+    renderer.setRenderTarget(prevRT);
+    renderer.autoClear = prevAutoClear;
+    dummyRT.dispose();
   }
 
   function dispose() {
     boxGeo.dispose();
     mat.dispose();
+    torchBaseQuad.dispose();
+    torchGeo.dispose();
+    torchMat.dispose();
+  }
+
+  function getActiveSlots() {
+    const out = [];
+    for (let i = 0; i < maxPlumes; i++) {
+      const s = slots[i];
+      if (!s.active || s.throttle <= 0.005) continue;
+      out.push({
+        slotIdx: i,
+        origin: { x: s.origin.x, y: s.origin.y, z: s.origin.z },
+        axis: { x: s.axis.x, y: s.axis.y, z: s.axis.z },
+        nozzleR: s.nozzleR,
+        plumeLen: s.plumeLen,
+        halfW: s.halfW,
+        halfL: s.halfL,
+        bendLocal: { x: s.bendLocal.x, y: s.bendLocal.y },
+        bendWorld: { x: s.bendWorld.x, y: s.bendWorld.y, z: s.bendWorld.z },
+        mode: s.mode,
+        underExpand: s.underExpand,
+        throttle: s.throttle,
+      });
+    }
+    return out;
   }
 
   return {
     updateSlot,
     updatePlume: updateSlot,
     renderVolPass,
+    renderTorchPass,
     getActivePlumeLights,
+    getActiveSlots,
     clear,
     warmUp,
     dispose,
@@ -1191,6 +1843,57 @@ export function createReentryPlasmaPool(noise3D, blueNoiseTex, maxSheaths = 8) {
   boxMesh.frustumCulled = false;
   volScene.add(boxMesh);
 
+  // Full-resolution HDR far-field reentry meteor glow (Pass 3c -> hdrRT, 1 instanced draw call)
+  const glowBaseQuad = new THREE.PlaneGeometry(2, 2);
+  const glowGeo = new THREE.InstancedBufferGeometry();
+  glowGeo.index = glowBaseQuad.index;
+  glowGeo.attributes.position = glowBaseQuad.attributes.position;
+
+  const glowNoseRadArr = new Float32Array(maxSheaths * 4);
+  const glowAxisLenArr = new Float32Array(maxSheaths * 4);
+  const glowHeatMachArr = new Float32Array(maxSheaths * 4);
+
+  const attrGlowNoseRad = new THREE.InstancedBufferAttribute(glowNoseRadArr, 4);
+  const attrGlowAxisLen = new THREE.InstancedBufferAttribute(glowAxisLenArr, 4);
+  const attrGlowHeatMach = new THREE.InstancedBufferAttribute(glowHeatMachArr, 4);
+  attrGlowNoseRad.setUsage(THREE.DynamicDrawUsage);
+  attrGlowAxisLen.setUsage(THREE.DynamicDrawUsage);
+  attrGlowHeatMach.setUsage(THREE.DynamicDrawUsage);
+
+  glowGeo.setAttribute('aNoseRad', attrGlowNoseRad);
+  glowGeo.setAttribute('aAxisLen', attrGlowAxisLen);
+  glowGeo.setAttribute('aHeatMach', attrGlowHeatMach);
+  glowGeo.instanceCount = 0;
+
+  const glowMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: REENTRY_GLOW_VS,
+    fragmentShader: REENTRY_GLOW_FS,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uSceneDepthTex: { value: getDummyTex1x1() },
+      uHasDepth: { value: 0.0 },
+      uViewport: { value: new THREE.Vector2(1, 1) },
+      uCamNear: { value: 0.5 },
+      uCamFar: { value: 95000.0 },
+      uCamPos: { value: new THREE.Vector3() },
+      uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+      uCamForward: { value: new THREE.Vector3(0, 0, -1) },
+      uTanHalfFov: { value: Math.tan((45 * Math.PI) / 360) },
+      uTime: { value: 0.0 },
+    },
+  });
+
+  const glowScene = new THREE.Scene();
+  const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+  glowMesh.frustumCulled = false;
+  glowScene.add(glowMesh);
+  const _glowCamRight = new THREE.Vector3();
+
   const slots = Array.from({ length: maxSheaths }, (_, idx) => ({
     active: false,
     nosePos: new THREE.Vector3(),
@@ -1198,6 +1901,8 @@ export function createReentryPlasmaPool(noise3D, blueNoiseTex, maxSheaths = 8) {
     right: new THREE.Vector3(1, 0, 0),
     up: new THREE.Vector3(0, 0, 1),
     center: new THREE.Vector3(),
+    bodyR: 1.0,
+    sheathLen: 20.0,
     halfW: 3.0,
     halfL: 12.0,
     heat: 0.0,
@@ -1244,6 +1949,8 @@ export function createReentryPlasmaPool(noise3D, blueNoiseTex, maxSheaths = 8) {
     const standoffNorm = 0.145 + (0.088 - 0.145) * machT;
     const standoffWorld = Math.max(0.35, bodyR * (1.05 - 0.35 * machT) * scale);
 
+    s.bodyR = bodyR * scale;
+    s.sheathLen = length * scale;
     s.halfW = Math.max(1.8, bodyR * 4.5 * scale);
     s.halfL = Math.max(5.5, length * 0.5 * scale);
     // At d = standoffNorm + 0.025 (stagnation cap), zLocal = 1 - 2*d; place cap standoffWorld ahead of nosePos.
@@ -1326,11 +2033,69 @@ export function createReentryPlasmaPool(noise3D, blueNoiseTex, maxSheaths = 8) {
     return activeShimmers;
   }
 
+  function renderGlowPass(renderer, camera, sceneDepthTex, viewport, timeSec = 0.0) {
+    let liveCount = 0;
+    let latestTime = timeSec;
+    for (let i = 0; i < maxSheaths; i++) {
+      const s = slots[i];
+      if (!s.active || s.heat <= 0.08 || s.mach < 2.8) continue;
+      const i4 = liveCount * 4;
+      glowNoseRadArr[i4] = s.nosePos.x;
+      glowNoseRadArr[i4 + 1] = s.nosePos.y;
+      glowNoseRadArr[i4 + 2] = s.nosePos.z;
+      glowNoseRadArr[i4 + 3] = s.bodyR;
+
+      glowAxisLenArr[i4] = s.axis.x;
+      glowAxisLenArr[i4 + 1] = s.axis.y;
+      glowAxisLenArr[i4 + 2] = s.axis.z;
+      glowAxisLenArr[i4 + 3] = s.sheathLen;
+
+      glowHeatMachArr[i4] = s.heat;
+      glowHeatMachArr[i4 + 1] = s.mach;
+      glowHeatMachArr[i4 + 2] = s.seed;
+      glowHeatMachArr[i4 + 3] = 0.0;
+      if (s.time > latestTime) latestTime = s.time;
+      liveCount++;
+    }
+    if (liveCount === 0) return;
+
+    glowGeo.instanceCount = liveCount;
+    attrGlowNoseRad.needsUpdate = true;
+    attrGlowAxisLen.needsUpdate = true;
+    attrGlowHeatMach.needsUpdate = true;
+
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(_tmpCamFwd);
+    _glowCamRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+
+    glowMat.uniforms.uSceneDepthTex.value = sceneDepthTex || getDummyTex1x1();
+    glowMat.uniforms.uHasDepth.value = sceneDepthTex ? 1.0 : 0.0;
+    if (viewport) {
+      glowMat.uniforms.uViewport.value.set(
+        Math.max(1, viewport.x ?? viewport.width ?? 1),
+        Math.max(1, viewport.y ?? viewport.height ?? 1)
+      );
+    }
+    glowMat.uniforms.uCamNear.value = camera.near;
+    glowMat.uniforms.uCamFar.value = camera.far;
+    glowMat.uniforms.uCamPos.value.copy(camera.position);
+    glowMat.uniforms.uCamRight.value.copy(_glowCamRight);
+    glowMat.uniforms.uCamForward.value.copy(_tmpCamFwd);
+    glowMat.uniforms.uTanHalfFov.value = Math.tan((Math.max(10, camera.fov || 45) * Math.PI) / 360);
+    glowMat.uniforms.uTime.value = latestTime;
+
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.render(glowScene, camera);
+    renderer.autoClear = prevAutoClear;
+  }
+
   function clear() {
     for (let i = 0; i < maxSheaths; i++) {
       slots[i].active = false;
       slots[i].heat = 0.0;
     }
+    glowGeo.instanceCount = 0;
     activeShimmers.length = 0;
   }
 
@@ -1338,17 +2103,63 @@ export function createReentryPlasmaPool(noise3D, blueNoiseTex, maxSheaths = 8) {
     mat.uniforms.uHeat.value = 0.85;
     mat.uniforms.uMach.value = 7.5;
     runSingleWarmUpDraw(renderer, camera, volScene, boxMesh, mat);
+
+    const dummyRT = new THREE.WebGLRenderTarget(8, 8, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+    const prevRT = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(_tmpCamFwd);
+    const wp = camera.position.clone().addScaledVector(_tmpCamFwd, 360.0);
+    glowNoseRadArr[0] = wp.x;
+    glowNoseRadArr[1] = wp.y;
+    glowNoseRadArr[2] = wp.z;
+    glowNoseRadArr[3] = 1.2;
+    glowAxisLenArr[0] = 0;
+    glowAxisLenArr[1] = -1;
+    glowAxisLenArr[2] = 0;
+    glowAxisLenArr[3] = 24.0;
+    glowHeatMachArr[0] = 0.9;
+    glowHeatMachArr[1] = 7.5;
+    glowHeatMachArr[2] = 1.0;
+    glowHeatMachArr[3] = 0.0;
+    attrGlowNoseRad.needsUpdate = true;
+    attrGlowAxisLen.needsUpdate = true;
+    attrGlowHeatMach.needsUpdate = true;
+    glowGeo.instanceCount = 1;
+    glowMat.uniforms.uHasDepth.value = 0.0;
+    glowMat.uniforms.uSceneDepthTex.value = getDummyTex1x1();
+    glowMat.uniforms.uViewport.value.set(8, 8);
+    glowMat.uniforms.uCamPos.value.copy(camera.position);
+    glowMat.uniforms.uCamForward.value.copy(_tmpCamFwd);
+    renderer.autoClear = false;
+    renderer.setRenderTarget(dummyRT);
+    renderer.render(glowScene, camera);
+    glowGeo.instanceCount = 0;
+    renderer.setRenderTarget(prevRT);
+    renderer.autoClear = prevAutoClear;
+    dummyRT.dispose();
   }
 
   function dispose() {
     boxGeo.dispose();
     mat.dispose();
+    glowBaseQuad.dispose();
+    glowGeo.dispose();
+    glowMat.dispose();
   }
 
   return {
     updateSlot,
     updatePlasma: updateSlot,
     renderVolPass,
+    renderGlowPass,
     getHeatShimmerProxies,
     clear,
     warmUp,

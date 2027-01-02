@@ -1,5 +1,5 @@
 // Apogee Wave-B Complete Integration — 5-Pass Linear HDR WebGL2 Sandbox
-// Exclusively local Three.js r188 + Wave-A modules (?v=25), zero CDN dependencies,
+// Exclusively local Three.js r188 + Wave-A modules (?v=26), zero CDN dependencies,
 // zero EffectComposer/UnrealBloomPass, zero unseeded Math.random(), zero runtime shader stalls.
 
 import * as THREE from 'three';
@@ -43,14 +43,14 @@ import {
   sub,
   mag,
   hash01,
-} from './missile_math.js?v=25';
+} from './missile_math.js?v=26';
 import {
   COASTAL_BATTERY_SITE,
   patriotVisualSpec,
   buildPatriotVisualBuffers,
   simulatePatriotIntercept,
   exportPatriotOBJ,
-} from './patriot_sim.js?v=25';
+} from './patriot_sim.js?v=26';
 import {
   SUN_DIR,
   DEFAULT_ISLAND_SPECS,
@@ -63,7 +63,7 @@ import {
   createAtmosphereSystem,
   createOceanSystem,
   createSculptedIslands,
-} from './world_atmosphere_shaders.js?v=25';
+} from './world_atmosphere_shaders.js?v=26';
 import {
   createHighCraftMissile,
   createOreshnikStage1Mesh,
@@ -72,25 +72,27 @@ import {
   createNavalTargetVessel,
   enhanceFrigateGLB,
   createFallbackFrigate,
-} from './airframe_models.js?v=25';
+} from './airframe_models.js?v=26';
 import {
   buildBlueNoise64Texture,
   createHalfDepthPass,
   createVolBilateralCompositeMaterial,
   createPostBloomPipeline,
-} from './vfx_post.js?v=25';
+} from './vfx_post.js?v=26';
 import {
   createVolumetricPlumePool,
   createReentryPlasmaPool,
   createMachConePool,
-} from './plume_reentry_shaders.js?v=25';
+} from './plume_reentry_shaders.js?v=26';
 import {
   createContrailSystem,
   createEventPuffPool,
-} from './contrail_smoke_system.js?v=25';
-import { createImpactVfxSystem } from './impact_vfx_system.js?v=25';
-import { createDebrisSparksSystem } from './debris_sparks_system.js?v=25';
-import { createApogeeHud } from './hud.js?v=25';
+} from './contrail_smoke_system.js?v=26';
+import { loadShockwaveBridge } from './cross_repo_loader.js?v=26';
+import { createImpactVfxSystem } from './impact_vfx_system.js?v=26';
+import { createDebrisSparksSystem } from './debris_sparks_system.js?v=26';
+import { createApogeeHud } from './hud.js?v=26';
+import { createCameraDirector } from './camera_director.js?v=26';
 
 // ============================================================================
 // 1. Core Simulation State & Deterministic Capture Mode Detection
@@ -173,21 +175,173 @@ camera.position.set(1700, 920, 1950);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
-controls.maxPolarAngle = Math.PI * 0.494;
+controls.minPolarAngle = 0.04;
+controls.maxPolarAngle = Math.PI * 0.89;
 controls.minDistance = 4;
 controls.maxDistance = 32000;
 
-let camGoalPos = null;
-let camGoalTarget = null;
-let hasFramedOnce = false;
-let followNeedsSnap = true;
-let launchNeedsSnap = true;
-let interceptNeedsSnap = true;
+let inspectGoalPos = null;
+let inspectGoalTarget = null;
+let evalCameraFloorHeight = () => 0;
+
+const cameraDirector = createCameraDirector(camera, controls, {
+  getFloorHeight: (x, z) => evalCameraFloorHeight(x, z),
+  isCaptureMode: () => externalCaptureMode,
+});
 
 controls.addEventListener('start', () => {
-  camGoalPos = null;
-  camGoalTarget = null;
+  inspectGoalPos = null;
+  inspectGoalTarget = null;
+  if (state.camMode !== 'inspect') {
+    cameraDirector.markUserOverride();
+  }
 });
+
+renderer.domElement.addEventListener('wheel', () => {
+  inspectGoalPos = null;
+  inspectGoalTarget = null;
+  if (state.camMode !== 'inspect') {
+    cameraDirector.markUserOverride();
+  }
+}, { passive: true });
+
+// ============================================================================
+// 2b. 60 FPS Free-Flight Camera Navigation (WASD + Q/E + Shift, EN/RU e.code Safe)
+// ============================================================================
+const FLY_MOVE_CODES = new Set([
+  'KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+]);
+const FLY_TRACKED_CODES = new Set([...FLY_MOVE_CODES, 'ShiftLeft', 'ShiftRight']);
+const flyKeys = new Set();
+const _flyVel = new THREE.Vector3();
+const _flyDesiredVel = new THREE.Vector3();
+const _flyFwd = new THREE.Vector3();
+const _flyRight = new THREE.Vector3();
+const _flyStep = new THREE.Vector3();
+const _flyWorldUp = new THREE.Vector3(0, 1, 0);
+
+let hud = null;
+
+function isFlyInputBlocked(target) {
+  const el = target || document.activeElement;
+  if (el && (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  )) {
+    return true;
+  }
+  if (hud && typeof hud.isModalOpen === 'function' && hud.isModalOpen()) return true;
+  const openOverlay = document.querySelector(
+    '.portal-backdrop:not([hidden]), #cpp-modal-backdrop:not([hidden]), #shortcuts-modal-backdrop:not([hidden]), #type-portal-menu:not([hidden]), #links-portal-menu:not([hidden])'
+  );
+  if (openOverlay) return true;
+  return false;
+}
+
+function clearFreeFlightInput() {
+  flyKeys.clear();
+  _flyVel.set(0, 0, 0);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!FLY_TRACKED_CODES.has(e.code)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isFlyInputBlocked(e.target)) return;
+  flyKeys.add(e.code);
+  if (FLY_MOVE_CODES.has(e.code) && state.camMode !== 'inspect') {
+    inspectGoalPos = null;
+    inspectGoalTarget = null;
+    cameraDirector.markUserOverride();
+    if (e.code.startsWith('Arrow')) {
+      e.preventDefault();
+    }
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (FLY_TRACKED_CODES.has(e.code)) {
+    flyKeys.delete(e.code);
+  }
+});
+
+window.addEventListener('blur', clearFreeFlightInput);
+
+function updateFreeFlight(rawDt) {
+  if (state.camMode === 'inspect') {
+    _flyVel.set(0, 0, 0);
+    return false;
+  }
+  const dt = Math.min(0.05, Math.max(0.0001, rawDt));
+
+  let fwdInput = 0;
+  let rightInput = 0;
+  let upInput = 0;
+  if (flyKeys.has('KeyW') || flyKeys.has('ArrowUp')) fwdInput += 1;
+  if (flyKeys.has('KeyS') || flyKeys.has('ArrowDown')) fwdInput -= 1;
+  if (flyKeys.has('KeyD') || flyKeys.has('ArrowRight')) rightInput += 1;
+  if (flyKeys.has('KeyA') || flyKeys.has('ArrowLeft')) rightInput -= 1;
+  if (flyKeys.has('KeyE')) upInput += 1;
+  if (flyKeys.has('KeyQ')) upInput -= 1;
+
+  const hasInput = fwdInput !== 0 || rightInput !== 0 || upInput !== 0;
+  if (!hasInput && _flyVel.lengthSq() < 1e-4) {
+    _flyVel.set(0, 0, 0);
+    return false;
+  }
+
+  camera.getWorldDirection(_flyFwd);
+  _flyFwd.y = 0;
+  if (_flyFwd.lengthSq() < 1e-6) {
+    _flyFwd.set(0, 0, -1);
+  } else {
+    _flyFwd.normalize();
+  }
+  _flyRight.crossVectors(_flyFwd, _flyWorldUp).normalize();
+
+  _flyDesiredVel.set(0, 0, 0);
+  if (hasInput) {
+    _flyDesiredVel
+      .addScaledVector(_flyFwd, fwdInput)
+      .addScaledVector(_flyRight, rightInput);
+    _flyDesiredVel.y += upInput;
+    const len = _flyDesiredVel.length();
+    if (len > 1e-5) _flyDesiredVel.divideScalar(len);
+
+    const distToTarget = camera.position.distanceTo(controls.target);
+    const refScale = Math.max(Math.max(0, camera.position.y), distToTarget * 0.45);
+    const baseSpeed = Math.max(38.0, Math.min(840.0, 24.0 + refScale * 0.48));
+    const boost = (flyKeys.has('ShiftLeft') || flyKeys.has('ShiftRight')) ? 3.0 : 1.0;
+    _flyDesiredVel.multiplyScalar(baseSpeed * boost);
+  }
+
+  const blend = 1.0 - Math.exp(-(hasInput ? 12.0 : 9.5) * dt);
+  _flyVel.lerp(_flyDesiredVel, blend);
+
+  if (_flyVel.lengthSq() < 1e-4) {
+    _flyVel.set(0, 0, 0);
+    return false;
+  }
+
+  _flyStep.copy(_flyVel).multiplyScalar(dt);
+  camera.position.add(_flyStep);
+  controls.target.add(_flyStep);
+
+  // Enforce solid ocean + volcanic cliff clearance so camera NEVER clips underwater or underground!
+  const islandH = state.showIslands && typeof islands.evalIslandHeight === 'function'
+    ? islands.evalIslandHeight(camera.position.x, camera.position.z)
+    : 0;
+  const minCamY = Math.max(3.5, Math.max(0, islandH) + 3.0);
+  if (camera.position.y < minCamY) {
+    const lift = minCamY - camera.position.y;
+    camera.position.y = minCamY;
+    controls.target.y += lift;
+    if (_flyVel.y < 0) _flyVel.y = 0;
+  }
+  return true;
+}
 
 const drawSize = new THREE.Vector2();
 renderer.getDrawingBufferSize(drawSize);
@@ -423,14 +577,14 @@ function buildEnvironmentMap() {
 
 scene.environment = buildEnvironmentMap();
 
-const hemiLight = new THREE.HemisphereLight(0x6c96c2, 0x0d1724, 0.56);
+const hemiLight = new THREE.HemisphereLight(0x78a4d2, 0x0f1a28, 0.64);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xffddb8, 2.15);
+const keyLight = new THREE.DirectionalLight(0xffe2c0, 2.48);
 keyLight.position.copy(SUN_DIR).multiplyScalar(2800);
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x62b4f2, 1.28);
+const rimLight = new THREE.DirectionalLight(0x72c2ff, 1.72);
 rimLight.position.set(-1400, 760, 1600);
 scene.add(rimLight);
 
@@ -542,6 +696,11 @@ scene.add(ocean.mesh);
 
 const islands = createSculptedIslands(DEFAULT_ISLAND_SPECS);
 scene.add(islands.group);
+evalCameraFloorHeight = (x, z) => (
+  state.showIslands && typeof islands.evalIslandHeight === 'function'
+    ? Math.max(0, islands.evalIslandHeight(x, z))
+    : 0
+);
 
 // Admiral Gorshkov Launch Frigate (Strike Modes ONLY)
 const frigateHolder = new THREE.Group();
@@ -660,9 +819,60 @@ function alignObjectToNormal(obj, normalVec) {
 const plumePool = createVolumetricPlumePool(noise3D, blueNoiseTex, 16);
 const plasmaPool = createReentryPlasmaPool(noise3D, blueNoiseTex, 8);
 const machConePool = createMachConePool(noise3D, blueNoiseTex, 12);
-const contrailSystem = createContrailSystem(noise3D, 14);
+const contrailSystem = createContrailSystem(noise3D, 28);
 const eventPuffPool = createEventPuffPool(noise3D, 64);
-const impactVfx = createImpactVfxSystem(noise3D, blueNoiseTex);
+
+// Load live Shockwave pure-leaf runtime bridge BEFORE GPU warm-up & rAF start (zero first-impact stall!)
+const crossBridgeResult = await loadShockwaveBridge({ version: '21', timeoutMs: 2600 });
+const shockwaveBridge = crossBridgeResult.linked ? crossBridgeResult.bridge : null;
+const isShockwaveLinked = Boolean(
+  crossBridgeResult.linked &&
+  shockwaveBridge &&
+  typeof shockwaveBridge.createShockwaveImpactEngine === 'function'
+);
+
+const crossLinkState = {
+  linked: isShockwaveLinked,
+  mode: isShockwaveLinked ? crossBridgeResult.mode : 'offline-fallback',
+  sourceUrl: isShockwaveLinked ? crossBridgeResult.sourceUrl : null,
+  bridgeVersion: isShockwaveLinked
+    ? (shockwaveBridge.SHOCKWAVE_BRIDGE_VERSION || '21.1')
+    : null,
+  bridgeRepo: isShockwaveLinked
+    ? (shockwaveBridge.SHOCKWAVE_BRIDGE_REPO || 'iddictive/Shockwave')
+    : null,
+  activeEngine: isShockwaveLinked ? 'shockwave-live' : 'local-fallback',
+  impactsDriven: 0,
+};
+
+function getCrossLinkStatus() {
+  return {
+    linked: crossLinkState.linked,
+    mode: crossLinkState.mode,
+    sourceUrl: crossLinkState.sourceUrl,
+    bridgeVersion: crossLinkState.bridgeVersion,
+    bridgeRepo: crossLinkState.bridgeRepo,
+    activeEngine: crossLinkState.activeEngine,
+    impactsDriven: crossLinkState.impactsDriven,
+  };
+}
+
+// Live Shockwave engine when linked; impact_vfx_system.js strictly as clean offline-fallback
+const impactVfx = isShockwaveLinked
+  ? shockwaveBridge.createShockwaveImpactEngine(renderer, noise3D, {
+      blueNoiseTex,
+      humidity: 0.82,
+      enableSparks: true,
+      enableStreamers: true,
+      enableFocusedLance: true,
+    })
+  : createImpactVfxSystem(noise3D, blueNoiseTex);
+
+function spawnImpactBlast(blastOpts) {
+  crossLinkState.impactsDriven++;
+  return impactVfx.spawnBlast(blastOpts);
+}
+
 const debrisSparks = createDebrisSparksSystem();
 
 impactVfx.setSunLighting(SUN_DIR, SUN_COLOR_LIN, AMBIENT_SKY_LIN);
@@ -831,6 +1041,118 @@ function rebuildInspectAirframe() {
   inspectGroup.add(inspectAirframe.group);
 }
 
+function createSlipstreamTracker() {
+  return {
+    initialized: false,
+    smoothDir: new THREE.Vector3(0, 1, 0),
+    smoothAccelPerp: new THREE.Vector3(0, 0, 0),
+    prevVel: new THREE.Vector3(0, 0, 0),
+    outAxis: new THREE.Vector3(0, 1, 0),
+    outBend: new THREE.Vector3(0, 0, 0),
+  };
+}
+
+function resetSlipstreamTracker(tr) {
+  if (!tr) return;
+  tr.initialized = false;
+  tr.smoothDir.set(0, 1, 0);
+  tr.smoothAccelPerp.set(0, 0, 0);
+  tr.prevVel.set(0, 0, 0);
+  tr.outAxis.set(0, 1, 0);
+  tr.outBend.set(0, 0, 0);
+}
+
+const _slipTargetDir = new THREE.Vector3();
+const _slipVelDir = new THREE.Vector3();
+const _slipAccel = new THREE.Vector3();
+const _slipLag = new THREE.Vector3();
+
+/**
+ * Physically damped aerodynamic slipstream/wake direction & centrifugal curvature tracker.
+ * Prevents rigid "magnet-glued" flame snapping on micro-vibrations, high-G turns & pivots:
+ * bright nozzle throat stays locked to the nozzle lip while downstream exhaust flows smoothly
+ * along the lagged aerodynamic slipstream and curves into the true flight path.
+ */
+function updateSlipstream(tr, vel, fwd, simDt, tauWake = 0.12) {
+  const spd = Math.hypot(vel.x, vel.y, vel.z);
+  if (spd > 15.0) {
+    _slipVelDir.set(vel.x / spd, vel.y / spd, vel.z / spd);
+    const velBlend = Math.min(1.0, (spd - 15.0) / 45.0);
+    _slipTargetDir.copy(fwd).lerp(_slipVelDir, velBlend);
+    if (_slipTargetDir.lengthSq() > 1e-8) _slipTargetDir.normalize();
+    else _slipTargetDir.copy(_slipVelDir);
+  } else {
+    _slipTargetDir.copy(fwd);
+    if (_slipTargetDir.lengthSq() > 1e-8) _slipTargetDir.normalize();
+    else _slipTargetDir.set(0, 1, 0);
+  }
+
+  if (!tr.initialized) {
+    tr.smoothDir.copy(_slipTargetDir);
+    tr.prevVel.set(vel.x, vel.y, vel.z);
+    tr.smoothAccelPerp.set(0, 0, 0);
+    tr.outAxis.copy(_slipTargetDir);
+    tr.outBend.set(0, 0, 0);
+    tr.initialized = true;
+    return tr;
+  }
+
+  if (simDt > 1e-5) {
+    const invDt = 1.0 / simDt;
+    const ax = (vel.x - tr.prevVel.x) * invDt;
+    const ay = (vel.y - tr.prevVel.y) * invDt;
+    const az = (vel.z - tr.prevVel.z) * invDt;
+    const aAlong = ax * _slipTargetDir.x + ay * _slipTargetDir.y + az * _slipTargetDir.z;
+    _slipAccel.set(
+      ax - aAlong * _slipTargetDir.x,
+      ay - aAlong * _slipTargetDir.y,
+      az - aAlong * _slipTargetDir.z
+    );
+    const aMag = _slipAccel.length();
+    if (aMag > 600.0) {
+      _slipAccel.multiplyScalar(600.0 / aMag);
+    }
+    const alphaAcc = 1.0 - Math.exp(-simDt / 0.08);
+    tr.smoothAccelPerp.lerp(_slipAccel, alphaAcc);
+    tr.prevVel.set(vel.x, vel.y, vel.z);
+
+    const alphaDir = 1.0 - Math.exp(-simDt / Math.max(0.05, tauWake));
+    tr.smoothDir.lerp(_slipTargetDir, alphaDir);
+    if (tr.smoothDir.lengthSq() > 1e-8) tr.smoothDir.normalize();
+    else tr.smoothDir.copy(_slipTargetDir);
+  }
+
+  // Blend damped wake inertia (72%) lightly with true velocity tangent (28%).
+  tr.outAxis.copy(tr.smoothDir).lerp(_slipTargetDir, 0.28);
+  if (tr.outAxis.lengthSq() > 1e-8) tr.outAxis.normalize();
+  else tr.outAxis.copy(_slipTargetDir);
+
+  // Safeguard max angular divergence from fuselage nozzle axis (<= 24 deg) during sharp cold-launch pivots.
+  const cosAngle = tr.outAxis.dot(fwd);
+  const minCos = 0.9135; // cos(24 deg)
+  if (cosAngle < minCos) {
+    const tClamp = Math.min(1.0, (minCos - cosAngle) / Math.max(1e-4, 1.0 - cosAngle));
+    tr.outAxis.lerp(fwd, tClamp).normalize();
+  }
+
+  // Real curved wake deflection along the past flight path (+a_perp / targetDir - smoothDir):
+  // curves the flame tail gracefully INTO the curved smoke contrail during high-G turns & pivots!
+  _slipLag.subVectors(_slipTargetDir, tr.smoothDir);
+  const lagAlong = _slipLag.dot(tr.outAxis);
+  _slipLag.addScaledVector(tr.outAxis, -lagAlong);
+
+  const accAlong = tr.smoothAccelPerp.dot(tr.outAxis);
+  _slipAccel.copy(tr.smoothAccelPerp).addScaledVector(tr.outAxis, -accAlong);
+  const accGain = 0.22 / Math.max(spd, 140.0);
+
+  tr.outBend.copy(_slipLag).multiplyScalar(1.35).addScaledVector(_slipAccel, accGain);
+  const bendMag = tr.outBend.length();
+  if (bendMag > 0.26) {
+    tr.outBend.multiplyScalar(0.26 / bendMag);
+  }
+  return tr;
+}
+
 function resetMissileRuntimeFlags() {
   for (const m of state.missiles) {
     m.launched = false;
@@ -843,6 +1165,8 @@ function resetMissileRuntimeFlags() {
     m.reentryHeat = 0.0;
     m.ablativeAccum = 0.0;
     m.prevVel = null;
+    resetSlipstreamTracker(m.slipstream);
+    resetSlipstreamTracker(m.threatSlipstream);
     m.clusterSplitTriggered = false;
     if (m.airframe) {
       m.airframe.group.visible = false;
@@ -912,8 +1236,8 @@ function precomputeCharts() {
     if (lead.launchDelay > 0.02 && lead.launchDelay < totalDur) {
       markers.push({ progress: lead.launchDelay / totalDur, label: 'Launch' });
     }
-    if (lead.intercepted && lead.samEndTime < totalDur * 0.99) {
-      markers.push({ progress: lead.samEndTime / totalDur, label: 'H2K' });
+    if (lead.samEndTime < totalDur * 0.99) {
+      markers.push({ progress: lead.samEndTime / totalDur, label: lead.intercepted ? 'H2K' : 'Overshoot' });
     }
   } else {
     const start = lead.launchOrigin;
@@ -934,8 +1258,9 @@ function precomputeCharts() {
       const ignSec = kalibrLaunchDuration(lead.variation);
       if (ignSec < effDur) markers.push({ progress: ignSec / effDur, label: 'Ignition' });
     } else if (state.type === Type.Oreshnik) {
-      const sepSec = oreshnikStageSeparationAge(fullDur, lead.variation);
-      if (sepSec < effDur) markers.push({ progress: sepSec / effDur, label: 'Stage 1' });
+      const st = computeOreshnikStageState(0, fullDur, lead.variation);
+      if (st.tSep < effDur) markers.push({ progress: st.tSep / effDur, label: 'Stage 1' });
+      if (st.tBurnout < effDur) markers.push({ progress: st.tBurnout / effDur, label: 'MECO' });
     } else if (state.warhead === WarheadKind.Cluster && lead.clusterSplitSec > 0 && lead.clusterSplitSec < effDur) {
       markers.push({ progress: lead.clusterSplitSec / effDur, label: 'Cluster' });
     }
@@ -987,13 +1312,30 @@ function rebuildScenario(reframeCamera = false) {
     const isMiss = missRoll < state.missChance / 100;
 
     if (airDef) {
+      const serial = (7 + i * 17 + state.salvoSeed * 37) >>> 0;
       const threatVar = defaultVariation();
-      threatVar.approachSeed = (0x55aa0011 * (i + 1) + state.salvoSeed * 19) >>> 0;
-      const spreadX = (hash01(state.salvoSeed, i * 29 + 5) - 0.5) * state.dispersion * 2.0;
+      // Mode-0 gentle base approach so all high-G curves come cleanly from Corsairs-style live threat evasion!
+      threatVar.approachSeed = ((0x05aa0011 * (i + 1) + state.salvoSeed * 19) & 0x0fffffff) >>> 0;
+      threatVar.configuredSpeed = 0.68 * state.configuredSpeed;
+
+      // Orient wide staggered Corsairs dogfight corridors (~3.6..4.5 km) along target bearing!
+      const tgtHoriz = Math.max(2600, Math.hypot(target.x, target.z));
+      const baseRange = Math.max(3800, tgtHoriz);
+      const fwdX = tgtHoriz > 1 ? target.x / tgtHoriz : 0;
+      const fwdZ = tgtHoriz > 1 ? target.z / tgtHoriz : 1;
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const slotSpan = Math.max(1, state.salvoCount - 1);
+      const normSlot = state.salvoCount === 1 ? 0 : (i / slotSpan) * 2.0 - 1.0; // -1 .. +1
+      const latSpread = normSlot * Math.max(540, state.dispersion * 4.5)
+        + (hash01(state.salvoSeed, i * 29 + 5) - 0.5) * Math.max(160, state.dispersion * 2.0);
+      const depthStagger = i * 280 + (hash01(state.salvoSeed, i * 31 + 11) - 0.5) * 180;
+      const threatRange = baseRange + depthStagger;
+      const threatAlt = Math.max(250, state.targetY) + ((i % 3) === 1 ? 120 : (i % 3) === 2 ? 60 : 10);
       const threatStart = {
-        x: target.x + spreadX + (i - (state.salvoCount - 1) * 0.5) * 140,
-        y: Math.max(24, state.targetY),
-        z: target.z,
+        x: fwdX * threatRange + rightX * latSpread,
+        y: threatAlt,
+        z: fwdZ * threatRange + rightZ * latSpread,
       };
       const defenseOrigin = { x: 0, y: COASTAL_BATTERY_SITE.patriot.padTopY, z: 0 };
       const threatDur = duration(Type.Kinzhal, threatStart, defenseOrigin, threatVar);
@@ -1006,10 +1348,12 @@ function rebuildScenario(reframeCamera = false) {
         variation,
         {
           forceMiss: isMiss,
-          serial: (7 + i * 17 + state.salvoSeed * 37) >>> 0,
+          serial,
           samType: state.type,
           cellIndex: i,
           salvoIndex: i,
+          salvoSeed: state.salvoSeed,
+          evasionRadius: 1200,
           enableEvasion: true,
         }
       );
@@ -1017,19 +1361,19 @@ function rebuildScenario(reframeCamera = false) {
       const activeDur = ic.intercepted ? ic.samEndTime : ic.threatDur;
       maxDur = Math.max(maxDur, activeDur);
 
-      // Subtle Overview-only trajectory wires
+      // Subtle Overview-only trajectory wires showing curving S-turns, corkscrews, and Patriot chases
       const tPts = ic.threatPath.map((pt) => new THREE.Vector3(pt.pos.x, pt.pos.y, pt.pos.z));
       if (tPts.length >= 2) {
         trajectoryLinesGroup.add(new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(tPts),
-          new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: i === 0 ? 0.32 : 0.14 })
+          new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: i === 0 ? 0.28 : 0.16 })
         ));
       }
       const sPts = ic.samPath.map((pt) => new THREE.Vector3(pt.pos.x, pt.pos.y, pt.pos.z));
       if (sPts.length >= 2) {
         trajectoryLinesGroup.add(new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(sPts),
-          new THREE.LineBasicMaterial({ color: meta.color, transparent: true, opacity: i === 0 ? 0.42 : 0.18 })
+          new THREE.LineBasicMaterial({ color: meta.color, transparent: true, opacity: i === 0 ? 0.30 : 0.18 })
         ));
       }
 
@@ -1046,6 +1390,10 @@ function rebuildScenario(reframeCamera = false) {
         intercepted: ic.intercepted,
         hitToKill: ic.hitToKill,
         missDistance: ic.missDistance,
+        maneuverProfile: ic.maneuverProfile || 'S-Turn',
+        maxEvasionDisplacementM: ic.maxEvasionDisplacementM || 0,
+        peakSamLateralG: ic.peakSamLateralG || 0,
+        breakthroughImpactPos: ic.breakthroughImpactPos || null,
         variation,
         dur: ic.samDur,
         launchDelay: ic.launchDelay,
@@ -1073,6 +1421,8 @@ function rebuildScenario(reframeCamera = false) {
         reentryHeat: 0,
         ablativeAccum: 0,
         prevVel: null,
+        slipstream: createSlipstreamTracker(),
+        threatSlipstream: createSlipstreamTracker(),
       });
       continue;
     }
@@ -1138,7 +1488,7 @@ function rebuildScenario(reframeCamera = false) {
       new THREE.LineBasicMaterial({
         color: hitTerrain ? 0xf59e0b : isMiss ? 0x94a3b8 : meta.color,
         transparent: true,
-        opacity: i === 0 ? 0.30 : 0.13,
+        opacity: i === 0 ? 0.20 : 0.085,
       })
     ));
 
@@ -1254,12 +1604,13 @@ function rebuildScenario(reframeCamera = false) {
       reentryHeat: 0,
       ablativeAccum: 0,
       prevVel: null,
+      slipstream: createSlipstreamTracker(),
     });
   }
 
   state.flightDuration = Math.max(0.5, maxDur);
   precomputeCharts();
-  applyCameraMode(reframeCamera);
+  applyCameraMode(reframeCamera, false, !reframeCamera);
   if (hud) {
     hud.syncUI();
     hud.updateTelemetry(getTelemetrySnapshot());
@@ -1267,60 +1618,9 @@ function rebuildScenario(reframeCamera = false) {
 }
 
 // ============================================================================
-// 7. 5 Camera Modes + Causal Recoil + Real Scale Framing
+// 7. 5 Camera Modes + Cinematic Auto-Camera Director Wiring
 // ============================================================================
-const recoilState = {
-  active: false,
-  age: 0,
-  duration: 0.065,
-  strength: 0,
-  dir: new THREE.Vector3(0, 1, 0),
-  seed: 1,
-};
-
-function triggerCameraRecoil(strength, durationSec, originVec = null) {
-  if (externalCaptureMode) return; // 100% deterministic in ?capture=1
-  const s = Math.min(2.2, Math.max(0, strength));
-  if (s <= 0.01) return;
-  recoilState.active = true;
-  recoilState.age = 0;
-  recoilState.duration = Math.max(0.04, durationSec);
-  recoilState.strength = s;
-  recoilState.seed = (recoilState.seed + 17) >>> 0;
-  if (originVec) {
-    recoilState.dir.subVectors(camera.position, originVec).normalize();
-  } else {
-    recoilState.dir.set(0.25, 0.92, -0.28).normalize();
-  }
-}
-
-const _recoilOffset = new THREE.Vector3();
-function evaluateRecoilOffset(dt) {
-  _recoilOffset.set(0, 0, 0);
-  if (!recoilState.active || externalCaptureMode) return _recoilOffset;
-  recoilState.age += dt;
-  const u = recoilState.age / recoilState.duration;
-  if (u >= 1.0) {
-    recoilState.active = false;
-    return _recoilOffset;
-  }
-  // Sharp causal kick + exponential settle (zero long sinusoidal wobble)
-  const env = Math.sin(u * Math.PI) * Math.exp(-u * 2.8) * recoilState.strength;
-  const amp = state.camMode === 'launch' ? 0.55 : state.camMode === 'intercept' ? 1.85 : 1.1;
-  _recoilOffset.copy(recoilState.dir).multiplyScalar(env * amp);
-  _recoilOffset.y += env * amp * 0.45;
-  return _recoilOffset;
-}
-
-function setCameraFov(targetFov, alpha = 1.0) {
-  const next = alpha >= 1.0 ? targetFov : camera.fov + (targetFov - camera.fov) * alpha;
-  if (Math.abs(next - camera.fov) > 0.02) {
-    camera.fov = next;
-    camera.updateProjectionMatrix();
-  }
-}
-
-function applyCameraMode(reframe = true, forceSnap = false) {
+function applyCameraMode(reframe = true, forceSnap = false, preserveOverride = false) {
   const inspect = state.camMode === 'inspect';
   const airDef = isAirDefense(state.type);
   const showOverviewLines = !inspect && state.camMode === 'overview';
@@ -1351,14 +1651,27 @@ function applyCameraMode(reframe = true, forceSnap = false) {
   keyLight.visible = !inspect;
   rimLight.visible = !inspect;
   underFill.visible = !inspect;
-  hemiLight.intensity = inspect ? 0.44 : 0.56;
+  hemiLight.intensity = inspect ? 0.44 : 0.64;
 
   if (inspect) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
   }
 
-  if (!reframe) return;
+  if (!reframe) {
+    if (!inspect) {
+      cameraDirector.configureMode(state.camMode, {
+        start: getStart(),
+        target: getTarget(),
+        trajectoryLinesGroup,
+        lead: state.missiles[0] || null,
+        airDef,
+        forceSnap,
+        preserveOverride: preserveOverride || cameraDirector.isUserOverride(),
+      });
+    }
+    return;
+  }
 
   if (inspect) {
     const wasFar = camera.position.length() > 80;
@@ -1366,6 +1679,7 @@ function applyCameraMode(reframe = true, forceSnap = false) {
     camera.far = 420;
     camera.fov = 38;
     camera.updateProjectionMatrix();
+    controls.minPolarAngle = 0.04;
     controls.maxPolarAngle = Math.PI * 0.62;
     controls.minDistance = 2.0;
 
@@ -1390,262 +1704,40 @@ function applyCameraMode(reframe = true, forceSnap = false) {
     if (wasFar || externalCaptureMode || forceSnap) {
       controls.target.copy(goalT);
       camera.position.copy(goalP);
-      camGoalTarget = null;
-      camGoalPos = null;
+      inspectGoalTarget = null;
+      inspectGoalPos = null;
       controls.update();
     } else {
-      camGoalTarget = goalT;
-      camGoalPos = goalP;
+      inspectGoalTarget = goalT;
+      inspectGoalPos = goalP;
     }
+    cameraDirector.configureMode('inspect');
     return;
   }
 
-  const wasInspect = camera.position.length() < 80;
+  inspectGoalPos = null;
+  inspectGoalTarget = null;
   camera.near = 1.2;
   camera.far = 120000;
-  controls.maxPolarAngle = Math.PI * 0.494;
+  controls.minPolarAngle = 0.04;
+  controls.maxPolarAngle = Math.PI * 0.89;
   controls.minDistance = 6.0;
 
-  if (state.camMode === 'overview') {
-    camera.fov = 45;
-    camera.updateProjectionMatrix();
-    const box = new THREE.Box3();
-    const start = getStart();
-    const target = getTarget();
-    box.expandByPoint(new THREE.Vector3(start.x, start.y, start.z));
-    box.expandByPoint(new THREE.Vector3(target.x, Math.max(0, target.y), target.z));
-    trajectoryLinesGroup.children.forEach((child) => {
-      if (child.isLine && child.geometry && child.geometry.attributes.position) {
-        child.geometry.computeBoundingBox();
-        if (child.geometry.boundingBox) box.union(child.geometry.boundingBox);
-      }
-    });
-    const center = new THREE.Vector3();
-    const size = new THREE.Vector3();
-    box.getCenter(center);
-    box.getSize(size);
-
-    const dx = target.x - start.x;
-    const dz = target.z - start.z;
-    const horiz = Math.max(1, Math.hypot(dx, dz));
-    const fx = dx / horiz;
-    const fz = dz / horiz;
-    const sx = -fz;
-    const sz = fx;
-    const fovRad = (camera.fov * Math.PI) / 180;
-    const aspect = Math.max(0.35, camera.aspect);
-    const spanHoriz = Math.max(400, Math.hypot(size.x, size.z));
-    const spanVert = Math.max(120, size.y);
-    const fitDist = Math.max(
-      (spanVert * 0.65) / Math.tan(fovRad * 0.5),
-      (spanHoriz * 0.68) / (Math.tan(fovRad * 0.5) * aspect)
-    ) * 1.12;
-
-    const goalT = new THREE.Vector3(center.x, Math.max(22, center.y * 0.66), center.z);
-    const goalP = new THREE.Vector3(
-      center.x + (sx * 0.94 - fx * 0.14) * fitDist,
-      Math.max(120, center.y + Math.max(spanVert * 0.42, fitDist * 0.25)),
-      center.z + (sz * 0.94 - fz * 0.14) * fitDist
-    );
-    if (wasInspect || !hasFramedOnce || externalCaptureMode || forceSnap) {
-      hasFramedOnce = true;
-      controls.target.copy(goalT);
-      camera.position.copy(goalP);
-      camGoalTarget = null;
-      camGoalPos = null;
-      controls.update();
-    } else {
-      camGoalTarget = goalT;
-      camGoalPos = goalP;
-    }
-  } else if (state.camMode === 'launch') {
-    camera.fov = 38;
-    camera.updateProjectionMatrix();
-    launchNeedsSnap = true;
-    const target = getTarget();
-    const az = Math.atan2(target.x, target.z);
-    const sideX = Math.cos(az);
-    const sideZ = -Math.sin(az);
-    const fwdX = Math.sin(az);
-    const fwdZ = Math.cos(az);
-    if (airDef) {
-      // Low-angle concrete revetment telephoto framing M903 canisters + AN/MPQ-65 radar + concrete pad
-      controls.target.set(3.0, 10.5, -1.5);
-      camera.position.set(sideX * 32 + fwdX * 16, 13.5, sideZ * 32 + fwdZ * 16);
-    } else {
-      // Low-angle deck telephoto framing Gorshkov UKSK VLS foredeck
-      controls.target.set(0, 13.5, 2.0);
-      camera.position.set(30, 14.2, 24);
-    }
-    camGoalPos = null;
-    camGoalTarget = null;
-    controls.update();
-  } else if (state.camMode === 'intercept') {
-    camera.fov = 38;
-    camera.updateProjectionMatrix();
-    interceptNeedsSnap = true;
-    const lead = state.missiles[0];
-    if (lead && lead.airDef && lead.samEndPt) {
-      const p = lead.samEndPt;
-      controls.target.set(p.x, p.y, p.z);
-      camera.position.set(p.x + 165, Math.max(40, p.y + 45), p.z - 140);
-    } else {
-      const t = getTarget();
-      controls.target.set(t.x, Math.max(12, t.y + 18), t.z);
-      camera.position.set(t.x + 175, Math.max(55, t.y + 72), t.z - 220);
-    }
-    camGoalPos = null;
-    camGoalTarget = null;
-    controls.update();
-  } else if (state.camMode === 'follow') {
-    camera.fov = 40;
-    camera.updateProjectionMatrix();
-    followNeedsSnap = true;
-    camGoalPos = null;
-    camGoalTarget = null;
-  }
+  cameraDirector.configureMode(state.camMode, {
+    start: getStart(),
+    target: getTarget(),
+    trajectoryLinesGroup,
+    lead: state.missiles[0] || null,
+    airDef,
+    forceSnap,
+    preserveOverride,
+  });
+  controls.update();
 }
 
 const _camTargetVec = new THREE.Vector3();
 const _camDesiredPos = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
-
-function updateFollowCamera(pos, fwd, mach, rawDt, fallbackDir) {
-  // Real 1.0x scale off-axis above-starboard telephoto (40 deg -> 37 deg tightening in high Mach)
-  const desiredFov = 40.0 - 3.0 * Math.min(1, Math.max(0, (mach - 1.5) / 5.5));
-  setCameraFov(desiredFov, followNeedsSnap ? 1.0 : 1 - Math.exp(-4.0 * rawDt));
-
-  const mLen = Math.max(8, noseTip(state.type) - tailTip(state.type));
-  let hx = fwd.x;
-  let hz = fwd.z;
-  const hLen = Math.hypot(hx, hz);
-  if (hLen > 0.15) {
-    hx /= hLen;
-    hz /= hLen;
-  } else if (fallbackDir) {
-    hx = fallbackDir.x;
-    hz = fallbackDir.z;
-  } else {
-    hx = 0;
-    hz = 1;
-  }
-  const rightX = -hz;
-  const rightZ = hx;
-
-  const backDist = mLen * 2.75;
-  const sideDist = mLen * 1.15;
-  const upDist = mLen * 0.62;
-
-  _camTargetVec.set(pos.x + fwd.x * mLen * 0.30, pos.y + fwd.y * mLen * 0.30, pos.z + fwd.z * mLen * 0.30);
-  _camDesiredPos.set(
-    pos.x - fwd.x * backDist + rightX * sideDist,
-    Math.max(4.5, pos.y - fwd.y * backDist * 0.48 + upDist),
-    pos.z - fwd.z * backDist + rightZ * sideDist
-  );
-
-  const recoil = evaluateRecoilOffset(rawDt);
-  _camDesiredPos.add(recoil);
-
-  if (followNeedsSnap) {
-    controls.target.copy(_camTargetVec);
-    camera.position.copy(_camDesiredPos);
-    followNeedsSnap = false;
-  } else {
-    const tAlpha = 1 - Math.exp(-18 * rawDt);
-    const pAlpha = 1 - Math.exp(-11 * rawDt);
-    controls.target.lerp(_camTargetVec, tAlpha);
-    camera.position.lerp(_camDesiredPos, pAlpha);
-  }
-}
-
-function updateLaunchCamera(leadPos, rawDt) {
-  const airDef = isAirDefense(state.type);
-  const target = getTarget();
-  const az = Math.atan2(target.x, target.z);
-  const sideX = Math.cos(az);
-  const sideZ = -Math.sin(az);
-  const fwdX = Math.sin(az);
-  const fwdZ = Math.cos(az);
-
-  if (airDef) {
-    _camDesiredPos.set(sideX * 32 + fwdX * 16, 13.5, sideZ * 32 + fwdZ * 16);
-  } else {
-    _camDesiredPos.set(30, 14.2, 24);
-  }
-  const recoil = evaluateRecoilOffset(rawDt);
-  _camDesiredPos.add(recoil);
-
-  if (leadPos) {
-    // Smoothly tilt up from VLS/canister mouth to follow climbing salvo without losing deck/pad context
-    const leadDelay = state.missiles[0] ? (state.missiles[0].launchDelay || 0) : 0;
-    const postLaunch = Math.max(0, state.elapsed - leadDelay);
-    const blend = Math.min(airDef ? 0.45 : 0.65, postLaunch * (airDef ? 0.24 : 0.28));
-    const baseX = airDef ? 3.0 : 0.0;
-    const baseY = airDef ? 10.5 : 12.5;
-    const baseZ = airDef ? -1.5 : 2.0;
-    _camTargetVec.set(
-      baseX + (leadPos.x - baseX) * blend,
-      baseY + (Math.min(leadPos.y, 260) - baseY) * blend,
-      baseZ + (leadPos.z - baseZ) * blend
-    );
-  } else {
-    _camTargetVec.set(airDef ? 3.0 : 0.0, airDef ? 10.5 : 13.0, airDef ? -1.5 : 2.0);
-  }
-
-  if (launchNeedsSnap) {
-    camera.position.copy(_camDesiredPos);
-    controls.target.copy(_camTargetVec);
-    launchNeedsSnap = false;
-  } else {
-    const alpha = 1 - Math.exp(-10 * rawDt);
-    camera.position.lerp(_camDesiredPos, alpha);
-    controls.target.lerp(_camTargetVec, alpha);
-  }
-}
-
-function updateInterceptCamera(lead, samPos, threatPos, rawDt) {
-  const recoil = evaluateRecoilOffset(rawDt);
-  if (lead && lead.airDef) {
-    const hitPt = lead.samEndPt || { x: 0, y: 120, z: 1200 };
-    if (samPos && threatPos && !lead.exploded) {
-      const midX = (samPos.x + threatPos.x) * 0.5;
-      const midY = (samPos.y + threatPos.y) * 0.5;
-      const midZ = (samPos.z + threatPos.z) * 0.5;
-      const sep = Math.hypot(samPos.x - threatPos.x, samPos.y - threatPos.y, samPos.z - threatPos.z);
-      const standOff = Math.max(95, Math.min(460, sep * 0.85 + 95));
-      _camTargetVec.set(midX, Math.max(18, midY), midZ);
-      _camDesiredPos.set(midX + standOff * 0.78, Math.max(32, midY + standOff * 0.26), midZ - standOff * 0.62);
-    } else {
-      _camTargetVec.set(hitPt.x, Math.max(20, hitPt.y), hitPt.z);
-      _camDesiredPos.set(hitPt.x + 150, Math.max(36, hitPt.y + 42), hitPt.z - 125);
-    }
-  } else if (lead) {
-    const imp = lead.impactPoint || getTarget();
-    const cur = samPos || imp;
-    const distToImp = Math.hypot(cur.x - imp.x, cur.y - imp.y, cur.z - imp.z);
-    const blend = Math.min(0.50, Math.max(0, 1 - distToImp / 1100));
-    const targetY = Math.max(14, imp.y + Math.min(cur.y - imp.y, 260) * Math.max(0.28, blend));
-    _camTargetVec.set(
-      imp.x + (cur.x - imp.x) * blend * 0.65,
-      targetY,
-      imp.z + (cur.z - imp.z) * blend * 0.65
-    );
-    _camDesiredPos.set(imp.x + 195, Math.max(58, imp.y + 78), imp.z - 245);
-  } else {
-    return;
-  }
-
-  _camDesiredPos.add(recoil);
-  if (interceptNeedsSnap) {
-    camera.position.copy(_camDesiredPos);
-    controls.target.copy(_camTargetVec);
-    interceptNeedsSnap = false;
-  } else {
-    const alpha = 1 - Math.exp(-9 * rawDt);
-    camera.position.lerp(_camDesiredPos, alpha);
-    controls.target.lerp(_camTargetVec, alpha);
-  }
-}
 
 // ============================================================================
 // 8. Unified Simulation Stepper (Shared Identically by animate() & __apogeeDebug.stepTo())
@@ -1712,23 +1804,29 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
   targetReticle.material.uniforms.uPulse.value = 1.0 + 0.04 * Math.sin(simWallTime * 3.8);
 
   if (state.camMode === 'inspect') {
+    if (inspectGoalPos && inspectGoalTarget) {
+      const alpha = 1 - Math.exp(-7.5 * Math.max(0.001, rawDt));
+      camera.position.lerp(inspectGoalPos, alpha);
+      controls.target.lerp(inspectGoalTarget, alpha);
+      if (camera.position.distanceTo(inspectGoalPos) < 0.08 && controls.target.distanceTo(inspectGoalTarget) < 0.08) {
+        inspectGoalPos = null;
+        inspectGoalTarget = null;
+      }
+    }
     if (state.autoRotate && !state.paused && !externalCaptureMode) {
       inspectGroup.rotation.y += rawDt * 0.45;
     }
     return;
   }
 
-  // Advance pooled impact VFX, sparks & chunks
-  impactVfx.update(simDt, state.elapsed, sampleWindXZ, currentWorldObbs);
+  // Advance pooled impact VFX, sparks & chunks (pass monotonic simWallTime so clearScene()+triggerImpact() never falsely triggers backward-time clear)
+  impactVfx.update(simDt, simWallTime, sampleWindXZ, currentWorldObbs);
   debrisSparks.update(simDt, state.elapsed, sampleWindXZ, (hitPos, hitVel, scale) => {
     impactVfx.spawnWaterSplash(hitPos, hitVel, scale);
   });
 
-  // Consume any causal blast/H2K camera recoil impulse
-  const pendingRecoil = impactVfx.consumeCameraRecoil();
-  if (pendingRecoil && !externalCaptureMode) {
-    triggerCameraRecoil(pendingRecoil.strength, pendingRecoil.delaySec, pendingRecoil.origin);
-  }
+  // Drain any legacy impact recoil queue cleanly (director computes exact dist / 343 m/s acoustic arrival!)
+  impactVfx.consumeCameraRecoil();
 
   // Reset per-frame volumetric flight slots (repopulated below from live missiles)
   plumePool.clear();
@@ -1743,11 +1841,17 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
   let leadCamFwd = null;
   let leadCamMach = 0;
   let leadThreatPos = null;
+  let leadThreatFwd = null;
+  let leadSamAlive = false;
+  let leadThreatAlive = false;
+  let leadOreshnikStageState = null;
+  let leadKalibrLaunchDur = 0;
+  const airDefSubjects = [];
 
   if (!state.cleared) {
     state.elapsed += simDt;
 
-    // Auto-loop after calm 2.6 s cooldown
+    // Auto-loop after calm 2.6 s cooldown (respects manual userOverride!)
     if (
       state.autoLoop &&
       !externalCaptureMode &&
@@ -1755,9 +1859,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       state.elapsed > state.flightDuration + AUTO_LOOP_COOLDOWN_SEC
     ) {
       state.elapsed = 0;
-      followNeedsSnap = true;
-      launchNeedsSnap = true;
-      interceptNeedsSnap = true;
+      cameraDirector.onLoopRestart();
       clearAllVfx();
       resetMissileRuntimeFlags();
     }
@@ -1788,7 +1890,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         const tDistCam = camera.position.distanceTo(
           _tmpEuler.set(0, 0, 0) && _camDesiredPos.set(pThreat.x, pThreat.y, pThreat.z)
         );
-        const tDispScale = computeDisplayScale(state.camMode, tDistCam, state.range);
+        const tBaseScale = computeDisplayScale(state.camMode, tDistCam, state.range);
+        const tDispScale = state.camMode === 'overview' ? Math.min(3.0, tBaseScale * 1.18) : tBaseScale;
         m.threatAirframe.group.scale.setScalar(tDispScale);
         m.threatAirframe.group.position.set(pThreat.x, pThreat.y, pThreat.z);
         m.threatAirframe.group.up.copy(_upVec);
@@ -1801,11 +1904,12 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
 
           const tNozZ = m.threatAirframe.sockets.nozzleZ * tDispScale;
           _nozzlePos.set(pThreat.x + tFwd.x * tNozZ, pThreat.y + tFwd.y * tNozZ, pThreat.z + tFwd.z * tNozZ);
+          const tSlip = updateSlipstream(m.threatSlipstream, vThreat, tFwd, simDt, 0.12);
 
           if (plumeSlotIdx < 16 && tAero.motorThrottle > 0.02) {
             plumePool.updateSlot(plumeSlotIdx++, {
               origin: _nozzlePos,
-              forward: tFwd,
+              forward: tSlip.outAxis,
               radius: m.threatAirframe.sockets.bodyR * 0.92,
               length: m.threatAirframe.sockets.bodyR * 17.0,
               scale: tDispScale,
@@ -1813,6 +1917,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               mach: tAero.mach,
               throttle: tAero.motorThrottle,
               palette: 'solid',
+              bend: tSlip.outBend,
               time: simWallTime + idx * 1.37,
               seed: idx * 3.1 + 1.1,
             });
@@ -1839,7 +1944,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               _nozzlePos,
               tFwd,
               pThreat.y,
-              pThreat.y > 4200 ? 'ice' : 'solid',
+              'solid',
               state.elapsed
             );
           }
@@ -1855,8 +1960,14 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             m.padTopY,
             (state.salvoSeed * 97 + idx * 29 + 3) >>> 0
           );
-          if (idx === 0 && state.camMode === 'launch') {
-            triggerCameraRecoil(0.65, 0.065);
+          if (idx === 0 || state.camMode === 'launch') {
+            cameraDirector.notifyAcousticEvent({
+              origin: m.canisterOrigin || m.backblastOrigin,
+              strength: state.camMode === 'launch' ? 0.85 : 0.45,
+              durationSec: 0.22,
+              kind: 'launch',
+              wallTime: simWallTime,
+            });
           }
         }
 
@@ -1869,7 +1980,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           : new THREE.Vector3(0, 1, 0);
 
         const sDistCam = camera.position.distanceTo(_camDesiredPos.set(pSam.x, pSam.y, pSam.z));
-        const sDispScale = computeDisplayScale(state.camMode, sDistCam, state.range);
+        const sBaseScale = computeDisplayScale(state.camMode, sDistCam, state.range);
+        const sDispScale = state.camMode === 'overview' ? Math.min(3.0, sBaseScale * 1.18) : sBaseScale;
         m.airframe.group.scale.setScalar(sDispScale);
         m.airframe.group.position.set(pSam.x, pSam.y, pSam.z);
         m.airframe.group.up.copy(_upVec);
@@ -1885,26 +1997,16 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           const nozZ = m.airframe.sockets.nozzleZ * sDispScale;
           _nozzlePos.set(pSam.x + sFwd.x * nozZ, pSam.y + sFwd.y * nozZ, pSam.z + sFwd.z * nozZ);
 
-          // High-G lateral bend vector for plume deflection
-          _bendVec.set(0, 0, 0);
-          if (m.prevVel && simDt > 1e-4) {
-            const ax = (vSam.x - m.prevVel.x) / simDt;
-            const ay = (vSam.y - m.prevVel.y) / simDt;
-            const az = (vSam.z - m.prevVel.z) / simDt;
-            const along = ax * sFwd.x + ay * sFwd.y + az * sFwd.z;
-            _bendVec.set(
-              -(ax - along * sFwd.x) * 0.00025,
-              -(ay - along * sFwd.y) * 0.00025,
-              -(az - along * sFwd.z) * 0.00025
-            );
-          }
+          // Physically damped aerodynamic slipstream direction + centrifugal wake bend
+          const sSlip = updateSlipstream(m.slipstream, vSam, sFwd, simDt, 0.11);
+          _bendVec.copy(sSlip.outBend);
           m.prevVel = { x: vSam.x, y: vSam.y, z: vSam.z };
 
           const burning = samSample.motorOn !== false;
           if (plumeSlotIdx < 16 && burning) {
             plumePool.updateSlot(plumeSlotIdx++, {
               origin: _nozzlePos,
-              forward: sFwd,
+              forward: sSlip.outAxis,
               radius: m.airframe.sockets.bodyR * 0.96,
               length: m.airframe.sockets.bodyR * 18.0,
               scale: sDispScale,
@@ -1967,7 +2069,9 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           }
 
           if (simDt > 0 && burning) {
-            contrailSystem.pushNode(`sam_${idx}`, _nozzlePos, sFwd, pSam.y, 'patriot', state.elapsed);
+            const samHoriz = Math.hypot(pSam.x, pSam.z);
+            const samFloor = samHoriz < 38.0 ? m.padTopY : 0.35;
+            contrailSystem.pushNode(`sam_${idx}`, _nozzlePos, sFwd, pSam.y, 'patriot', state.elapsed, samFloor);
           }
         }
 
@@ -1976,7 +2080,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           m.exploded = true;
           const seed = (state.salvoSeed * 193 + idx * 53 + 7) >>> 0;
           if (m.intercepted) {
-            impactVfx.spawnBlast({
+            spawnImpactBlast({
               pos: m.samEndPt,
               kind: 'airburst_h2k',
               surface: 2,
@@ -1985,8 +2089,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             });
             debrisSparks.spawnH2KShower(m.samEndPt, m.momentumSum, seed);
             debrisSparks.spawnTumblingChunks(m.samEndPt, m.debrisVelocity, 28, seed);
+            cameraDirector.notifyAcousticEvent({
+              origin: m.samEndPt,
+              strength: 1.15,
+              durationSec: 0.30,
+              kind: 'impact',
+              wallTime: simWallTime,
+            });
           } else {
-            impactVfx.spawnBlast({
+            spawnImpactBlast({
               pos: m.samEndPt,
               kind: 'airburst_h2k',
               surface: 2,
@@ -1994,17 +2105,57 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               seed,
             });
             debrisSparks.spawnBlastSparks(m.samEndPt, { x: 0, y: 1, z: 0 }, 'airburst_h2k', 0.65, seed);
+            cameraDirector.notifyAcousticEvent({
+              origin: m.samEndPt,
+              strength: 0.72,
+              durationSec: 0.24,
+              kind: 'impact',
+              wallTime: simWallTime,
+            });
           }
         }
 
-        // Missed threat strikes coastal battery zone
+        // Surviving breakthrough Kinzhal dives past overshooting Patriot and strikes coastal defense site!
         if (!m.intercepted && state.elapsed >= m.threatDur && !m.threatImpacted) {
           m.threatImpacted = true;
-          const hitP = { x: 0, y: m.padTopY, z: 0 };
+          const endPos = m.breakthroughImpactPos || { x: 0, y: m.padTopY, z: 0 };
+          const hitP = { x: endPos.x, y: Math.max(m.padTopY, endPos.y), z: endPos.z };
           const seed = (state.salvoSeed * 251 + idx * 41 + 13) >>> 0;
-          impactVfx.spawnBlast({ pos: hitP, kind: 'conventional', surface: 1, scale: 1.0, seed });
-          debrisSparks.spawnBlastSparks(hitP, { x: 0, y: 1, z: 0 }, WarheadKind.Conventional, 1.0, seed);
+          refreshWorldObbs(hitP);
+          spawnImpactBlast({
+            pos: hitP,
+            incomingDir: tFwd,
+            warhead: WarheadKind.Conventional,
+            kind: 'conventional',
+            surface: 1,
+            scale: 1.65,
+            seed,
+          });
+          cameraDirector.notifyAcousticEvent({
+            origin: hitP,
+            strength: 1.35,
+            durationSec: 0.36,
+            kind: 'impact',
+            wallTime: simWallTime,
+          });
+          debrisSparks.spawnBlastSparks(hitP, { x: 0, y: 1, z: 0 }, WarheadKind.Conventional, 1.65, seed);
+          debrisSparks.spawnTumblingChunks(
+            hitP,
+            { x: tFwd.x * 110, y: 95, z: tFwd.z * 110 },
+            22,
+            seed
+          );
         }
+
+        airDefSubjects.push({
+          missile: m,
+          samPos: pSam,
+          samFwd: sFwd,
+          threatPos: pThreat,
+          threatFwd: tFwd,
+          samAlive,
+          threatAlive,
+        });
 
         if (idx === 0) {
           const phase = !samAlive
@@ -2030,6 +2181,9 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           leadCamFwd = samAlive ? sFwd : tFwd;
           leadCamMach = lastLeadTelemetry.mach;
           leadThreatPos = threatAlive ? pThreat : null;
+          leadThreatFwd = threatAlive ? tFwd : null;
+          leadSamAlive = samAlive;
+          leadThreatAlive = threatAlive;
         }
         continue;
       }
@@ -2068,8 +2222,14 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           m.deckY,
           (state.salvoSeed * 83 + idx * 31 + 5) >>> 0
         );
-        if (idx === 0 && state.camMode === 'launch') {
-          triggerCameraRecoil(0.68, 0.065);
+        if (idx === 0 || state.camMode === 'launch') {
+          cameraDirector.notifyAcousticEvent({
+            origin: m.launchOrigin,
+            strength: state.camMode === 'launch' ? 0.88 : 0.45,
+            durationSec: 0.22,
+            kind: 'launch',
+            wallTime: simWallTime,
+          });
         }
       }
 
@@ -2111,9 +2271,10 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       }
       const fwd = _fwdVec.clone();
 
-      // Real-scale sizing (1.0x in Follow / Launch / Inspect)
+      // Real-scale sizing (1.0x in Follow / Launch / Inspect; crisp visibility boost in Overview)
       const distCam = camera.position.distanceTo(_camDesiredPos.set(p.x, p.y, p.z));
-      const dispScale = computeDisplayScale(state.camMode, distCam, state.range);
+      const baseScale = computeDisplayScale(state.camMode, distCam, state.range);
+      const dispScale = state.camMode === 'overview' ? Math.min(3.0, baseScale * 1.18) : baseScale;
 
       m.airframe.group.scale.setScalar(dispScale);
       m.airframe.group.position.set(p.x, p.y, p.z);
@@ -2221,30 +2382,28 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           : 1.0;
         const effThrottle = aero.motorThrottle * ignitionRamp;
 
-        _bendVec.set(0, 0, 0);
-        if (m.prevVel && simDt > 1e-4) {
-          const ax = (vel.x - m.prevVel.x) / simDt;
-          const ay = (vel.y - m.prevVel.y) / simDt;
-          const az = (vel.z - m.prevVel.z) / simDt;
-          const along = ax * fwd.x + ay * fwd.y + az * fwd.z;
-          _bendVec.set(
-            -(ax - along * fwd.x) * 0.00018,
-            -(ay - along * fwd.y) * 0.00018,
-            -(az - along * fwd.z) * 0.00018
-          );
-        }
+        // Physically damped aerodynamic slipstream direction + real curved wake bend
+        const mSlip = updateSlipstream(m.slipstream, vel, fwd, simDt, 0.12);
+        _bendVec.copy(mSlip.outBend);
         m.prevVel = { x: vel.x, y: vel.y, z: vel.z };
 
         if (plumeSlotIdx < 16 && effThrottle > 0.02) {
-          const palette = (state.type === Type.Zircon || state.type === Type.Kalibr) ? 'scramjet' : 'solid';
+          // Kalibr: blazing solid booster through climb/accel, then hot glowing amber-orange turbofan/afterburner!
+          // Zircon: solid booster during initial launch boost, then blinding cyan-amber scramjet!
+          let palette = 'solid';
+          if (isKalibr) {
+            palette = (mAge < kalibrLaunchDur + 3.0) ? 'solid' : 'kalibr_cruise';
+          } else if (state.type === Type.Zircon) {
+            palette = aero.phase === 'Boost' ? 'solid' : 'scramjet';
+          }
           const nozR = isOreshnik && m.stageSeparated
             ? 0.94
             : m.airframe.sockets.bodyR * (state.type === Type.Zircon ? 0.90 : 0.94);
           plumePool.updateSlot(plumeSlotIdx++, {
             origin: _nozzlePos,
-            forward: fwd,
+            forward: mSlip.outAxis,
             radius: nozR,
-            length: Math.max(6.5, nozR * (isOreshnik ? 20.0 : 18.0)),
+            length: Math.max(6.5, nozR * (isOreshnik ? 20.0 : (palette === 'kalibr_cruise' ? 14.5 : 18.0))),
             scale: dispScale,
             altitude: p.y,
             mach: aero.mach,
@@ -2276,7 +2435,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         }
 
         // Detached Bow-Shock Reentry Plasma Sheath & Ablative Sparks (Oreshnik / Hypersonic Dive)
-        if (plasmaSlotIdx < 8 && m.reentryHeat > 0.08 && aero.mach >= 2.8) {
+        const oreshnikDiving = !isOreshnik || (vel.y < -160 && mAge > fullDur * 0.56);
+        if (plasmaSlotIdx < 8 && oreshnikDiving && m.reentryHeat > 0.08 && aero.mach >= 2.8) {
           plasmaPool.updateSlot(plasmaSlotIdx++, {
             nosePos: _nosePos,
             forward: fwd,
@@ -2289,7 +2449,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             seed: idx * 2.71 + 0.5,
           });
         }
-        if (simDt > 0 && m.reentryHeat > 0.22 && aero.mach >= 3.2) {
+        if (simDt > 0 && oreshnikDiving && m.reentryHeat > 0.22 && aero.mach >= 3.2) {
           m.ablativeAccum += simDt * (35.0 + 45.0 * m.reentryHeat);
           while (m.ablativeAccum >= 1.0) {
             m.ablativeAccum -= 1.0;
@@ -2302,15 +2462,29 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           }
         }
 
-        // Photometric Wind-Sheared Cylindrical Contrail
+        // Photometric Wind-Sheared Cylindrical Contrail (persists back to launch ship + VLS deck confinement!)
+        // Oreshnik phases & Kalibr cold-eject use separated trail keys so coast gaps NEVER bridge with right-angle lines!
         if (simDt > 0) {
           const emitCold = isKalibr && mAge <= kalibrEjectDur + 0.08;
           const emitMain = effThrottle > 0.05;
-          if (emitCold || emitMain) {
+          const emitReentry = isOreshnik && oreshnikDiving && m.reentryHeat > 0.16 && aero.mach >= 3.0;
+          if (emitCold || emitMain || emitReentry) {
             const trailStyle = emitCold
               ? 'cold_steam'
-              : (p.y > 4200 ? 'ice' : (state.type === Type.Zircon || isKalibr ? 'scramjet' : 'solid'));
-            contrailSystem.pushNode(`strike_${idx}`, _nozzlePos, fwd, p.y, trailStyle, state.elapsed);
+              : (emitReentry
+                ? 'reentry'
+                : (state.type === Type.Zircon || isKalibr ? 'scramjet' : 'solid'));
+            let trailKey = `strike_${idx}`;
+            if (isOreshnik) {
+              trailKey = emitReentry
+                ? `strike_re_${idx}`
+                : (m.stageSeparated ? `strike_s2_${idx}` : `strike_s1_${idx}`);
+            } else if (emitCold) {
+              trailKey = `strike_cold_${idx}`;
+            }
+            const horizFromShip = Math.hypot(p.x, p.z);
+            const shipDeckFloor = (emitCold || horizFromShip < 44.0) ? m.deckY : 0.35;
+            contrailSystem.pushNode(trailKey, _nozzlePos, fwd, p.y, trailStyle, state.elapsed, shipDeckFloor);
           }
         }
       }
@@ -2337,7 +2511,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               dart.exploded = true;
               m.clusterPool.darts[k].visible = false;
               const isLandHit = ds.pos.y > 2.0 || m.hitTerrain;
-              impactVfx.spawnBlast({
+              spawnImpactBlast({
                 pos: ds.pos,
                 incomingDir: ds.vel,
                 kind: 'cluster',
@@ -2400,7 +2574,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           : (state.type === Type.Oreshnik ? 1.32 : state.type === Type.Shtorm ? 1.12 : 1.0);
 
         if (!coalesceNuke) {
-          impactVfx.spawnBlast({
+          spawnImpactBlast({
             pos: impPt,
             incomingDir: fwd,
             warhead: isClusterCarrier ? WarheadKind.Conventional : state.warhead,
@@ -2408,6 +2582,13 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             surface: onLand ? 1 : 0,
             scale: blastScale,
             seed,
+          });
+          cameraDirector.notifyAcousticEvent({
+            origin: impPt,
+            strength: isNuclear ? 1.55 : 1.08,
+            durationSec: isNuclear ? 0.48 : 0.30,
+            kind: isNuclear ? 'nuclear' : 'impact',
+            wallTime: simWallTime,
           });
         }
         debrisSparks.spawnBlastSparks(
@@ -2447,30 +2628,47 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         leadCamPos = active ? p : (m.impactPoint || m.missileTarget);
         leadCamFwd = fwd;
         leadCamMach = aero.mach;
+        if (isOreshnik) {
+          leadOreshnikStageState = computeOreshnikStageState(mAge, fullDur, m.variation);
+        }
+        if (isKalibr) {
+          leadKalibrLaunchDur = kalibrLaunchDur;
+        }
       }
     }
   }
 
-  // Update active camera mode tracking
-  if (updateCamera) {
-    if (camGoalPos && camGoalTarget) {
-      camera.position.lerp(camGoalPos, 0.08);
-      controls.target.lerp(camGoalTarget, 0.08);
-      if (camera.position.distanceTo(camGoalPos) < 1.5 && controls.target.distanceTo(camGoalTarget) < 1.5) {
-        camGoalPos = null;
-        camGoalTarget = null;
-      }
-    } else if (state.camMode === 'follow' && leadCamPos && leadCamFwd) {
-      const target = getTarget();
-      const dx = target.x;
-      const dz = target.z;
-      const h = Math.max(1, Math.hypot(dx, dz));
-      updateFollowCamera(leadCamPos, leadCamFwd, leadCamMach, Math.max(0.001, rawDt), { x: dx / h, z: dz / h });
-    } else if (state.camMode === 'launch') {
-      updateLaunchCamera(leadCamPos, Math.max(0.001, rawDt));
-    } else if (state.camMode === 'intercept') {
-      updateInterceptCamera(state.missiles[0], leadCamPos, leadThreatPos, Math.max(0.001, rawDt));
-    }
+  // Update cinematic auto-camera director (100% hands-off when userOverride === true!)
+  if (updateCamera && state.camMode !== 'inspect' && !cameraDirector.isUserOverride()) {
+    const leadMissile = state.missiles[0] || null;
+    cameraDirector.update({
+      camMode: state.camMode,
+      type: state.type,
+      warhead: state.warhead,
+      nuclearTier: state.nuclearTier,
+      airDef: isAirDefense(state.type),
+      start: getStart(),
+      target: getTarget(),
+      lead: leadMissile,
+      leadPos: leadCamPos,
+      leadFwd: leadCamFwd,
+      mach: leadCamMach,
+      samPos: leadCamPos,
+      samFwd: leadCamFwd,
+      threatPos: leadThreatPos,
+      threatFwd: leadThreatFwd,
+      samAlive: leadSamAlive,
+      threatAlive: leadThreatAlive,
+      airDefSubjects,
+      oreshnikStageState: leadOreshnikStageState,
+      kalibrLaunchDur: leadKalibrLaunchDur,
+      elapsed: state.elapsed,
+      progress: lastLeadTelemetry.progress,
+      paused: state.paused,
+      cleared: state.cleared,
+      simDt,
+      wallTime: simWallTime,
+    }, Math.max(0.0001, rawDt));
   }
 
   // Sync unified atmosphere, ocean, basalt cliffs & contrails with live lights, waves & 3D OBBs
@@ -2487,10 +2685,10 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     dynamicBlastLight.intensity = 0;
   }
 
-  // Pack top 2 physically relevant ocean surface lights (brightest blast flash + lowest sea-level plume).
-  // Every active ocean light evaluates 6-OBB ray shadows across full Retina 2x fragments;
-  // capping at 2 preserves 100% of blast & sea-skim reflections while keeping 6-missile salvos locked at 60 FPS!
-  const MAX_OCEAN_ACTIVE_LIGHTS = 2;
+  // Pack ALL active blast flashes + salvo rocket plumes into all 6 ocean reflection slots
+  // (sorted by physical water-surface optical importance so EVERY missile in a 3- or 6-missile
+  // salvo casts its own reflection on the ocean!).
+  const MAX_OCEAN_ACTIVE_LIGHTS = 6;
   let oLightIdx = 0;
   for (let i = 0; i < activeFlashLights.length && oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS; ++i) {
     const fl = activeFlashLights[i];
@@ -2499,25 +2697,21 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     oLightIdx++;
   }
   if (oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS && activePlumeLights.length > 0) {
-    // Prefer plumes closest to the sea surface (< 340 m) where water reflections are physically visible
-    let bestPlume = null;
-    let bestScore = -1;
+    const rankedPlumes = [];
     for (let i = 0; i < activePlumeLights.length; ++i) {
       const pl = activePlumeLights[i];
-      if (pl.position.y > 340) continue;
-      const altFade = 1.0 / (1.0 + pl.position.y * 0.012);
-      const score = pl.intensity * altFade;
-      if (score > bestScore) {
-        bestScore = score;
-        bestPlume = pl;
-      }
+      if (pl.position.y > 750) continue;
+      const altFade = 1.0 / (1.0 + Math.max(0, pl.position.y) * 0.0085);
+      rankedPlumes.push({ pl, score: pl.intensity * altFade });
     }
-    if (bestPlume) {
-      oceanPlumeLightsBuf[oLightIdx].pos.copy(bestPlume.position);
+    rankedPlumes.sort((a, b) => b.score - a.score);
+    for (let i = 0; i < rankedPlumes.length && oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS; ++i) {
+      const pl = rankedPlumes[i].pl;
+      oceanPlumeLightsBuf[oLightIdx].pos.copy(pl.position);
       oceanPlumeLightsBuf[oLightIdx].col.set(
-        bestPlume.color.r * bestPlume.intensity,
-        bestPlume.color.g * bestPlume.intensity,
-        bestPlume.color.b * bestPlume.intensity
+        pl.color.r * pl.intensity,
+        pl.color.g * pl.intensity,
+        pl.color.b * pl.intensity
       );
       oLightIdx++;
     }
@@ -2623,22 +2817,40 @@ function renderFivePassFrame() {
     plumePool.renderVolPass(renderer, camera, halfDepthTex, volRT);
     machConePool.renderVolPass(renderer, camera, halfDepthTex, volRT);
     plasmaPool.renderVolPass(renderer, camera, halfDepthTex, volRT);
-    impactVfx.renderVolPass(renderer, camera, halfDepthTex, volRT);
+    if (!impactVfx.hasActiveVols || impactVfx.hasActiveVols()) {
+      impactVfx.renderVolPass(renderer, camera, halfDepthTex, volRT, sceneRT.depthTexture);
+    }
 
     // Cross-Bilateral Depth-Aware Composite volRT -> color-only hdrRT (zero halos / hatching!)
     volCompositeMat.setCamera(camera);
     renderer.autoClear = false;
     renderer.setRenderTarget(hdrRT);
     renderer.render(volCompositeScene, orthoCam);
+
+    // Pass 3c: Full-Resolution HDR Rocket Motor Torches, Reentry Meteor Glow & Shockwave Lance/WP/Sparks -> color-only hdrRT
+    // Reads sceneRT.depthTexture cleanly with ZERO framebuffer feedback loop (hdrRT has no depth attachment!)
+    _viewportVec.set(drawW, drawH);
+    renderer.setRenderTarget(hdrRT);
+    plumePool.renderTorchPass(renderer, camera, sceneRT.depthTexture, _viewportVec, simWallTime);
+    plasmaPool.renderGlowPass(renderer, camera, sceneRT.depthTexture, _viewportVec, simWallTime);
+    if (typeof impactVfx.renderPass3c === 'function') {
+      impactVfx.renderPass3c(renderer, camera, sceneRT.depthTexture, _viewportVec);
+    }
     renderer.autoClear = true;
 
     // Pass 4 (LAZY — 0.0 ms when no active shockwaves or reentry shimmer!)
     const shimmerProxies = plasmaPool.getHeatShimmerProxies();
-    if (impactVfx.hasActiveRefraction(shimmerProxies)) {
+    const hasShocks = typeof impactVfx.hasActiveShocks === 'function'
+      ? impactVfx.hasActiveShocks(shimmerProxies)
+      : impactVfx.hasActiveRefraction(shimmerProxies);
+    if (hasShocks) {
       blitTarget(hdrRT.texture, sceneCopyRT);
       renderer.setRenderTarget(hdrRT);
       _viewportVec.set(drawW, drawH);
-      impactVfx.renderRefractionPass(
+      const renderShockFn = typeof impactVfx.renderShockPass === 'function'
+        ? impactVfx.renderShockPass
+        : impactVfx.renderRefractionPass;
+      renderShockFn(
         renderer,
         camera,
         sceneCopyRT.texture,
@@ -2745,11 +2957,19 @@ function warmUpAllPipelines() {
   });
   impactVfx.spawnBlast({ pos: wPos, kind: 'conventional', surface: 0, scale: 1.0, seed: 1 });
   impactVfx.spawnBlast({ pos: wPos, kind: 'nuclear', tier: 2, surface: 0, scale: 1.0, seed: 2 });
+  impactVfx.spawnBlast({
+    pos: wPos,
+    incomingDir: { x: 0.45, y: -0.78, z: 0.43 },
+    warhead: WarheadKind.Focused,
+    surface: 0,
+    scale: 1.0,
+    seed: 3,
+  });
   impactVfx.spawnWaterSplash(wPos, { x: 0, y: -1, z: 0.3 }, 1.0, 3);
-  impactVfx.update(0.25, 0.25, sampleWindXZ, currentWorldObbs);
+  impactVfx.update(0.28, 0.28, sampleWindXZ, currentWorldObbs);
   debrisSparks.spawnH2KShower(wPos, { x: 0, y: -200, z: 500 }, 4);
   debrisSparks.spawnTumblingChunks(wPos, { x: 0, y: 20, z: 100 }, 8, 5);
-  debrisSparks.update(0.016, 0.25, sampleWindXZ);
+  debrisSparks.update(0.016, 0.28, sampleWindXZ);
   contrailSystem.pushNode('warm', wPos, camFwd, 100, 'solid', 0.0);
   contrailSystem.pushNode('warm', wPos.clone().addScaledVector(camFwd, 8), camFwd, 100, 'solid', 0.1);
   contrailSystem.update(0.016, 0.1, camera, SUN_DIR, sampleWindXZ, [], sceneRT.depthTexture, _viewportVec);
@@ -2759,6 +2979,7 @@ function warmUpAllPipelines() {
   renderFivePassFrame();
 
   clearAllVfx();
+  simWallTime = 0.28;
   for (let i = 0; i < actors.length; ++i) actors[i].visible = savedVis[i];
 
   bootWarmupMs = performance.now() - t0;
@@ -2857,9 +3078,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   state.range = Math.min(10000, Math.max(250, pt.range));
   state.paused = false;
   state.cleared = false;
-  followNeedsSnap = true;
-  launchNeedsSnap = true;
-  interceptNeedsSnap = true;
+  _flyVel.set(0, 0, 0);
+  cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
   rebuildScenario(false);
 });
 
@@ -2877,7 +3097,9 @@ function exportActiveObj() {
   window.setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
-const hud = createApogeeHud({
+const TIME_SCALE_STEPS = Object.freeze([0.1, 0.25, 0.5, 1.0, 1.5, 2.0]);
+
+hud = createApogeeHud({
   state,
   Type,
   TYPE_ORDER,
@@ -2887,29 +3109,76 @@ const hud = createApogeeHud({
   onSelectType(typeId) {
     state.type = typeId;
     state.cleared = false;
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: state.camMode !== 'overview', resetBeats: true, nextMode: state.camMode });
     rebuildScenario(true);
   },
   onSelectCamera(camMode) {
     state.camMode = camMode;
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
-    applyCameraMode(true);
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: camMode });
+    applyCameraMode(true, true, false);
+  },
+  onResetCamera() {
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
+    applyCameraMode(true, true, false);
+    if (state.paused && state.camMode !== 'inspect') {
+      contrailSystem.updateOrientationOnly(camera);
+    }
+    renderFivePassFrame();
   },
   onReplay() {
     state.salvoSeed = (state.salvoSeed + 1) >>> 0;
     state.paused = false;
     state.cleared = false;
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
     rebuildScenario(false);
+    applyCameraMode(true, true, false);
   },
   onTogglePause() {
     state.paused = !state.paused;
+  },
+  onStepFrame() {
+    state.paused = true;
+    const stepDt = 1 / 60;
+    stepSimulationFrame(stepDt, { updateCamera: !cameraDirector.isUserOverride(), rawDt: stepDt });
+    controls.update();
+    if (state.camMode !== 'inspect' && cameraDirector.isUserOverride()) {
+      cameraDirector.enforceManualClearance(3.5);
+    }
+    if (state.camMode !== 'inspect') {
+      contrailSystem.updateOrientationOnly(camera);
+      _viewportVec.set(drawW, drawH);
+      eventPuffPool.update(0, simWallTime, camera, SUN_DIR, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
+    }
+    hud.syncUI();
+    hud.updateTelemetry(getTelemetrySnapshot());
+    renderFivePassFrame();
+  },
+  onAdjustTimeScale(deltaDir) {
+    const dir = deltaDir >= 0 ? 1 : -1;
+    let bestIdx = 0;
+    let bestErr = 1e9;
+    for (let i = 0; i < TIME_SCALE_STEPS.length; ++i) {
+      const err = Math.abs(TIME_SCALE_STEPS[i] - state.timeScale);
+      if (err < bestErr) {
+        bestErr = err;
+        bestIdx = i;
+      }
+    }
+    const nextIdx = Math.max(0, Math.min(TIME_SCALE_STEPS.length - 1, bestIdx + dir));
+    state.timeScale = TIME_SCALE_STEPS[nextIdx];
+    hud.syncUI();
+    return state.timeScale;
+  },
+  onToggleHudHide(force) {
+    const nextHidden = typeof force === 'boolean'
+      ? force
+      : !document.body.classList.contains('hud-hidden');
+    document.body.classList.toggle('hud-hidden', nextHidden);
+    return nextHidden;
   },
   onClear() {
     state.cleared = true;
@@ -2958,13 +3227,13 @@ const hud = createApogeeHud({
   onReset() {
     Object.assign(state, DEFAULT_STATE);
     state.targetNormal = { x: 0, y: 1, z: 0 };
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
     rebuildScenario(true);
   },
   getTelemetrySnapshot,
   getModelSpecs,
+  getCrossLinkStatus,
 });
 
 // ============================================================================
@@ -3036,7 +3305,11 @@ function getPerfStats() {
 
 let lastNow = performance.now();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) lastNow = performance.now();
+  if (document.hidden) {
+    clearFreeFlightInput();
+  } else {
+    lastNow = performance.now();
+  }
 });
 window.addEventListener('focus', () => {
   lastNow = performance.now();
@@ -3056,10 +3329,14 @@ function animate(now) {
   const simDt = state.paused ? 0 : rawDt * state.timeScale;
 
   const tWorkStart = performance.now();
-  stepSimulationFrame(simDt, { updateCamera: true, rawDt });
+  updateFreeFlight(rawDt);
+  stepSimulationFrame(simDt, { updateCamera: !cameraDirector.isUserOverride(), rawDt });
   controls.update();
+  if (state.camMode !== 'inspect' && cameraDirector.isUserOverride()) {
+    cameraDirector.enforceManualClearance(3.5);
+  }
 
-  // Keep contrails cylindrical & facing live camera even when paused & orbited 90 deg!
+  // Keep contrails cylindrical & facing live camera even when paused & orbited 90 deg or flown around!
   if (state.paused && state.camMode !== 'inspect') {
     contrailSystem.updateOrientationOnly(camera);
     _viewportVec.set(drawW, drawH);
@@ -3103,9 +3380,6 @@ window.__apogeeDebug = {
   setCaptureMode(enabled) {
     externalCaptureMode = Boolean(enabled);
     document.body.classList.toggle('capture-mode', externalCaptureMode);
-    if (externalCaptureMode) {
-      recoilState.active = false;
-    }
   },
   configure(patch = {}) {
     if (!patch || typeof patch !== 'object') return;
@@ -3135,22 +3409,20 @@ window.__apogeeDebug = {
     if (patch.autoRotate !== undefined) state.autoRotate = Boolean(patch.autoRotate);
     if (patch.salvoSeed !== undefined) state.salvoSeed = patch.salvoSeed >>> 0;
     if (patch.camMode !== undefined) { state.camMode = patch.camMode; needReframe = true; }
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
     hud.renderTypeButtons();
     rebuildScenario(false);
-    if (needReframe) applyCameraMode(true, true);
+    if (needReframe) applyCameraMode(true, true, false);
     hud.syncUI();
   },
   setType(typeId) {
     state.type = resolveTypeInput(typeId);
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
     hud.renderTypeButtons();
     rebuildScenario(false);
-    applyCameraMode(true, true);
+    applyCameraMode(true, true, false);
     hud.syncUI();
   },
   setWarhead(wh, tier = state.nuclearTier) {
@@ -3168,10 +3440,9 @@ window.__apogeeDebug = {
   },
   setCamMode(mode) {
     state.camMode = mode;
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
-    applyCameraMode(true, true);
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: mode });
+    applyCameraMode(true, true, false);
     hud.syncUI();
     renderFivePassFrame();
   },
@@ -3191,9 +3462,9 @@ window.__apogeeDebug = {
     const tier = opts.tier ?? state.nuclearTier;
     const surface = opts.surface ?? (pos.y > 16 ? 2 : pos.y > 2.5 ? 1 : 0);
     refreshWorldObbs(pos);
-    impactVfx.spawnBlast({
+    spawnImpactBlast({
       pos,
-      incomingDir: opts.incomingDir || { x: 0, y: -1, z: 0 },
+      incomingDir: opts.incomingDir || { x: 0.42, y: -0.82, z: 0.39 },
       warhead: typeof kind === 'number' ? kind : undefined,
       kind: typeof kind === 'string' ? kind : undefined,
       tier,
@@ -3203,18 +3474,38 @@ window.__apogeeDebug = {
     });
     debrisSparks.spawnBlastSparks(pos, normal, kind, opts.scale ?? 1.0, opts.seed ?? 77);
     if (surface === 0 && opts.splash !== false) {
-      impactVfx.spawnWaterSplash(pos, opts.incomingDir || { x: 0, y: -1, z: 0.4 }, opts.splashScale ?? 1.6, opts.seed ?? 77);
+      impactVfx.spawnWaterSplash(pos, opts.incomingDir || { x: 0.42, y: -0.82, z: 0.39 }, opts.splashScale ?? 1.6, opts.seed ?? 77);
     }
-    stepSimulationFrame(opts.advanceSec ?? 0.016, { updateCamera: false, rawDt: 0.016 });
+    const totalAdv = Math.max(0, Number.isFinite(opts.advanceSec) ? opts.advanceSec : 0.016);
+    if (totalAdv <= 0.05) {
+      stepSimulationFrame(totalAdv, { updateCamera: false, rawDt: Math.max(0.016, totalAdv) });
+    } else {
+      const subDt = 0.025;
+      const nSteps = Math.ceil(totalAdv / subDt);
+      for (let i = 0; i < nSteps; ++i) {
+        const sDt = Math.min(subDt, totalAdv - i * subDt);
+        stepSimulationFrame(sDt, { updateCamera: false, rawDt: Math.max(0.016, sDt) });
+      }
+    }
     renderFivePassFrame();
   },
   stepTo(targetSec, dt = 0.025) {
     state.paused = false;
     state.cleared = false;
     state.elapsed = 0;
-    followNeedsSnap = true;
-    launchNeedsSnap = true;
-    interceptNeedsSnap = true;
+    _flyVel.set(0, 0, 0);
+    cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
+    if (state.camMode !== 'inspect') {
+      cameraDirector.configureMode(state.camMode, {
+        start: getStart(),
+        target: getTarget(),
+        trajectoryLinesGroup,
+        lead: state.missiles[0] || null,
+        airDef: isAirDefense(state.type),
+        forceSnap: true,
+        preserveOverride: false,
+      });
+    }
     clearAllVfx();
     resetMissileRuntimeFlags();
 
@@ -3233,15 +3524,19 @@ window.__apogeeDebug = {
     renderFivePassFrame();
   },
   setCamera(px, py, pz, tx, ty, tz) {
-    camGoalPos = null;
-    camGoalTarget = null;
+    inspectGoalPos = null;
+    inspectGoalTarget = null;
     camera.position.set(px, py, pz);
     controls.target.set(tx, ty, tz);
     controls.update();
+    cameraDirector.markUserOverride();
+    cameraDirector.syncExternalPose();
     stepSimulationFrame(0, { updateCamera: false, rawDt: 0 });
     contrailSystem.updateOrientationOnly(camera);
     renderFivePassFrame();
   },
+  getCameraDirectorState: () => cameraDirector.getDebugState(),
+  cameraDirector,
   renderNow() {
     controls.update();
     if (state.camMode !== 'inspect') {
@@ -3256,6 +3551,16 @@ window.__apogeeDebug = {
   },
   getPerfStats,
   getSimTelemetry: getTelemetrySnapshot,
+  getContrailStats: () => contrailSystem.getTrailStats(),
+  getPlumeStats: () => plumePool.getActiveSlots(),
+  getSlipstreamStats: () => state.missiles.map((m, idx) => ({
+    idx,
+    airDef: m.airDef,
+    axis: m.slipstream ? { x: m.slipstream.outAxis.x, y: m.slipstream.outAxis.y, z: m.slipstream.outAxis.z } : null,
+    bend: m.slipstream ? { x: m.slipstream.outBend.x, y: m.slipstream.outBend.y, z: m.slipstream.outBend.z } : null,
+    bendMag: m.slipstream ? Number(m.slipstream.outBend.length().toFixed(4)) : 0,
+    threatBendMag: m.threatSlipstream ? Number(m.threatSlipstream.outBend.length().toFixed(4)) : 0,
+  })),
   getState() {
     return {
       type: state.type,
@@ -3277,6 +3582,12 @@ window.__apogeeDebug = {
         intercepted: m.intercepted,
         hitToKill: m.hitToKill,
         missDistance: m.missDistance,
+        maneuverProfile: m.maneuverProfile || null,
+        maxEvasionDisplacementM: m.maxEvasionDisplacementM || 0,
+        peakSamLateralG: m.peakSamLateralG || 0,
+        threatImpacted: Boolean(m.threatImpacted),
+        samEndTime: m.samEndTime || 0,
+        threatDur: m.threatDur || 0,
         stageSeparated: m.stageSeparated,
         reentryHeat: m.reentryHeat,
         acmPulseCount: m.acmPulses ? m.acmPulses.length : 0,
@@ -3285,8 +3596,17 @@ window.__apogeeDebug = {
     };
   },
   getDiffractionProbe(px, py, pz, ox, oy, oz, frontW = 14) {
+    if (isShockwaveLinked && typeof impactVfx.getDiffractionProbe === 'function') {
+      const probe = impactVfx.getDiffractionProbe(
+        { x: px, y: py, z: pz },
+        { x: ox, y: oy, z: oz },
+        { frontWidthM: frontW, obbs: currentWorldObbs }
+      );
+      return { ...probe.air, air: probe.air, sea: probe.sea, engine: 'shockwave-live' };
+    }
     return evaluateObstacleDiffractionJS(px, py, pz, ox, oy, oz, frontW, currentWorldObbs);
   },
+  getCrossLinkStatus,
   whenFrigateReady() {
     return frigateReadyPromise;
   },

@@ -1041,6 +1041,152 @@ export function manualProfileSpeed(type, elapsed, v = defaultVariation()) {
   return cruise * (init + (1 - init) * clamp(t / ramp, 0, 1));
 }
 
+function oreshnikHermiteDistance(vA, aA, vB, aB, durationSec, dt) {
+  if (durationSec <= 1e-9 || dt <= 0) return 0;
+  const u = clamp(dt / durationSec, 0, 1);
+  const u2 = u * u, u3 = u2 * u, u4 = u3 * u;
+  const i00 = u - u3 + 0.5 * u4;
+  const i10 = 0.5 * u2 - (2 / 3) * u3 + 0.25 * u4;
+  const i01 = u3 - 0.5 * u4;
+  const i11 = -(1 / 3) * u3 + 0.25 * u4;
+  return durationSec * (i00 * vA + i10 * (aA * durationSec) + i01 * vB + i11 * (aB * durationSec));
+}
+
+function oreshnikBallisticPlan(startY, targetY, horizontal, v = defaultVariation()) {
+  const g0 = 9.81;
+  const safeR = (Number.isFinite(horizontal) && horizontal > 0) ? horizontal : 0;
+  const y0 = Number.isFinite(startY) ? startY : 0;
+  const y1 = Number.isFinite(targetY) ? targetY : 0;
+  const spdScale = flightScale(v.speedScale) * settingScale(v.configuredSpeed);
+  const accScale = Math.max(0.25, settingScale(v.configuredAcceleration) / flightScale(v.rampScale));
+  const startScl = flightScale(v.startScale);
+  const sqrtA = Math.sqrt(accScale);
+  const arcScl = Number.isFinite(v.arcScale) ? clamp(v.arcScale, 0.3, 1.65) : 1.0;
+  const arcFrac = (arcScl - 0.3) / 1.35;
+
+  // MECO flight-path angle (default arcScale=1.0 -> 36.6 deg, cos=0.803 -> spd_apogee / spd_meco ~ 0.80).
+  const gamDeg = 33.5 + 6.5 * arcFrac;
+  const gam = gamDeg * (Math.PI / 180);
+  const sinGam = Math.sin(gam);
+  const tanGam = Math.tan(gam);
+
+  // Range-invariant vertical VLS liftoff [0, t1]: identical early speed across R = 600..18000 m.
+  const t1 = 0.85 / sqrtA;
+  const v0 = 26 * startScl;
+  const a0 = 44 * accScale;
+  const j0 = 152 * accScale * sqrtA;
+  const v1 = v0 + a0 * t1 + 0.5 * j0 * t1 * t1;
+  const a1 = a0 + j0 * t1;
+  const yT1 = y0 + v0 * t1 + 0.5 * a0 * t1 * t1 + (1 / 6) * j0 * t1 * t1 * t1;
+
+  const cdH = 0.08;
+  const cdY = 0.06;
+  const tmFrac = 0.36;
+  const effR = Math.max(80, safeR);
+  const gTarget = ((24.0 * g0) / Math.max(0.1, sinGam)) * Math.pow(spdScale, 1.2);
+
+  const buildForT = (T) => {
+    const tm = tmFrac * T;
+    const Tb = T - tm;
+    const tSep = Math.max(t1 + 0.25 / sqrtA, Math.min(tm - 0.38 / sqrtA, 0.205 * T));
+    const tCoast = clamp(0.018 * T, 0.05 / sqrtA, 0.14 / sqrtA);
+    const tIgn2 = Math.min(tm - 0.28 / sqrtA, tSep + tCoast);
+    const d12 = Math.max(0.12, tSep - t1);
+    const d23 = Math.max(0.03, tIgn2 - tSep);
+    const d34 = Math.max(0.20, tm - tIgn2);
+
+    const burnFrac1 = d12 / Math.max(0.1, d12 + d34);
+    const fSepZ = clamp(0.78 * burnFrac1, 0.14, 0.42);
+    const fIgnZ = Math.min(0.46, fSepZ + 0.02);
+    const azSepU = (fSepZ / d12) * 1.10;
+    const zSepU = oreshnikHermiteDistance(0, 0, fSepZ, azSepU, d12, d12);
+    const zIgnU = zSepU + oreshnikHermiteDistance(fSepZ, azSepU, fIgnZ, 0, d23, d23);
+    const zMU = zIgnU + oreshnikHermiteDistance(fIgnZ, 0, 1, 0, d34, d34);
+
+    const vzM = effR / (zMU + Tb * (1 - cdH * 0.25));
+    let vyM = vzM * tanGam;
+
+    const fSepY = clamp(1.55 * burnFrac1, 0.42, 0.86);
+    let vySep = v1 + Math.max(0, vyM - v1) * fSepY;
+    let aySep = clamp(((vySep - v1) / d12) * 1.02, 0, a1 * 1.25);
+    let vyIgn = Math.min(vyM, vySep + 0.12 * aySep * d23);
+    let ayIgn2 = clamp(((vyM - vyIgn) / d34) * 1.35, 0, 320 * accScale);
+
+    let ySep = yT1 + oreshnikHermiteDistance(v1, a1, vySep, aySep, d12, d12);
+    let yIgn = ySep + oreshnikHermiteDistance(vySep, aySep, vyIgn, 0, d23, d23);
+    let yM = yIgn + oreshnikHermiteDistance(vyIgn, ayIgn2, vyM, 0, d34, d34);
+
+    const minYM = y1 + Math.max(40, 0.12 * effR);
+    if (yM < minYM) {
+      vyM += (minYM - yM) / Math.max(0.25, 0.5 * (d12 + d34));
+      vySep = v1 + Math.max(0, vyM - v1) * fSepY;
+      aySep = clamp(((vySep - v1) / d12) * 1.02, 0, a1 * 1.25);
+      vyIgn = Math.min(vyM, vySep + 0.12 * aySep * d23);
+      ayIgn2 = clamp(((vyM - vyIgn) / d34) * 1.35, 0, 320 * accScale);
+      ySep = yT1 + oreshnikHermiteDistance(v1, a1, vySep, aySep, d12, d12);
+      yIgn = ySep + oreshnikHermiteDistance(vySep, aySep, vyIgn, 0, d23, d23);
+      yM = yIgn + oreshnikHermiteDistance(vyIgn, ayIgn2, vyM, 0, d34, d34);
+    }
+
+    const gEff = Math.max(g0, (yM - y1 + vyM * Tb) / (Tb * Tb * (0.5 - cdY / 20)));
+    return {
+      safeR, effR, y0, y1,
+      t1, tSep, tIgn2, tMeco: tm, tBall: Tb, totalDuration: T,
+      d12, d23, d34,
+      v0, a0, j0, v1, a1, yT1,
+      fSepZ, fIgnZ, azSepU, zSepU, zIgnU, zMU,
+      vzM, vyM, vySep, aySep, vyIgn, ayIgn2,
+      ySep, yIgn, yM,
+      gEff, cdH, cdY,
+    };
+  };
+
+  let tLo = Math.max(2.4 / sqrtA, (t1 + 0.65 / sqrtA) / tmFrac);
+  let tHi = Math.max(tLo + 4, 25);
+  while (buildForT(tHi).gEff > gTarget && tHi < 140) tHi *= 1.6;
+  for (let i = 0; i < 36; ++i) {
+    const mid = 0.5 * (tLo + tHi);
+    if (buildForT(mid).gEff > gTarget) tLo = mid; else tHi = mid;
+  }
+  return buildForT(0.5 * (tLo + tHi));
+}
+
+function oreshnikBallisticEval(pl, elapsedSec) {
+  if (!Number.isFinite(elapsedSec) || elapsedSec <= 0) return { z: 0, y: pl.y0 };
+  if (elapsedSec >= pl.totalDuration) return { z: pl.safeR, y: pl.y1 };
+  const zScale = pl.effR > 1e-6 ? pl.safeR / pl.effR : 0;
+  if (elapsedSec <= pl.t1) {
+    const y = pl.y0 + pl.v0 * elapsedSec + 0.5 * pl.a0 * elapsedSec * elapsedSec +
+      (1 / 6) * pl.j0 * elapsedSec * elapsedSec * elapsedSec;
+    return { z: 0, y };
+  }
+  if (elapsedSec <= pl.tSep) {
+    const dt = elapsedSec - pl.t1;
+    const z = pl.vzM * oreshnikHermiteDistance(0, 0, pl.fSepZ, pl.azSepU, pl.d12, dt);
+    const y = pl.yT1 + oreshnikHermiteDistance(pl.v1, pl.a1, pl.vySep, pl.aySep, pl.d12, dt);
+    return { z: z * zScale, y };
+  }
+  if (elapsedSec <= pl.tIgn2) {
+    const dt = elapsedSec - pl.tSep;
+    const z = pl.vzM * (pl.zSepU + oreshnikHermiteDistance(pl.fSepZ, pl.azSepU, pl.fIgnZ, 0, pl.d23, dt));
+    const y = pl.ySep + oreshnikHermiteDistance(pl.vySep, pl.aySep, pl.vyIgn, 0, pl.d23, dt);
+    return { z: z * zScale, y };
+  }
+  if (elapsedSec <= pl.tMeco) {
+    const dt = elapsedSec - pl.tIgn2;
+    const z = pl.vzM * (pl.zIgnU + oreshnikHermiteDistance(pl.fIgnZ, 0, 1, 0, pl.d34, dt));
+    const y = pl.yIgn + oreshnikHermiteDistance(pl.vyIgn, pl.ayIgn2, pl.vyM, 0, pl.d34, dt);
+    return { z: z * zScale, y };
+  }
+  const tau = elapsedSec - pl.tMeco;
+  const u = clamp(tau / Math.max(1e-6, pl.tBall), 0, 1);
+  const u3 = u * u * u;
+  const u5 = u3 * u * u;
+  const z = pl.vzM * pl.zMU + pl.vzM * tau * (1 - (pl.cdH * 0.25) * u3);
+  const y = pl.yM + pl.vyM * tau - 0.5 * pl.gEff * tau * tau + pl.cdY * pl.gEff * pl.tBall * pl.tBall * (u5 / 20);
+  return { z: z * zScale, y };
+}
+
 export function duration(type, start, target, variation = defaultVariation()) {
   const p = profile(type);
   if (!isFiniteVec3(start) || !isFiniteVec3(target)) return p.minDuration;
@@ -1088,17 +1234,13 @@ export function duration(type, start, target, variation = defaultVariation()) {
     }
     return kalibrLaunchDuration(variation) + Math.max(0.1, powered);
   }
-  const altitude = arcAltitude(type, horizontal, variation);
-  let distance = 0;
-  let cruiseSpeed = variedCruise(type, variation);
   if (type === Type.Oreshnik) {
-    const curve = oreshnikCurve(horizontal, d.y, altitude, variation);
-    const baseLen = oreshnikLength(curve, 1);
-    distance = baseLen * oreshnikAirDistance(oreshnikAir(start.y, target.y, curve.altitude), 1);
-    cruiseSpeed /= 1 + oreshnikDescentBias;
-  } else {
-    distance = arcCurveLength(type, d, right, horizontal, altitude, 1, variation);
+    const plan = oreshnikBallisticPlan(start.y, target.y, horizontal, variation);
+    return Math.max(p.minDuration, plan.totalDuration);
   }
+  const altitude = arcAltitude(type, horizontal, variation);
+  const cruiseSpeed = variedCruise(type, variation);
+  const distance = arcCurveLength(type, d, right, horizontal, altitude, 1, variation);
   const ramp = variedRamp(type, variation);
   const initial = variedInitial(type, variation);
   const solveFlight = (dist, speed) => {
@@ -1114,10 +1256,7 @@ export function duration(type, start, target, variation = defaultVariation()) {
     }
     return flight;
   };
-  let flight = solveFlight(distance, cruiseSpeed);
-  if (type === Type.Oreshnik) {
-    flight = flight < 1.2 ? (Math.sqrt(Math.max(0, 1 + 20 * flight)) - 1) * 0.5 : flight + 0.8;
-  }
+  const flight = solveFlight(distance, cruiseSpeed);
   return Math.max(p.minDuration, flight);
 }
 
@@ -1141,12 +1280,16 @@ export function trajectoryProgress(type, t, flightDuration, variation = defaultV
     const total = zirconTraveled(poweredTime, variation);
     return total > 0.001 ? zirconTraveled(elapsed, variation) / total : 0;
   }
-  const flightTime = type === Type.Oreshnik ? oreshnikPoweredTime(elapsed) : elapsed;
-  const totalTime = type === Type.Oreshnik ? oreshnikPoweredTime(poweredTime) : poweredTime;
+  if (type === Type.Oreshnik) {
+    const nominalRange = clamp((poweredTime - 2.4) * 780, 600, 18000);
+    const plan = oreshnikBallisticPlan(0, 0, nominalRange, variation);
+    const pt = oreshnikBallisticEval(plan, tc * plan.totalDuration);
+    return plan.effR > 1e-6 ? clamp(pt.z / plan.effR, 0, 1) : tc;
+  }
   const ramp = variedRamp(type, variation);
   const init = variedInitial(type, variation);
-  const denom = travelTime(totalTime, ramp, init);
-  return denom > 1e-6 ? travelTime(flightTime, ramp, init) / denom : 0;
+  const denom = travelTime(poweredTime, ramp, init);
+  return denom > 1e-6 ? travelTime(elapsed, ramp, init) / denom : 0;
 }
 
 export function kalibrLaunchHeight(variation = defaultVariation(), distance = 10000) {
@@ -1219,14 +1362,19 @@ export function position(type, start, target, t, flightDuration = 0, variation =
   const total = Number.isFinite(flightDuration) && flightDuration > 0 ? flightDuration : duration(type, start, target, variation);
   let travel = trajectoryProgress(type, tc, total, variation);
   if (type === Type.Oreshnik) {
-    const curve = oreshnikCurve(distance, d.y, altitude, variation);
-    travel = oreshnikAirProgress(oreshnikAir(start.y, target.y, curve.altitude), travel);
-    travel = oreshnikParameter(curve, travel);
-    const fx = distance > 0.001 ? d.x / distance : 1;
+    if (tc <= 0) return { ...start };
+    if (tc >= 1) return { ...target };
+    const plan = oreshnikBallisticPlan(start.y, target.y, distance, variation);
+    const pt = oreshnikBallisticEval(plan, tc * plan.totalDuration);
+    const fx = distance > 0.001 ? d.x / distance : 0;
     const fz = distance > 0.001 ? d.z / distance : 0;
-    const sweep = -curve.loopSweep * Math.sin(2 * Math.PI * travel);
-    const lat = curve.loopWidth * Math.sin(Math.PI * travel) + lateralOffset(type, distance, travel, variation);
-    return add(add(add(start, mul(d, travel)), v3(fx * sweep, 4 * curve.altitude * travel * (1 - travel), fz * sweep)), mul(right, lat));
+    const uLat = distance > 0.001 ? clamp(pt.z / distance, 0, 1) : tc;
+    const lat = lateralOffset(type, distance, uLat, variation);
+    return v3(
+      start.x + fx * pt.z + right.x * lat,
+      pt.y,
+      start.z + fz * pt.z + right.z * lat
+    );
   }
   if (type === Type.Zircon) {
     const traveled = travel * distance;
@@ -1335,17 +1483,16 @@ export function massSpec(type) {
 
 export function oreshnikStageSeparationAge(flightDuration, variation = defaultVariation()) {
   const safeDur = Number.isFinite(flightDuration) ? Math.max(0.5, flightDuration) : 4.0;
-  const ramp = variedRamp(Type.Oreshnik, variation);
   const sepVar = variation.approachSeed
-    ? (0.78 + 0.44 * variationBit(variation.approachSeed, 7))
+    ? (0.90 + 0.20 * variationBit(variation.approachSeed, 7))
     : 1.0;
-  const target = Math.min(ramp * 0.68 * sepVar, safeDur * 0.40 * sepVar);
+  const target = safeDur * 0.25 * sepVar;
   return clamp(target, 1.8, Math.max(1.8, safeDur * 0.56));
 }
 
 export function oreshnikStage2NozzleZ() { return 4.2; }
-export function oreshnikStage2CoastDuration() { return 0.55; }
-export function oreshnikStage2RampDuration() { return 0.65; }
+export function oreshnikStage2CoastDuration() { return 0.22; }
+export function oreshnikStage2RampDuration() { return 0.28; }
 
 export function oreshnikStage2Throttle(sinceSeparation) {
   if (!Number.isFinite(sinceSeparation) || sinceSeparation < oreshnikStage2CoastDuration()) return 0;
@@ -1364,12 +1511,17 @@ export function computeOreshnikStageState(age, flightDuration, variation = defau
   const coastDur = oreshnikStage2CoastDuration();
   const rampDur = oreshnikStage2RampDuration();
   const tIgn2 = tSep + coastDur;
-  const tBurnout = Math.min(safeDur * 0.74, Math.max(tIgn2 + rampDur + 0.45, safeDur * 0.68));
+  // MECO ends cleanly around ~36..39% of flight time so ballistic apogee turnover is true motor-off Newtonian coast!
+  const tBurnout = Math.min(safeDur * 0.42, Math.max(tIgn2 + rampDur + 0.16, safeDur * 0.365));
   const separated = safeAge >= tSep;
   const sinceSeparation = Math.max(0, safeAge - tSep);
   const stage1Throttle = separated ? 0 : 1;
-  const stage2Throttle =
-    safeAge < tIgn2 || safeAge >= tBurnout ? 0 : oreshnikStage2Throttle(sinceSeparation);
+  let stage2Throttle = 0;
+  if (safeAge >= tIgn2 && safeAge < tBurnout) {
+    const mecoFadeU = clamp((tBurnout - safeAge) / 0.22, 0, 1);
+    const mecoFade = mecoFadeU * mecoFadeU * (3 - 2 * mecoFadeU);
+    stage2Throttle = oreshnikStage2Throttle(sinceSeparation) * mecoFade;
+  }
   return {
     separated,
     stageIndex: separated ? 2 : 1,
@@ -1583,12 +1735,16 @@ export function sampleAeroState(
     reentryHeat = clamp(eq, 0, 1);
   }
 
-  // Oreshnik hypersonic reentry plasma drive: ensure sustained steep reentry reaches >= 0.85
-  if (type === Type.Oreshnik && safeVel.y < -200 && mach >= 4.5 && safeAge > safeDur * 0.62) {
-    const diveFrac = clamp((safeAge / safeDur - 0.62) / 0.24, 0, 1);
-    const machFrac = clamp((mach - 4.0) / 4.5, 0, 1);
-    const reentryFloor = clamp(0.55 + 0.40 * diveFrac * machFrac * (0.55 + 0.45 * pressureRatio), 0, 0.98);
-    reentryHeat = Math.max(reentryHeat, reentryFloor);
+  // Oreshnik hypersonic reentry plasma drive: clean dark coast over apogee, blazing sheath on steep dive
+  if (type === Type.Oreshnik) {
+    if (safeVel.y >= -150 || safeAge < safeDur * 0.62) {
+      reentryHeat = Math.min(reentryHeat, 0.04);
+    } else if (mach >= 2.2) {
+      const diveFrac = clamp((safeAge / safeDur - 0.64) / 0.22, 0, 1);
+      const machFrac = clamp((mach - 2.1) / 2.2, 0, 1);
+      const reentryFloor = clamp(0.42 + 0.54 * diveFrac * machFrac * (0.55 + 0.45 * pressureRatio), 0, 0.98);
+      reentryHeat = Math.max(reentryHeat, reentryFloor);
+    }
   }
 
   let motorThrottle = 1.0;
@@ -1629,7 +1785,7 @@ export function sampleAeroState(
     } else if (st.stage2Burning) {
       phase = 'Stage 2';
       motorThrottle = st.stage2Throttle;
-    } else if (safeVel.y >= -40) {
+    } else if (safeVel.y >= -160) {
       phase = 'Apogee';
       motorThrottle = 0;
     } else {
