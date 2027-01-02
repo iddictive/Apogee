@@ -25,10 +25,10 @@
 namespace storm::air_intercept
 {
 struct Vec3 { double x = 0, y = 0, z = 0; };
-inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
-inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
-inline Vec3 operator*(Vec3 a, double s) { return {a.x*s,a.y*s,a.z*s}; }
-inline double dot(Vec3 a, Vec3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
+[[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
+[[nodiscard]] constexpr Vec3 operator-(Vec3 a, Vec3 b) noexcept { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
+[[nodiscard]] constexpr Vec3 operator*(Vec3 a, double s) noexcept { return {a.x*s,a.y*s,a.z*s}; }
+[[nodiscard]] constexpr double dot(Vec3 a, Vec3 b) noexcept { return a.x*b.x+a.y*b.y+a.z*b.z; }
 
 struct Segment { double start, end; Vec3 from, to; };
 struct Body
@@ -59,14 +59,27 @@ struct Result { std::optional<Contact> contact; std::vector<uint64_t> splash; };
 
 namespace detail
 {
-inline Vec3 at(const Segment &s, double t)
+[[nodiscard]] inline bool finite3(Vec3 v) noexcept
 {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+[[nodiscard]] inline bool validSegment(const Segment &s) noexcept
+{
+    return std::isfinite(s.start) && std::isfinite(s.end) && s.end > s.start &&
+           finite3(s.from) && finite3(s.to);
+}
+[[nodiscard]] inline Vec3 at(const Segment &s, double t) noexcept
+{
+    if (!std::isfinite(s.start) || !std::isfinite(s.end) || !std::isfinite(t) || s.end <= s.start) {
+        return finite3(s.from) ? s.from : Vec3{};
+    }
     return s.from + (s.to-s.from)*((t-s.start)/(s.end-s.start));
 }
 // Bound roundoff from interpolation and subtracting world-space coordinates.
 // The tolerance scales with coordinate magnitude, not a fixed gameplay unit.
-inline bool inSplash(Vec3 center, Vec3 target, double radius)
+[[nodiscard]] inline bool inSplash(Vec3 center, Vec3 target, double radius) noexcept
 {
+    if (!finite3(center) || !finite3(target) || !std::isfinite(radius) || radius < 0.) return false;
     const Vec3 d=target-center;
     const double scale=std::max({std::abs(center.x),std::abs(center.y),std::abs(center.z),
                                  std::abs(target.x),std::abs(target.y),std::abs(target.z),radius});
@@ -74,17 +87,20 @@ inline bool inSplash(Vec3 center, Vec3 target, double radius)
     return std::hypot(d.x,d.y,d.z)<=radius+tolerance;
 }
 struct Box { double lo[3], hi[3]; };
-inline Box bounds(const Segment &s, double r)
+[[nodiscard]] inline Box bounds(const Segment &s, double r) noexcept
 {
     return {{std::min(s.from.x,s.to.x)-r,std::min(s.from.y,s.to.y)-r,std::min(s.from.z,s.to.z)-r},
             {std::max(s.from.x,s.to.x)+r,std::max(s.from.y,s.to.y)+r,std::max(s.from.z,s.to.z)+r}};
 }
-inline bool overlaps(const Box &a, const Box &b)
+[[nodiscard]] constexpr bool overlaps(const Box &a, const Box &b) noexcept
 {
     return a.lo[1]<=b.hi[1] && b.lo[1]<=a.hi[1] && a.lo[2]<=b.hi[2] && b.lo[2]<=a.hi[2];
 }
-inline bool contact(const Body &a, const Segment &sa, const Body &b, const Segment &sb, double &t)
+[[nodiscard]] inline bool contact(const Body &a, const Segment &sa, const Body &b, const Segment &sb, double &t) noexcept
 {
+    if (!validSegment(sa) || !validSegment(sb)) return false;
+    if (!std::isfinite(a.radius) || a.radius < 0. || !std::isfinite(b.radius) || b.radius < 0.) return false;
+    if (std::isnan(a.expires) || std::isnan(b.expires)) return false;
     const double lo = std::max(sa.start,sb.start), hi = std::min(sa.end,sb.end);
     if (lo > hi || lo >= a.expires || lo >= b.expires) return false;
     const Vec3 p = at(sa,lo)-at(sb,lo);
@@ -97,14 +113,16 @@ inline bool contact(const Body &a, const Segment &sa, const Body &b, const Segme
     double dt = 0;
     if (c > 0) {
         const double aa = dot(v,v), halfB = dot(p,v);
-        if (aa == 0 || halfB >= 0) return false;
+        if (!std::isfinite(aa) || !std::isfinite(halfB) || aa <= 0. || halfB >= 0.) return false;
         const double discriminant = halfB*halfB-aa*c;
-        if (discriminant < 0) return false;
+        if (discriminant < 0.) return false;
+        const double denom = -halfB+std::sqrt(discriminant);
+        if (!(denom > 0.)) return false;
         // Stable smaller quadratic root avoids cancellation for distant entry.
-        dt = c/(-halfB+std::sqrt(discriminant));
+        dt = c/denom;
     }
     t = lo+dt;
-    return t <= hi && t < a.expires && t < b.expires;
+    return std::isfinite(t) && t <= hi && t < a.expires && t < b.expires;
 }
 struct Ref { size_t body, segment; Box box; bool interceptor; };
 struct Endpoint { double x; size_t ref; bool end; };
@@ -117,12 +135,13 @@ struct Endpoint { double x; size_t ref; bool end; };
 // Dynamic allocation is unbounded except by available memory. Sweep-and-prune
 // is conservative and has quadratic worst-case overlap; no persistent state.
 template<class Hostile>
-Result find(const std::vector<Interceptor> &interceptors, const std::vector<Body> &missiles, Hostile hostile)
+[[nodiscard]] Result find(const std::vector<Interceptor> &interceptors, const std::vector<Body> &missiles, Hostile hostile)
 {
     std::vector<detail::Ref> refs;
     auto append = [&](const Body &b, size_t i, bool isInterceptor) {
+        if (!std::isfinite(b.radius) || b.radius < 0. || std::isnan(b.expires)) return;
         for (size_t s=0; s<b.segments.size(); ++s)
-            if (b.segments[s].start < b.expires)
+            if (detail::validSegment(b.segments[s]) && b.segments[s].start < b.expires)
                 refs.push_back({i,s,detail::bounds(b.segments[s],b.radius),isInterceptor});
     };
     for (size_t i=0;i<interceptors.size();++i) append(interceptors[i].body,i,true);

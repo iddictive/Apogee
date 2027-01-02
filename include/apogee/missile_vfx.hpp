@@ -84,9 +84,10 @@ struct JetLook
     float formation = 0.f;
 };
 
-inline JetLook jetLook(float speed, float age) noexcept
+[[nodiscard]] inline JetLook jetLook(float speed, float age) noexcept
 {
     const auto ease = [](float x) noexcept {
+        if (!std::isfinite(x)) return 0.f;
         x = std::clamp(x, 0.f, 1.f);
         return x * x * (3.f - 2.f * x);
     };
@@ -97,24 +98,25 @@ inline JetLook jetLook(float speed, float age) noexcept
 
 namespace detail
 {
-inline float dot3(Vec3 a, Vec3 b) noexcept { return a.x * b.x + a.y * b.y + a.z * b.z; }
-inline Vec3 cross3(Vec3 a, Vec3 b) noexcept
+[[nodiscard]] constexpr float dot3(Vec3 a, Vec3 b) noexcept { return a.x * b.x + a.y * b.y + a.z * b.z; }
+[[nodiscard]] constexpr Vec3 cross3(Vec3 a, Vec3 b) noexcept
 {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
-inline float lengthSq3(Vec3 v) noexcept { return dot3(v, v); }
-inline float length3(Vec3 v) noexcept { return std::sqrt(lengthSq3(v)); }
-inline bool finite3(Vec3 v) noexcept
+[[nodiscard]] constexpr float lengthSq3(Vec3 v) noexcept { return dot3(v, v); }
+[[nodiscard]] inline float length3(Vec3 v) noexcept { return std::sqrt(lengthSq3(v)); }
+[[nodiscard]] inline bool finite3(Vec3 v) noexcept
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
-inline Vec3 normalize3(Vec3 v, Vec3 fallback = {0.f, 1.f, 0.f}) noexcept
+[[nodiscard]] inline Vec3 normalize3(Vec3 v, Vec3 fallback = {0.f, 1.f, 0.f}) noexcept
 {
+    if (!finite3(v)) return fallback;
     const float len = length3(v);
     if (!std::isfinite(len) || len < 1.e-5f) return fallback;
     return v * (1.f / len);
 }
-inline float hashUnit(uint32_t seed, uint32_t salt) noexcept
+[[nodiscard]] constexpr float hashUnit(uint32_t seed, uint32_t salt) noexcept
 {
     uint32_t h = seed + salt;
     h ^= h >> 16;
@@ -155,7 +157,7 @@ public:
     MissileTrailVfx() = default;
 
     void setBudget(Budget b) noexcept { budget_ = b; }
-    Budget budget() const noexcept { return budget_; }
+    [[nodiscard]] Budget budget() const noexcept { return budget_; }
 
     /// Advance simulation clock once per frame (in seconds) and clear per-frame heads.
     void beginFrame(float dt)
@@ -197,13 +199,13 @@ public:
         lastEmission_ = -100.0;
     }
 
-    std::size_t storedCount() const noexcept { return count_; }
-    std::size_t activeHeadCount() const noexcept { return heads_.size(); }
-    std::size_t flashCount() const noexcept { return flashes_.size(); }
-    std::size_t shockCount() const noexcept { return shockCount_; }
-    std::size_t divertCount() const noexcept { return divertCount_; }
-    double clockSeconds() const noexcept { return clock_; }
-    bool hasVisible() const noexcept
+    [[nodiscard]] std::size_t storedCount() const noexcept { return count_; }
+    [[nodiscard]] std::size_t activeHeadCount() const noexcept { return heads_.size(); }
+    [[nodiscard]] std::size_t flashCount() const noexcept { return flashes_.size(); }
+    [[nodiscard]] std::size_t shockCount() const noexcept { return shockCount_; }
+    [[nodiscard]] std::size_t divertCount() const noexcept { return divertCount_; }
+    [[nodiscard]] double clockSeconds() const noexcept { return clock_; }
+    [[nodiscard]] bool hasVisible() const noexcept
     {
         return !heads_.empty() ||
                (count_ != 0u && (clock_ - lastEmission_) < 8.0) ||
@@ -428,10 +430,13 @@ public:
         const float dirLen = detail::length3(direction);
         if (dirLen < 1.e-4f || !std::isfinite(dirLen)) return;
         const Vec3 dir = direction * (1.f / dirLen);
+        const float safeBodyRadius = (std::isfinite(bodyRadius) && bodyRadius > 0.f) ? bodyRadius : 0.6f;
+        const float safeAlt = std::isfinite(altitude) ? altitude : tail.y;
+        const float safeJetAge = (std::isfinite(jetAge) && jetAge >= 0.f) ? jetAge : 0.f;
 
         if (type == VfxType::ShockCone) {
             if (!canAddShock()) return;
-            const float alt = altitude > 0.f ? altitude : tail.y;
+            const float alt = safeAlt > 0.f ? safeAlt : tail.y;
             const float speedOfSound = std::max(295.f, 340.f - 4.1f * std::min(11.f, std::max(0.f, alt) / 1000.f));
             const float mach = std::clamp(phase, 0.f, 12000.f) / speedOfSound;
             const float airDensity = std::exp(-std::max(0.f, alt) / 8500.f);
@@ -445,7 +450,7 @@ public:
             const float visibility = transonic * onset * dissolve * airDensity;
             if (visibility <= 0.03f) return;
 
-            const float radiusScale = std::clamp(bodyRadius / 0.60f, 0.45f, 2.0f);
+            const float radiusScale = std::clamp(safeBodyRadius / 0.60f, 0.45f, 2.0f);
             const float phaseTime = float(reentryClock_) * (6.2831853f / 1024.f) * 310.f;
             const float pulse = 0.96f + 0.04f * std::sin(phaseTime + dir.x * 2.f + dir.z);
             const float length = (4.8f + 3.2f * transonic) * radiusScale * pulse;
@@ -481,8 +486,8 @@ public:
             const float anim = float(reentryClock_) * (6.2831853f / 1024.f) * cycles + shape * 6.2831853f;
             const float flicker = 0.96f + 0.04f * std::sin(anim);
 
-            const float scale = (0.35f + 0.65f * h) * std::clamp(bodyRadius / 0.60f, 0.55f, 2.4f);
-            const float lenScale = std::clamp(jetAge > 0.f ? jetAge / 10.f : 1.f, 0.6f, 2.2f);
+            const float scale = (0.35f + 0.65f * h) * std::clamp(safeBodyRadius / 0.60f, 0.55f, 2.4f);
+            const float lenScale = std::clamp(safeJetAge > 0.f ? safeJetAge / 10.f : 1.f, 0.6f, 2.2f);
             const float length = (style == 0u ? (3.8f + 6.0f * h) : (5.2f + 12.0f * h)) * scale * lenScale * (0.84f + 0.32f * proportion);
             const float width = (0.95f + 1.65f * h) * scale * (0.88f + 0.24f * shape);
             const float opacity = std::clamp(h * 2.f, 0.f, 1.f) * flicker * h * (0.88f + 0.12f * pulse);
@@ -546,19 +551,28 @@ public:
         const float mach = (std::isfinite(jetSpeed) && jetSpeed >= 0.f)
             ? std::clamp(jetSpeed / 343.f, 0.5f, 6.f)
             : 1.5f;
-        if (std::isfinite(jetSpeed) && jetSpeed >= 0.f && std::isfinite(jetAge)) {
-            const JetLook look = jetLook(jetSpeed, jetAge);
+        if (std::isfinite(jetSpeed) && jetSpeed >= 0.f) {
+            const JetLook look = jetLook(jetSpeed, safeJetAge);
             length *= look.length;
             color.w *= look.opacity;
             formation = look.formation;
         }
         const Vec3 safeBend = detail::finite3(bend) ? bend : Vec3{0.f, 0.f, 0.f};
-        const float boxWidth = type == VfxType::Fragment ? width * 1.05f : width * 1.15f;
+        // Atmospheric pressure ratio drives under-expanded rocket bell flare in upper atmosphere.
+        // Encoded into params.y in [1.0, 1.45] (< 1.5) while PAC-3 divert jets stay at params.y == 2.0.
+        const float plumeAlt = std::max(0.f, safeAlt > 0.f ? safeAlt : tail.y);
+        const float altRatio = std::clamp(1.f - std::exp(-plumeAlt / 8500.f), 0.f, 1.f);
+        const float boxWidth = type == VfxType::Fragment
+            ? width * 1.05f
+            : width * (1.15f + 1.35f * altRatio);
+        const float underExpandParam = type == VfxType::Fragment
+            ? 1.f
+            : (1.f + 0.45f * altRatio);
         const Vec3 center = tail - dir * (length * 0.5f + 0.05f);
         heads_.push_back({
             {center.x, center.y, center.z, boxWidth},
             {dir.x, dir.y, dir.z, length * 0.5f},
-            {formation, 1.f, 5.f, phase},
+            {formation, underExpandParam, 5.f, phase},
             color,
             {safeBend.x, safeBend.y, safeBend.z, mach}
         });
@@ -612,11 +626,12 @@ public:
     }
 
     /// Build a depth-sorted back-to-front sprite batch + trailing 3D volume boxes.
-    PreparedFrame buildFrameSprites(Vec3 eye, Vec3 worldOrigin = {0.f, 0.f, 0.f}, Vec3 forward = {0.f, 0.f, 0.f}) const
+    [[nodiscard]] PreparedFrame buildFrameSprites(Vec3 eye, Vec3 worldOrigin = {0.f, 0.f, 0.f}, Vec3 forward = {0.f, 0.f, 0.f}) const
     {
         PreparedFrame out{};
         if (!detail::finite3(eye)) return out;
-        const bool cullBehind = detail::lengthSq3(forward) > 0.5f;
+        const Vec3 safeOrigin = detail::finite3(worldOrigin) ? worldOrigin : Vec3{0.f, 0.f, 0.f};
+        const bool cullBehind = detail::finite3(forward) && detail::lengthSq3(forward) > 0.5f;
 
         struct SortKey { float distSq; uint32_t index; };
         std::vector<Sprite> raw;
@@ -625,6 +640,7 @@ public:
         keys.reserve(count_ + heads_.size() + flashes_.size());
 
         const auto pushSprite = [&](const Sprite &s, float distSq) {
+            if (!std::isfinite(distSq)) return;
             const uint32_t idx = uint32_t(raw.size());
             raw.push_back(s);
             keys.push_back({distSq, idx});
@@ -641,14 +657,14 @@ public:
                 if (age < 0.f || age >= p.life) continue;
                 const bool isSplash = p.type == VfxType::WaterSplash;
                 const float turb = std::sin(age * 1.4f + p.seed) * age * 0.22f;
-                const Vec3 pos = p.origin + worldOrigin + p.drift * age +
+                const Vec3 pos = p.origin + safeOrigin + p.drift * age +
                                  Vec3{turb, isSplash ? (-4.905f * age * age) : 0.f, std::cos(age * 1.1f + p.seed) * age * 0.18f};
                 const float growth = p.type == VfxType::KalibrEject ? 0.12f : (isSplash ? 0.32f : 0.18f);
                 const float size = p.size * (1.f + age * growth);
                 const Vec3 delta = pos - eye;
                 if (cullBehind && detail::dot3(delta, forward) + size * 1.42f <= 0.f) continue;
                 const float distSq = detail::lengthSq3(delta);
-                if (distSq >= 10000.f * 10000.f) continue;
+                if (!std::isfinite(distSq) || distSq >= 10000.f * 10000.f) continue;
 
                 const std::size_t slot = (bucket << 24) | j;
                 const bool farSample = ((slot ^ (slot >> 5) ^ (slot >> 2)) & 3u) == 0u;
@@ -686,7 +702,7 @@ public:
             const float scale = f.type == VfxType::Kinzhal ? 11.f : (f.type == VfxType::Kalibr ? 7.f : 5.f);
             const float size = scale * (0.35f + age * 2.f);
             const float alpha = 0.9f * (1.f - age / 0.45f);
-            const Vec3 p = f.position + worldOrigin;
+            const Vec3 p = f.position + safeOrigin;
             pushSprite({
                 {p.x, p.y, p.z, size},
                 {0.f, 1.f, 0.f, size},
@@ -699,9 +715,9 @@ public:
         for (const auto &head : heads_) {
             if (head.params.z <= 3.5f) {
                 Sprite s = head;
-                s.positionSize.x += worldOrigin.x;
-                s.positionSize.y += worldOrigin.y;
-                s.positionSize.z += worldOrigin.z;
+                s.positionSize.x += safeOrigin.x;
+                s.positionSize.y += safeOrigin.y;
+                s.positionSize.z += safeOrigin.z;
                 const Vec3 pos{s.positionSize.x, s.positionSize.y, s.positionSize.z};
                 pushSprite(s, detail::lengthSq3(pos - eye));
             }
@@ -721,9 +737,9 @@ public:
         for (const auto &head : heads_) {
             if (head.params.z > 3.5f && head.params.z < 6.5f) {
                 Sprite vol = head;
-                vol.positionSize.x += worldOrigin.x;
-                vol.positionSize.y += worldOrigin.y;
-                vol.positionSize.z += worldOrigin.z;
+                vol.positionSize.x += safeOrigin.x;
+                vol.positionSize.y += safeOrigin.y;
+                vol.positionSize.z += safeOrigin.z;
                 out.sprites.push_back(vol);
             }
         }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace storm::ship::phonk
 {
@@ -17,7 +18,10 @@ enum class WarheadKind : uint32_t {
 
 inline constexpr float nuclearRange = 9000.f;
 inline constexpr float maximumMissileRange = 20000.f;
-inline float missileRange(float value) { return std::isfinite(value) ? std::clamp(value, 500.f, maximumMissileRange) : nuclearRange; }
+[[nodiscard]] inline float missileRange(float value) noexcept
+{
+    return std::isfinite(value) ? std::clamp(value, 500.f, maximumMissileRange) : nuclearRange;
+}
 inline constexpr float nuclearRadius = 220.f;
 inline constexpr float nuclearReload = 1.f;
 inline constexpr float nuclearChargeTime = 3.f;
@@ -39,13 +43,18 @@ inline constexpr float kalibrEvasionAcceleration = 30.f * 9.81f;
 inline constexpr float kalibrEvasionOffsetLimit =
     kalibrEvasionAcceleration * kalibrEvasionRamp * kalibrEvasionRamp / 6.f;
 
-inline float dragTravelTime(float drag, float elapsed) { return -std::expm1(-drag * elapsed) / drag; }
+[[nodiscard]] inline float dragTravelTime(float drag, float elapsed) noexcept
+{
+    if (!std::isfinite(drag) || !std::isfinite(elapsed) || elapsed <= 0.f) return 0.f;
+    if (drag <= 1e-6f) return elapsed;
+    return -std::expm1(-drag * elapsed) / drag;
+}
 
-inline float clusterFallSeconds(float height, float verticalSpeed)
+[[nodiscard]] inline float clusterFallSeconds(float height, float verticalSpeed) noexcept
 {
     if (!std::isfinite(height) || height <= 0.f || !std::isfinite(verticalSpeed)) return 0.f;
     float lo = 0.f, hi = 20.f;
-    const auto altitude = [&](float seconds) {
+    const auto altitude = [&](float seconds) noexcept {
         const float travel = dragTravelTime(clusterAirDrag, seconds);
         return height + verticalSpeed * travel - 9.81f * (seconds - travel) / clusterAirDrag;
     };
@@ -57,15 +66,17 @@ inline float clusterFallSeconds(float height, float verticalSpeed)
     return (lo + hi) * .5f;
 }
 
-inline float clusterFallTravel(float height, float verticalSpeed)
-{ return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed)); }
+[[nodiscard]] inline float clusterFallTravel(float height, float verticalSpeed) noexcept
+{
+    return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed));
+}
 
-inline bool canOpenManualCluster(float speedSquared)
+[[nodiscard]] inline bool canOpenManualCluster(float speedSquared) noexcept
 {
     return std::isfinite(speedSquared) && speedSquared >= clusterMinOpenSpeed * clusterMinOpenSpeed;
 }
 
-inline bool canOpenCluster(float height, float speedSquared, float verticalSpeed)
+[[nodiscard]] inline bool canOpenCluster(float height, float speedSquared, float verticalSpeed) noexcept
 {
     return canOpenManualCluster(speedSquared) &&
            std::isfinite(height) && height >= clusterMinOpenHeight && std::isfinite(verticalSpeed) &&
@@ -99,7 +110,7 @@ struct ClusterReleaseCheck
 // Evaluates both horizontal water/target-floor fall AND forward 3D ballistic projection
 // onto elevated/sloped terrain (islands, cliffs), so shallow/perpendicular mountain
 // strikes open cleanly onto the projected rock surface instead of slamming unopened.
-inline ClusterReleaseCheck evaluateAutoClusterRelease(
+[[nodiscard]] inline ClusterReleaseCheck evaluateAutoClusterRelease(
     float px, float py, float pz,
     float vx, float vy, float vz,
     float ax, float ay, float az,
@@ -107,9 +118,15 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     float flightDistance,
     float traveledDistance,
     bool bypassArmRange = false,
-    ClusterSurfaceProjection surface = {})
+    ClusterSurfaceProjection surface = {}) noexcept
 {
     ClusterReleaseCheck out{};
+    if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
+        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+        !std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+        !std::isfinite(floorY) || !std::isfinite(flightDistance) || !std::isfinite(traveledDistance)) {
+        return out;
+    }
     const float speedSq = vx * vx + vy * vy + vz * vz;
     if (!canOpenManualCluster(speedSq)) return out;
     const float speed = std::sqrt(speedSq);
@@ -167,19 +184,20 @@ inline ClusterReleaseCheck evaluateAutoClusterRelease(
     float projTravel = 0.f;
     float projMiss3D = 0.f;
     if (surface.hasHit && surface.isLand && std::isfinite(surface.hitSeconds) &&
+        std::isfinite(surface.hitX) && std::isfinite(surface.hitY) && std::isfinite(surface.hitZ) &&
         surface.hitSeconds >= clusterMinOpenFallSeconds) {
         const float sx = surface.hitX - px, sy = surface.hitY - py, sz = surface.hitZ - pz;
         const float projDist = std::sqrt(sx * sx + sy * sy + sz * sz);
         const float effectiveClearance = std::max(seaClearance, projDist * .35f);
         const float maxProjSec = std::min(clusterMaxOpenFallSeconds, (220.f + 8.f * effectiveClearance) / speed);
-        if (surface.hitSeconds <= maxProjSec && (sx * vx + sy * vy + sz * vz) > 0.f) {
+        if (std::isfinite(projDist) && surface.hitSeconds <= maxProjSec && (sx * vx + sy * vy + sz * vz) > 0.f) {
             projTravel = dragTravelTime(clusterAirDrag, surface.hitSeconds);
             if (std::isfinite(projTravel) && projTravel > .01f && speed * projTravel >= clusterMinOpenCarry) {
                 projMiss3D = std::sqrt((surface.hitX - ax) * (surface.hitX - ax) +
                                        (surface.hitY - ay) * (surface.hitY - ay) +
                                        (surface.hitZ - az) * (surface.hitZ - az));
                 const float maxTerrainMiss = std::max(140.f, dist * .45f);
-                const bool nearAim = projMiss3D <= maxTerrainMiss;
+                const bool nearAim = std::isfinite(projMiss3D) && projMiss3D <= maxTerrainMiss;
                 const bool imminent = surface.carrierImminent && surface.hitSeconds <= std::min(.28f, maxProjSec);
                 if (nearAim || imminent) projReady = true;
             }
@@ -219,7 +237,7 @@ struct NuclearYield
     float radius = nuclearRadius, effectRadius = 600.f, fireRadius = 200.f, visibleRadius = 2500.f;
 };
 
-inline NuclearYield nuclearYieldForTier(uint32_t tier)
+[[nodiscard]] inline NuclearYield nuclearYieldForTier(uint32_t tier) noexcept
 {
     tier = std::clamp(tier, 1u, 10u);
     NuclearYield yield;
@@ -235,35 +253,38 @@ inline NuclearYield nuclearYieldForTier(uint32_t tier)
     return yield;
 }
 
-inline NuclearYield nuclearYield(float severity)
+[[nodiscard]] inline NuclearYield nuclearYield(float severity) noexcept
 {
     if (!std::isfinite(severity) || severity < 0.f || severity > 1.f) return {};
     return nuclearYieldForTier(std::min(10u, 1u + uint32_t(severity * 10.f)));
 }
 
-inline NuclearYield nuclearChargedYield(float seconds)
+[[nodiscard]] inline NuclearYield nuclearChargedYield(float seconds) noexcept
 {
     if (!std::isfinite(seconds)) return {};
     // Frame-sized float additions must not leave an exact three-second hold at x9.
     return nuclearYieldForTier(1u + uint32_t(9.f * std::clamp(seconds / nuclearChargeTime, 0.f, 1.f) + .0001f));
 }
 
-inline float nuclearPressureFront(const NuclearYield &yield, float age)
+[[nodiscard]] inline float nuclearPressureFront(const NuclearYield &yield, float age) noexcept
 {
+    if (!std::isfinite(yield.visibleRadius) || yield.visibleRadius <= 0.f || !std::isfinite(age)) return 0.f;
     return yield.visibleRadius * std::clamp(age / nuclearPressureLife, 0.f, 1.f);
 }
 
-inline float nuclearPressureStrength(const NuclearYield &yield, float distance)
+[[nodiscard]] inline float nuclearPressureStrength(const NuclearYield &yield, float distance) noexcept
 {
-    return std::clamp((yield.effectRadius - distance) / (yield.effectRadius - yield.radius), 0.f, 1.f);
+    if (!std::isfinite(yield.effectRadius) || !std::isfinite(yield.radius) || !std::isfinite(distance)) return 0.f;
+    const float denom = std::max(1e-4f, yield.effectRadius - yield.radius);
+    return std::clamp((yield.effectRadius - distance) / denom, 0.f, 1.f);
 }
 
-inline float nuclearPressureDamage(const NuclearYield &yield, float distance)
+[[nodiscard]] inline float nuclearPressureDamage(const NuclearYield &yield, float distance) noexcept
 {
-    return std::min(1.f, .12f * yield.tier) * nuclearPressureStrength(yield, distance);
+    return std::min(1.f, .12f * float(yield.tier)) * nuclearPressureStrength(yield, distance);
 }
 
-inline float nuclearPressureImpulse(const NuclearYield &yield, float distance)
+[[nodiscard]] inline float nuclearPressureImpulse(const NuclearYield &yield, float distance) noexcept
 {
     return 18.f * std::sqrt(float(yield.tier)) * nuclearPressureStrength(yield, distance);
 }
@@ -273,8 +294,9 @@ struct NuclearPressureContact
     uint64_t ship = 0;
     float signedDistance = 0.f;
     bool initialized = false, arrived = false, directDamage = false;
-    bool Query(float distance, float front)
+    bool Query(float distance, float front) noexcept
     {
+        if (!std::isfinite(distance) || !std::isfinite(front)) return false;
         const float next = distance - front;
         if (!initialized) {
             initialized = true; signedDistance = next; arrived = next <= 0.f;
@@ -288,22 +310,26 @@ struct NuclearPressureContact
     }
 };
 
-inline float nuclearFireStrength(const NuclearYield &yield, float distance)
+[[nodiscard]] inline float nuclearFireStrength(const NuclearYield &yield, float distance) noexcept
 {
-    return std::clamp((yield.fireRadius - distance) / (yield.fireRadius * .5f), 0.f, 1.f);
+    if (!std::isfinite(yield.fireRadius) || yield.fireRadius <= 0.f || !std::isfinite(distance)) return 0.f;
+    const float denom = std::max(1e-4f, yield.fireRadius * .5f);
+    return std::clamp((yield.fireRadius - distance) / denom, 0.f, 1.f);
 }
 
-inline float warheadMassScale(uint32_t warhead, float balance)
+[[nodiscard]] constexpr float warheadMassScale(uint32_t warhead, float balance) noexcept
 {
     const bool kinetic = warhead == uint32_t(WarheadKind::Kinetic);
-    if (balance < 0.f) return kinetic ? .85f : 1.f;
+    constexpr float maxFloat = std::numeric_limits<float>::max();
+    const bool finite = balance >= -maxFloat && balance <= maxFloat;
+    if (!finite || balance < 0.f) return kinetic ? .85f : 1.f;
     const float b = std::clamp(balance, 0.f, 1.f);
     // For kinetic rod, slider scales actual rod mass (0.40x light .. 1.80x heavy).
     // For explosive warheads, total warhead mass stays fixed while explosive<->casing ratio shifts.
     return kinetic ? (.40f + 1.40f * b) : 1.f;
 }
 
-inline float coastGravityFor(bool isBallisticSub, bool isFragment)
+[[nodiscard]] constexpr float coastGravityFor(bool isBallisticSub, bool isFragment) noexcept
 {
     if (isBallisticSub) return 9.81f;
     return isFragment ? 34.f : 28.f;
@@ -321,24 +347,28 @@ struct WaterRicochetResult
 // Deterministic surface-normal ricochet for shallow grazing impacts on water or solid rock/cliffs.
 // Uses the real local 3D surface normal (nx, ny, nz) so opposing slopes/waves catch
 // and plunge/detonate the missile while shallow faces cleanly deflect it.
-inline WaterRicochetResult evaluateWaterRicochet(
+[[nodiscard]] inline WaterRicochetResult evaluateWaterRicochet(
     float vx, float vy, float vz,
     float nx, float ny, float nz,
     uint32_t warhead,
     uint32_t ricochetCount,
     float dragVariation = 0.5f,
-    bool solidSurface = false)
+    bool solidSurface = false) noexcept
 {
     WaterRicochetResult out{};
+    if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+        !std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz)) {
+        return out;
+    }
     // Bounce count is naturally bounded by speed loss, angle, and surface normals (only guard against degenerate loops).
     if (ricochetCount >= 8u || (!solidSurface && vy >= -0.5f)) return out;
     const float speedSq = vx * vx + vy * vy + vz * vz;
     if (!std::isfinite(speedSq) || speedSq < 260.f * 260.f) return out;
     const float speed = std::sqrt(speedSq);
     const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
-    const float ux = nLen > 1e-4f ? nx / nLen : 0.f;
-    const float uy = nLen > 1e-4f ? ny / nLen : 1.f;
-    const float uz = nLen > 1e-4f ? nz / nLen : 0.f;
+    const float ux = (std::isfinite(nLen) && nLen > 1e-4f) ? nx / nLen : 0.f;
+    const float uy = (std::isfinite(nLen) && nLen > 1e-4f) ? ny / nLen : 1.f;
+    const float uz = (std::isfinite(nLen) && nLen > 1e-4f) ? nz / nLen : 0.f;
     const float vn = vx * ux + vy * uy + vz * uz;
     if (vn >= 0.f) return out; // moving away from surface
     const float sinTheta = -vn / speed;
@@ -352,7 +382,7 @@ inline WaterRicochetResult evaluateWaterRicochet(
         ? (kinetic ? .26f : tandem ? .05f : .15f)
         : (kinetic ? .195f : tandem ? .062f : .135f);
     const float critSin = baseSin * speedFactor * hypersonicPlunge;
-    if (sinTheta <= 0.f || sinTheta >= critSin) return out;
+    if (critSin <= 1e-6f || sinTheta <= 0.f || sinTheta >= critSin) return out;
     const float stress = sinTheta / critSin;
     // Violent slap on a live explosive casing or hard rock breaks it up on impact.
     const float shatterStress = solidSurface ? .62f : .78f;
@@ -365,7 +395,8 @@ inline WaterRicochetResult evaluateWaterRicochet(
     // Reflect across local 3D surface normal with inelastic normal damping & random tangential drag (~15-38% speed loss).
     const float restitution = (solidSurface ? .48f : .42f) + .26f * u;
     const float baseRetain = (kinetic ? .86f : .78f) - .90f * sinTheta;
-    const float dragJitter = .78f + .24f * std::clamp(dragVariation, 0.f, 1.f);
+    const float safeDragVar = std::isfinite(dragVariation) ? std::clamp(dragVariation, 0.f, 1.f) : 0.5f;
+    const float dragJitter = .78f + .24f * safeDragVar;
     const float tangentialRetain = std::clamp(baseRetain * dragJitter, .62f, .86f);
     const float tx = vx - vn * ux, ty = vy - vn * uy, tz = vz - vn * uz;
     const float outVn = std::max(-vn * restitution, speed * (.035f + .035f * u));

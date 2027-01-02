@@ -1,9 +1,11 @@
 #include <apogee/apogee.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace bm = apogee;
@@ -11,6 +13,21 @@ namespace bm = apogee;
 static bool isFinite(bm::Vec3 v)
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+static bool isFiniteSprite(const bm::vfx::Sprite &s)
+{
+    const float vals[] = {
+        s.positionSize.x, s.positionSize.y, s.positionSize.z, s.positionSize.w,
+        s.axisLength.x, s.axisLength.y, s.axisLength.z, s.axisLength.w,
+        s.params.x, s.params.y, s.params.z, s.params.w,
+        s.color.x, s.color.y, s.color.z, s.color.w,
+        s.bend.x, s.bend.y, s.bend.z, s.bend.w
+    };
+    for (float v : vals) {
+        if (!std::isfinite(v)) return false;
+    }
+    return true;
 }
 
 int main()
@@ -56,7 +73,9 @@ int main()
             assert(isFinite(a.position) && isFinite(b.position) && isFinite(c.position));
             ++tris;
         });
-        assert(tris >= 100);
+        const std::size_t expectedTris = type == bm::Type::Oreshnik ? 156u
+                                       : (type == bm::Type::Pantsir ? 144u : 132u);
+        assert(tris == expectedTris);
     }
 
     // Oreshnik must achieve steep terminal descent and valid 2-stage separation/mass/geometry
@@ -134,8 +153,9 @@ int main()
         assert(!(minLat < -1e-3f && maxLat > 1e-3f));
     }
 
-    // Evasion selector
+    // Evasion selector: full reaction-delay lifecycle, water-clearance guard, 4-threat saturation, dedup & NaN safety
     {
+        // 1) Reaction-delay lifecycle: t < detectedAt + delay -> ready == 0; later -> ready == 1 with orthogonal unit dir
         bm::evasion::State state;
         bm::evasion::Input in;
         in.time = 1.0;
@@ -149,11 +169,83 @@ int main()
         const bm::evasion::Threat threats[] = {
             {{1, 1, 1, false, false}, {5.f, 100.f, 200.f}, {0.f, 0.f, -800.f}, 25.f}
         };
-        const auto res = bm::evasion::select(state, in, threats);
-        assert(res.observed == 1);
+        const auto resObs = bm::evasion::select(state, in, threats);
+        assert(resObs.observed == 1u && resObs.ready == 0u);
+
+        // Advance past maximum reaction delay (<= 0.25s)
+        in.time = 1.30;
+        const auto resReady = bm::evasion::select(state, in, threats);
+        assert(resReady.observed == 1u && resReady.ready == 1u);
+        assert(isFinite(resReady.direction));
+        const float dirMag = bm::magnitude(resReady.direction);
+        assert(std::abs(dirMag - 1.f) < 1e-4f);
+        const float velUnitDot = bm::guidance::dot(resReady.direction, {0.f, 0.f, 1.f});
+        assert(std::abs(velUnitDot) < 1e-4f);
+
+        // Duplicate ThreatId deduplication
+        const bm::evasion::Threat dupThreats[] = {
+            {{1, 1, 1, false, false}, {5.f, 100.f, 200.f}, {0.f, 0.f, -800.f}, 25.f},
+            {{1, 1, 1, false, false}, {5.f, 100.f, 200.f}, {0.f, 0.f, -800.f}, 25.f},
+        };
+        const auto resDup = bm::evasion::select(state, in, dupThreats);
+        assert(resDup.observed == 1u && resDup.ready == 1u);
+
+        // Invalid / NaN input must leave State completely untouched
+        const auto savedCount = state.reactions.size();
+        bm::evasion::Input badIn = in;
+        badIn.time = std::numeric_limits<double>::quiet_NaN();
+        const auto resBad = bm::evasion::select(state, badIn, threats);
+        assert(resBad.observed == 0u && resBad.ready == 0u);
+        assert(state.reactions.size() == savedCount);
+
+        // 2) Water-clearance reserve rejection: threat slightly above forces downward preference when unconstrained,
+        //    but low water clearance rejects downward candidates in favor of upward/sideways evasion.
+        bm::evasion::State lowState;
+        bm::evasion::Input lowIn{};
+        lowIn.time = 2.0;
+        lowIn.position = {0.f, 11.f, 0.f};
+        lowIn.velocity = {0.f, 0.f, 800.f};
+        lowIn.acceleration = 280.f;
+        lowIn.waterClearance = 10.5f;
+        lowIn.waterReserve = 10.0f;
+        lowIn.missileSeed = 99;
+        const bm::evasion::Threat aboveThreat[] = {
+            {{2, 1, 7, false, false}, {0.f, 15.f, 160.f}, {0.f, 0.f, -700.f}, 20.f}
+        };
+        const auto lowObs = bm::evasion::select(lowState, lowIn, aboveThreat);
+        assert(lowObs.observed == 1u);
+        lowIn.time = 2.35;
+        const auto lowReady = bm::evasion::select(lowState, lowIn, aboveThreat);
+        assert(lowReady.ready == 1u && std::abs(bm::magnitude(lowReady.direction) - 1.f) < 1e-4f);
+        assert(lowReady.direction.y >= -0.05f);
+
+        // 3) 4-threat saturation: partial_sort selects the 2 earliest-CPA threats deterministically
+        //    regardless of input order and ignores far later threats.
+        const bm::evasion::Threat fourOrdered[] = {
+            {{10, 1, 1, false, false}, { 12.f, 100.f, 180.f}, {0.f, 0.f, -1000.f}, 20.f}, // CPA ~0.09s
+            {{10, 1, 2, false, false}, {-10.f, 108.f, 280.f}, {0.f, 0.f, -1000.f}, 20.f}, // CPA ~0.14s
+            {{10, 1, 3, false, false}, {  0.f,  90.f, 440.f}, {0.f, 0.f, -1000.f}, 20.f}, // CPA ~0.22s
+            {{10, 1, 4, false, false}, { 30.f, 120.f, 560.f}, {0.f, 0.f, -1000.f}, 20.f}, // CPA ~0.28s
+        };
+        const bm::evasion::Threat fourScrambled[] = {
+            fourOrdered[3], fourOrdered[1], fourOrdered[2], fourOrdered[0]
+        };
+        bm::evasion::State stA, stB;
+        bm::evasion::Input satIn = in;
+        satIn.time = 5.0;
+        const auto obsA = bm::evasion::select(stA, satIn, fourOrdered);
+        const auto obsB = bm::evasion::select(stB, satIn, fourScrambled);
+        assert(obsA.observed == 4u && obsB.observed == 4u);
+        satIn.time = 5.35;
+        const auto rdyA = bm::evasion::select(stA, satIn, fourOrdered);
+        const auto rdyB = bm::evasion::select(stB, satIn, fourScrambled);
+        assert(rdyA.observed == 4u && rdyA.ready == 4u);
+        assert(rdyB.observed == 4u && rdyB.ready == 4u);
+        assert(bm::magnitude(rdyA.direction - rdyB.direction) < 1e-6f);
+        assert(std::abs(bm::magnitude(rdyA.direction) - 1.f) < 1e-4f);
     }
 
-    // Air intercept
+    // Air intercept (find + full intercept_batch::resolve suite)
     {
         bm::intercept::Interceptor sam{
             {1, 1, 0, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
@@ -165,10 +257,107 @@ int main()
         const auto res = bm::intercept::find({sam}, missiles, [](int64_t a, int64_t b) { return a != b; });
         assert(res.contact.has_value());
         assert(res.contact->time > 0.85 && res.contact->time < 1.0);
+
+        const auto hostile = [](int64_t a, int64_t b) { return a != b; };
+
+        // 1) Multi-interceptor / multi-missile deterministic priority tie-breaking (time, order, id)
+        {
+            bm::intercept::Interceptor samLateOrder{
+                {20, 1, /*order=*/2, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                12.0
+            };
+            bm::intercept::Interceptor samEarlyOrder{
+                {30, 1, /*order=*/1, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                12.0
+            };
+            std::vector<bm::intercept::Body> tgts = {
+                {200, 2, /*order=*/2, 2.0, 5.0, {{0.0, 2.0, {-100.0, 100.0, 0.0}, {100.0, 100.0, 0.0}}}},
+                {100, 2, /*order=*/1, 2.0, 5.0, {{0.0, 2.0, {-100.0, 100.0, 0.0}, {100.0, 100.0, 0.0}}}},
+            };
+            const auto ev = bm::intercept::resolve({samLateOrder, samEarlyOrder}, tgts, hostile);
+            assert(ev.size() == 1u);
+            assert(!ev[0].armed);
+            assert(ev[0].contact.interceptor == 30u); // lower interceptorOrder wins tie
+            assert(ev[0].contact.missile == 100u);     // lower missileOrder wins tie
+            assert(ev[0].splash.size() == 2u && ev[0].splash[0] == 100u && ev[0].splash[1] == 200u);
+        }
+
+        // 2) Delayed proximity fuse: emits armed=true first, suppresses duplicate triggers, then detonates at t+fuseDelay
+        {
+            bm::intercept::Interceptor proxSam{
+                {5, 1, 0, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                30.0
+            };
+            proxSam.fuseDelay = 0.25;
+            std::vector<bm::intercept::Body> tgts = {
+                {51, 2, 0, 2.0, 5.0, {{0.0, 2.0, {-100.0, 100.0, 0.0}, {100.0, 100.0, 0.0}}}},
+                // Bystander near interceptor position at detonation (t ~ 1.13s -> y ~ 113 m)
+                {52, 2, 1, 2.0, 5.0, {{0.0, 2.0, {10.0, 115.0, 0.0}, {10.0, 115.0, 0.0}}}},
+            };
+            const auto ev = bm::intercept::resolve({proxSam}, tgts, hostile);
+            assert(ev.size() == 2u);
+            assert(ev[0].armed && ev[0].splash.empty() && ev[0].contact.missile == 51u);
+            assert(!ev[1].armed && ev[1].contact.missile == 0u);
+            assert(std::abs(ev[1].contact.time - (ev[0].contact.time + 0.25)) < 1e-6);
+            assert(!ev[1].splash.empty());
+            assert(std::find(ev[1].splash.begin(), ev[1].splash.end(), 52u) != ev[1].splash.end());
+        }
+
+        // 3) Physical direct impact wins before a pending delayed proximity fuse detonates
+        {
+            bm::intercept::Interceptor h2kSam{
+                {6, 1, 0, 20.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                15.0
+            };
+            h2kSam.fuseDelay = 0.40;
+            h2kSam.physicalRadius = 2.0;
+            std::vector<bm::intercept::Body> tgts = {
+                {61, 2, 0, 2.0, 5.0, {{0.0, 2.0, {-100.0, 100.0, 0.0}, {100.0, 100.0, 0.0}}}, 2.0}
+            };
+            const auto ev = bm::intercept::resolve({h2kSam}, tgts, hostile);
+            assert(ev.size() == 2u);
+            assert(ev[0].armed && ev[0].contact.missile == 61u);
+            assert(!ev[1].armed && ev[1].contact.missile == 61u); // physical impact preempted timed detonation
+            assert(ev[1].contact.time > ev[0].contact.time && ev[1].contact.time < ev[0].contact.time + 0.40);
+            assert(ev[1].splash.size() == 1u && ev[1].splash[0] == 61u);
+        }
+
+        // 4) detonateOnExpiry timed endpoint detonation & sensorStart blind window
+        {
+            bm::intercept::Interceptor timedSam{
+                {7, 1, 0, 5.0, /*expires=*/1.5, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                30.0, /*detonateOnExpiry=*/true
+            };
+            std::vector<bm::intercept::Body> tgts = {
+                // Static target 20 m from sam's expiry position (0, 150, 0) -> missed by radius 5, caught by expiry splash 30
+                {71, 2, 0, 2.0, 5.0, {{0.0, 2.0, {20.0, 150.0, 0.0}, {20.0, 150.0, 0.0}}}}
+            };
+            const auto ev = bm::intercept::resolve({timedSam}, tgts, hostile);
+            assert(ev.size() == 1u && !ev[0].armed && ev[0].contact.missile == 0u);
+            assert(std::abs(ev[0].contact.time - 1.5) < 1e-6);
+            assert(ev[0].splash.size() == 1u && ev[0].splash[0] == 71u);
+
+            // sensorStart blind window skips crossing at t=0.5s, hits target at t=1.5s
+            bm::intercept::Interceptor blindSam{
+                {8, 1, 0, 10.0, 5.0, {{0.0, 2.0, {0.0, 0.0, 0.0}, {0.0, 200.0, 0.0}}}},
+                10.0
+            };
+            blindSam.sensorStart = 1.0;
+            std::vector<bm::intercept::Body> twoTgts = {
+                {81, 2, 0, 2.0, 5.0, {{0.0, 2.0, {0.0, 50.0, 0.0}, {0.0, 50.0, 0.0}}}},
+                {82, 2, 1, 2.0, 5.0, {{0.0, 2.0, {0.0, 150.0, 0.0}, {0.0, 150.0, 0.0}}}}
+            };
+            const auto evBlind = bm::intercept::resolve({blindSam}, twoTgts, hostile);
+            assert(evBlind.size() == 1u && evBlind[0].contact.missile == 82u && evBlind[0].contact.time >= 1.0);
+        }
     }
 
-    // Warheads: nuclear yield scaling & cluster drag fall
+    // Warheads: nuclear yield scaling & cluster drag fall parity lock (clusterAirDrag == 0.16)
     {
+        static_assert(bm::warheads::clusterAirDrag == 0.16f);
+        static_assert(uint32_t(bm::warheads::WarheadKind::Kinetic) == 8u);
+        const float parityFall = bm::warheads::clusterFallSeconds(200.f, -50.f);
+        assert(std::abs(parityFall - 3.785887f) < 1e-3f);
         const auto y1 = bm::warheads::nuclearYieldForTier(1);
         const auto y10 = bm::warheads::nuclearYieldForTier(10);
         assert(y10.radius > y1.radius && y10.effectRadius > y1.effectRadius);
@@ -416,7 +605,7 @@ int main()
         }
     }
 
-    // Patriot / PAC-3 fixed-step guidance intercepting a moving Kinzhal threat
+    // Patriot / PAC-3 fixed-step 3D APN/ZEM guidance intercepting moving AND jinking Kinzhal threats (<= 4.5 m H2K)
     {
         const bm::Vec3 defensePos{0.f, 12.f, 0.f};
         const bm::Vec3 threatStart{0.f, 18.f, 3500.f};
@@ -434,12 +623,22 @@ int main()
         sam.target = initThreat;
         bm::patriot::initializePatriot(sam, initThreat);
 
-        // Verify deterministic fan direction & approach corridor taper
+        // Verify configuredSpeed / configuredAcceleration scaling (default 1.0 preserves exact baseline)
+        {
+            bm::patriot::PatriotState scaledSam = sam;
+            scaledSam.configuredSpeed = 1.25f;
+            scaledSam.configuredAcceleration = 1.50f;
+            bm::patriot::initializePatriot(scaledSam, initThreat);
+            assert(std::abs(scaledSam.speedScale / sam.speedScale - 1.25f) < 1e-4f);
+            assert(std::abs(scaledSam.accelerationScale / sam.accelerationScale - 1.50f) < 1e-4f);
+        }
+
+        // Verify deterministic fan direction & approach corridor taper (0 at <= 180 m)
         const bm::Vec3 fanA = bm::patriot::patriotLaunchFanDirection(7u, 9u, {0.f, 0.f, 1.f});
         const bm::Vec3 fanB = bm::patriot::patriotLaunchFanDirection(7u, 9u, {0.f, 0.f, 1.f});
         assert(std::abs(bm::magnitude(fanA) - 1.f) < 1e-4f);
         assert(bm::magnitude(fanA - fanB) < 1e-6f);
-        const bm::Vec3 nearOff = bm::patriot::patriotApproachOffset(7u, 9u, {0.f, 50.f, 0.f}, {0.f, 50.f, 100.f}, 0.f);
+        const bm::Vec3 nearOff = bm::patriot::patriotApproachOffset(7u, 9u, {0.f, 50.f, 0.f}, {0.f, 50.f, 180.f}, 0.f);
         const bm::Vec3 farOff = bm::patriot::patriotApproachOffset(7u, 9u, {0.f, 50.f, 0.f}, {0.f, 50.f, 2000.f}, 0.f);
         assert(bm::magnitude(nearOff) < 1e-5f);
         assert(bm::magnitude(farOff) > 10.f && bm::magnitude(farOff) <= 190.01f);
@@ -451,29 +650,122 @@ int main()
         assert(bm::patriot::patriotMotorActive(4.5f));
         assert(!bm::patriot::patriotMotorActive(5.2f));
 
-        // Run fixed-step simulation against moving Kinzhal threat
+        // Run fixed-step simulation against moving Kinzhal threat using swept CPA
         const float dt = 0.025f;
         float peakSpeed = 0.f;
         float minDist = 1e9f;
         bool sawDivert = false;
         const float launchDelay = 0.25f;
+        bm::Vec3 prevThreat = bm::position(bm::Type::Kinzhal, threatStart, defensePos, launchDelay / threatDur, threatDur, threatVar);
         for (int step = 0; step < 300; ++step) {
             const float tSec = launchDelay + float(step + 1) * dt;
             if (tSec > threatDur) break;
+            const bm::Vec3 prevSam = sam.position;
             bm::patriot::advancePatriot(sam, dt, bm::Type::Kinzhal, threatStart, defensePos, tSec, threatDur, threatVar, 0.f);
             const float spd = bm::magnitude(sam.velocity);
             peakSpeed = std::max(peakSpeed, spd);
             if (sam.diverting) sawDivert = true;
             const bm::Vec3 tp = bm::position(bm::Type::Kinzhal, threatStart, defensePos, tSec / threatDur, threatDur, threatVar);
-            const float dist = bm::magnitude(tp - sam.position);
-            minDist = std::min(minDist, dist);
-            if (dist < 40.f) break;
+            const auto swept = bm::patriot::sweptClosestApproach(prevSam, sam.position, prevThreat, tp);
+            minDist = std::min({minDist, swept.distance, sam.minTargetRange});
+            prevThreat = tp;
+            if (minDist <= bm::patriot::kHitToKillRadius) break;
         }
-        std::printf("  Patriot vs Kinzhal -> minDist=%.1fm peakSpeed=%.0fm/s divertSteps=%u age=%.2fs\n",
-                    minDist, peakSpeed, sam.divertSteps, sam.age);
-        assert(minDist < 85.f);
+        std::printf("  Patriot vs Kinzhal -> minDist=%.2fm peakSpeed=%.0fm/s acmPulses=%u divertSteps=%u age=%.2fs\n",
+                    double(minDist), double(peakSpeed), sam.acmPulseCount, sam.divertSteps, double(sam.age));
+        assert(minDist <= 4.5f);
+        assert(sam.minTargetRange <= 4.5f);
         assert(peakSpeed > 1000.f);
-        assert(sawDivert && sam.divertSteps > 0u);
+        assert(sawDivert && sam.divertSteps > 0u && sam.acmPulseCount >= 1u);
+
+        // Multi-seed Patriot PAC-3 APN/ZEM vs actively JINKING (>= 20 G) Kinzhal via evasion::select!
+        const uint32_t jinkSeeds[] = {3u, 7u, 19u, 41u, 73u};
+        for (uint32_t serial : jinkSeeds) {
+            bm::patriot::PatriotState jsam{};
+            jsam.serial = serial;
+            jsam.targetOwner = 2u;
+            jsam.targetShot = 100u + serial;
+            jsam.launch = defensePos;
+            jsam.target = initThreat;
+            bm::patriot::initializePatriot(jsam, initThreat);
+
+            bm::evasion::State evState{};
+            bm::Vec3 jinkOffset{0.f, 0.f, 0.f};
+            bm::Vec3 jinkVel{0.f, 0.f, 0.f};
+            constexpr float jinkAccel = 22.f * 9.81f; // 22 G defensive jink
+            bool threatJinked = false;
+
+            std::vector<bm::Vec3> threatHistory;
+            std::vector<bm::Vec3> threatVelHistory;
+            threatHistory.reserve(320);
+            threatVelHistory.reserve(320);
+            const auto sampleBase = [&](float tSec) {
+                const float u = std::clamp(tSec / threatDur, 0.f, 1.f);
+                return bm::position(bm::Type::Kinzhal, threatStart, defensePos, u, threatDur, threatVar);
+            };
+            const auto sampleBaseVel = [&](float tSec) {
+                const float h = 0.01f;
+                return (sampleBase(tSec + h) - sampleBase(std::max(0.f, tSec - h))) * (1.f / (std::min(threatDur, tSec + h) - std::max(0.f, tSec - h)));
+            };
+            threatHistory.push_back(sampleBase(launchDelay));
+            threatVelHistory.push_back(sampleBaseVel(launchDelay));
+
+            float jMinDist = 1e9f;
+            for (int step = 0; step < 300; ++step) {
+                const float tPrev = launchDelay + float(step) * dt;
+                const float tCur = launchDelay + float(step + 1) * dt;
+                if (tCur > threatDur) break;
+
+                // Threat runs live evasion::select against the approaching Patriot interceptor
+                const bm::Vec3 curT = threatHistory.back();
+                const bm::Vec3 curV = threatVelHistory.back();
+                bm::evasion::Input evIn{};
+                evIn.time = double(tPrev);
+                evIn.position = curT;
+                evIn.velocity = curV;
+                evIn.acceleration = jinkAccel;
+                evIn.waterClearance = std::max(5.f, curT.y);
+                evIn.waterReserve = 8.f;
+                evIn.missileSeed = uint64_t(serial) * 0x9e3779b97f4a7c15ull;
+                const bm::evasion::Threat samThreat[] = {
+                    {{1, 1, serial, false, false}, jsam.position, jsam.velocity, 30.f}
+                };
+                const auto evRes = bm::evasion::select(evState, evIn, samThreat);
+                bm::Vec3 latAcc{0.f, 0.f, 0.f};
+                if (evRes.ready > 0u && bm::magnitude(evRes.direction) > 0.5f) {
+                    latAcc = evRes.direction * jinkAccel;
+                    threatJinked = true;
+                }
+                jinkVel = jinkVel + latAcc * dt;
+                jinkOffset = jinkOffset + jinkVel * dt;
+
+                const bm::Vec3 nextT = sampleBase(tCur) + jinkOffset;
+                const bm::Vec3 nextV = sampleBaseVel(tCur) + jinkVel;
+                threatHistory.push_back(nextT);
+                threatVelHistory.push_back(nextV);
+
+                auto histLookup = [&](const std::vector<bm::Vec3> &hist, float age) -> bm::Vec3 {
+                    const float idxF = std::clamp((age - launchDelay) / dt, 0.f, float(hist.size() - 1u));
+                    const std::size_t i0 = std::size_t(idxF);
+                    const std::size_t i1 = std::min(hist.size() - 1u, i0 + 1u);
+                    const float frac = idxF - float(i0);
+                    return hist[i0] + (hist[i1] - hist[i0]) * frac;
+                };
+                const auto posFn = [&](float age) { return histLookup(threatHistory, age); };
+                const auto velFn = [&](float age) { return histLookup(threatVelHistory, age); };
+
+                const bm::Vec3 prevSamPos = jsam.position;
+                bm::patriot::advancePatriot(jsam, dt, true, tCur, false, posFn, velFn, 0.f);
+                const auto swept = bm::patriot::sweptClosestApproach(prevSamPos, jsam.position, curT, nextT);
+                jMinDist = std::min({jMinDist, swept.distance, jsam.minTargetRange});
+                if (jMinDist <= bm::patriot::kHitToKillRadius) break;
+            }
+            std::printf("  Patriot[seed=%2u] vs 22G jinking Kinzhal -> minDist=%.2fm jinked=%d acmPulses=%u\n",
+                        serial, double(jMinDist), int(threatJinked), jsam.acmPulseCount);
+            assert(threatJinked);
+            assert(jMinDist <= 4.5f);
+            assert(jsam.minTargetRange <= 4.5f);
+        }
 
         // Untracked coast burnout bleeds speed above minimum coast floor
         bm::patriot::PatriotState coast = sam;
@@ -562,6 +854,137 @@ int main()
         }
         assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_vs") != nullptr);
         assert(std::strstr(bm::metal::missileVfxMSL, "missile_vfx_fs") != nullptr);
+
+        // Altitude-dependent under-expanded rocket exhaust flare ABI (params.y in [1.0, 1.45] vs divert 2.0)
+        bm::vfx::MissileTrailVfx altVfx;
+        altVfx.beginFrame(0.016f);
+        altVfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::Kinzhal, 0.5f, 1.f, 1u, 1u, {}, 1200.f, 1.f, 0.72f, 50.f);
+        altVfx.motor({0.f, 50.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::Kinzhal, 0.5f, 1.f, 1u, 1u, {}, 1200.f, 1.f, 0.72f, 18000.f);
+        altVfx.divert({0.f, 50.f, 0.f}, {1.f, 0.f, 0.f}, 0.9f, 0.2f);
+        const auto altBatch = altVfx.buildFrameSprites({0.f, 50.f, -100.f});
+        assert(altBatch.volumeCount == 3u);
+        const auto &seaPlume = altBatch.sprites[altBatch.spriteCount + 0u];
+        const auto &highPlume = altBatch.sprites[altBatch.spriteCount + 1u];
+        const auto &divertJet = altBatch.sprites[altBatch.spriteCount + 2u];
+        assert(highPlume.positionSize.w > seaPlume.positionSize.w * 1.8f);
+        assert(seaPlume.params.y >= 1.0f && seaPlume.params.y < 1.05f);
+        assert(highPlume.params.y > 1.35f && highPlume.params.y < 1.50f);
+        assert(divertJet.params.y >= 2.0f);
+    }
+
+    // Exhaustive adversarial numerical safety matrix across all 13 headers (zero NaN/Inf/UB)
+    {
+        const float nanF = std::numeric_limits<float>::quiet_NaN();
+        const float infF = std::numeric_limits<float>::infinity();
+        const double nanD = std::numeric_limits<double>::quiet_NaN();
+        const double infD = std::numeric_limits<double>::infinity();
+
+        // 1) warheads.hpp
+        assert(bm::warheads::dragTravelTime(0.f, 1.f) == 1.f);
+        assert(bm::warheads::dragTravelTime(-10.f, 2.f) == 2.f);
+        assert(bm::warheads::dragTravelTime(nanF, 1.f) == 0.f);
+        assert(bm::warheads::dragTravelTime(0.16f, infF) == 0.f);
+        assert(bm::warheads::dragTravelTime(0.16f, -3.f) == 0.f);
+        assert(std::isfinite(bm::warheads::warheadMassScale(uint32_t(bm::warheads::WarheadKind::Kinetic), nanF)));
+        assert(std::isfinite(bm::warheads::warheadMassScale(uint32_t(bm::warheads::WarheadKind::Kinetic), infF)));
+        assert(std::isfinite(bm::warheads::warheadMassScale(uint32_t(bm::warheads::WarheadKind::Conventional), nanF)));
+        bm::warheads::NuclearYield degYield{1u, 220.f, 220.f, 0.f, 0.f};
+        assert(std::isfinite(bm::warheads::nuclearPressureStrength(degYield, 100.f)));
+        assert(std::isfinite(bm::warheads::nuclearPressureStrength(degYield, nanF)));
+        assert(std::isfinite(bm::warheads::nuclearFireStrength(degYield, 50.f)));
+        assert(std::isfinite(bm::warheads::nuclearFireStrength(degYield, nanF)));
+        assert(std::isfinite(bm::warheads::nuclearPressureFront(degYield, nanF)));
+        const auto ricNan = bm::warheads::evaluateWaterRicochet(
+            900.f, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u, nanF);
+        assert(ricNan.ricochet && std::isfinite(ricNan.vx) && std::isfinite(ricNan.vy) && std::isfinite(ricNan.vz));
+        const auto ricBadVel = bm::warheads::evaluateWaterRicochet(
+            nanF, -60.f, 0.f, 0.f, 1.f, 0.f, uint32_t(bm::warheads::WarheadKind::Kinetic), 0u);
+        assert(!ricBadVel.ricochet && std::isfinite(ricBadVel.vx));
+        const auto clusNan = bm::warheads::evaluateAutoClusterRelease(
+            nanF, 50.f, 0.f, 0.f, -100.f, 500.f, 0.f, 0.f, 500.f, 0.f, 500.f, 200.f);
+        assert(!clusNan.ready);
+
+        // 2) trail_timing.hpp
+        const auto spanZero = bm::trail::observedTrailSpan(0.016f, 0u, 0u, 0.5f);
+        assert(spanZero.duration == 0.f && spanZero.endLag == 0.f);
+        const auto spanNan = bm::trail::observedTrailSpan(nanF, 4u, 99u, infF);
+        assert(std::isfinite(spanNan.duration) && std::isfinite(spanNan.endLag));
+        const auto spanOver = bm::trail::observedTrailSpan(0.016f, 4u, 10u, 2.f);
+        assert(std::isfinite(spanOver.duration) && spanOver.endLag >= 0.f);
+
+        // 3) reentry.hpp (span == 0 UB regression + Mach 12 / 80 km stress)
+        const uint32_t baseCol = 0xff808080u;
+        assert(bm::reentry::heatedBodyColor(baseCol, 5.f, 0.8f, 0.5f, 5.f, 0.f) == baseCol);
+        assert(bm::reentry::heatedBodyColor(baseCol, nanF, nanF, infF, 5.f, 1.f) == baseCol);
+        assert(bm::reentry::heatTone(nanF) == 0.f && bm::reentry::heatStrength(infF) == 0.f);
+        const float highAltHeat = bm::reentry::advanceHeat(0.2f, {0.f, -1000.f, 4100.f}, 80000.f, 0.1f, true);
+        assert(std::isfinite(highAltHeat) && highAltHeat >= 0.f && highAltHeat <= 1.f);
+        const float nanHeat = bm::reentry::advanceHeat(nanF, {nanF, infF, 0.f}, nanF, nanF, false);
+        assert(std::isfinite(nanHeat) && nanHeat == 0.f);
+
+        // 4) profiles.hpp (0 m range, 20 km extreme range, zero ramp, NaN/Inf inputs)
+        assert(std::isfinite(bm::travelTime(1.f, 0.f, 0.1f)) && bm::travelTime(1.f, 0.f, 0.1f) == 1.f);
+        assert(std::isfinite(bm::travelTime(nanF, 0.f, nanF)));
+        assert(std::isfinite(bm::oreshnikStageSeparationAge(0.f)));
+        assert(std::isfinite(bm::oreshnikStageSeparationAge(nanF)));
+        for (bm::Type type : allTypes) {
+            const float d0 = bm::duration(type, {10.f, 5.f, 20.f}, {10.f, 5.f, 20.f});
+            assert(std::isfinite(d0) && d0 > 0.f);
+            assert(isFinite(bm::position(type, {10.f, 5.f, 20.f}, {10.f, 5.f, 20.f}, 0.5f, d0)));
+            const float d20k = bm::duration(type, {0.f, 10.f, 0.f}, {0.f, 0.f, 20000.f});
+            assert(std::isfinite(d20k) && d20k > 0.f);
+            assert(isFinite(bm::position(type, {0.f, 10.f, 0.f}, {0.f, 0.f, 20000.f}, 0.5f, d20k)));
+            assert(std::isfinite(bm::duration(type, {nanF, 0.f, 0.f}, {0.f, infF, 0.f})));
+            assert(isFinite(bm::position(type, {nanF, 0.f, 0.f}, {0.f, 0.f, 100.f}, nanF, nanF)));
+            assert(std::isfinite(bm::trajectoryProgress(type, nanF, 0.f)));
+        }
+        assert(isFinite(bm::kalibrLaunchAxis({0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}, 0.5f)));
+        assert(isFinite(bm::kalibrLaunchAxis({nanF, 0.f, 0.f}, {0.f, 0.f, 100.f}, nanF)));
+
+        // 5) guidance.hpp (antiparallel gimbal lock, NaN/Inf)
+        const bm::Vec3 antiTurn = bm::guidance::turnToward({0.f, 1000.f, 0.f}, {0.f, -1000.f, 0.f}, 0.25f);
+        assert(isFinite(antiTurn) && std::abs(bm::magnitude(antiTurn) - 1000.f) < 1e-2f);
+        assert(isFinite(bm::guidance::turnToward({nanF, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.25f)));
+        assert(std::isfinite(bm::guidance::interceptorAimSpread(nanF, infF, 0.f, nanF)));
+        assert(std::isfinite(bm::guidance::interceptorTimingUncertainty(nanF)));
+        assert(!bm::guidance::patriotMotorActive(nanF));
+
+        // 6) patriot_guidance.hpp (NaN/+Inf elapsed, NaN seaFloorY, NaN target callback)
+        bm::patriot::PatriotState badSam{};
+        badSam.launch = {0.f, 10.f, 0.f};
+        bm::patriot::initializePatriot(badSam, {0.f, 10.f, 1000.f});
+        const bm::Vec3 beforePos = badSam.position;
+        auto nanPos = [&](float) -> bm::Vec3 { return {nanF, infF, nanF}; };
+        bm::patriot::advancePatriot(badSam, infF, true, 1.f, false, nanPos, nanPos, nanF);
+        assert(bm::magnitude(badSam.position - beforePos) < 1e-6f);
+        bm::patriot::advancePatriot(badSam, 0.025f, true, 1.f, false, nanPos, nanPos, nanF);
+        assert(isFinite(badSam.position) && isFinite(badSam.velocity));
+
+        // 7) intercept.hpp & intercept_batch.hpp (zero-length / reversed / NaN segments)
+        bm::intercept::Interceptor degSam{
+            {1, 1, 0, 10.0, 5.0, {{1.0, 1.0, {0.0, 0.0, 0.0}, {0.0, 100.0, 0.0}},
+                                  {2.0, 1.0, {nanD, 0.0, 0.0}, {infD, 0.0, 0.0}}}},
+            20.0
+        };
+        std::vector<bm::intercept::Body> degMissiles = {
+            {2, 2, 0, 2.0, 5.0, {{0.0, 0.0, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}}}}
+        };
+        const auto degFind = bm::intercept::find({degSam}, degMissiles, [](int64_t a, int64_t b) { return a != b; });
+        assert(!degFind.contact.has_value());
+        const auto degBatch = bm::intercept::resolve({degSam}, degMissiles, [](int64_t a, int64_t b) { return a != b; });
+        assert(degBatch.empty());
+
+        // 8) missile_vfx.hpp (NaN worldOrigin, bodyRadius, altitude, jetAge, zero direction)
+        bm::vfx::MissileTrailVfx badVfx;
+        badVfx.beginFrame(0.016f);
+        badVfx.burst({0.f, 10.f, 0.f}, bm::vfx::VfxType::Kinzhal);
+        badVfx.motor({0.f, 10.f, 0.f}, {0.f, 0.f, 0.f}, bm::vfx::VfxType::Kinzhal, 0.5f, 1.f, 1u, 1u, {}, 1000.f, nanF, nanF, infF);
+        badVfx.motor({0.f, 10.f, 0.f}, {0.f, 0.f, 1.f}, bm::vfx::VfxType::Kinzhal, 0.5f, 1.f, 1u, 1u, {}, 1000.f, nanF, nanF, infF);
+        const auto badOriginBatch = badVfx.buildFrameSprites({0.f, 20.f, -50.f}, {nanF, 0.f, 0.f}, {0.f, 0.f, 1.f});
+        assert(badOriginBatch.spriteCount > 0u && badOriginBatch.volumeCount == 1u);
+        for (const auto &s : badOriginBatch.sprites) assert(isFiniteSprite(s));
+        const auto badEyeBatch = badVfx.buildFrameSprites({nanF, 0.f, 0.f});
+        assert(badEyeBatch.sprites.empty());
     }
 
     // Verify TRUE Newtonian ballistic cold-launch gravity (reaches apex vy=0 and visibly sags vy < -2 m/s

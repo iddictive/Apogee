@@ -4,14 +4,17 @@
 // Zero Apple framework headers required — compile this string at runtime on macOS/iOS via
 // [device newLibraryWithSource:[NSString stringWithUTF8String:apogee::metal::missileVfxMSL] ...]
 //
-// Upgraded visuals relative to legacy sprite-based shaders:
-//  - params.z == 4: Crisp Fresnel thin conical Prandtl-Glauert Mach condensation rings
-//                   (no blurry airbrush cone blob).
-//  - params.z == 5: Standing oblique-shock X-diamond exhaust cells with curved high-G bend
-//                   (no polka-dot centerline blobs) and crisp PAC-3 divert jets (params.y > 1.5).
-//  - params.z == 6: Detached hyperboloid/paraboloid bow-shock reentry plasma sheath with
-//                   axisymmetric cylindrical flow turbulence (zero fuselage striping).
-//  - params.z < 0.5: Smoothly cross-faded 8x8 premultiplied wispy smoke & splash sprites.
+// Rendering modes (encoded in Sprite::params.z):
+//  - params.z < 0.5: Smoothly cross-faded 8x8 premultiplied wispy smoke & splash atlas sprites.
+//  - params.z == 1:  2D oblique-shock X-diamond plume fallback / rear throat glow / 3-plane ribbon.
+//  - params.z == 2:  Launch / ignition / contact flash billboard.
+//  - params.z == 3:  Distant reentry streak billboard with screen-space pixel-floor boost.
+//  - params.z == 4:  3D raymarched Fresnel Prandtl-Glauert Mach vapor cone (unit box).
+//  - params.z == 5:  3D raymarched rocket exhaust plume (standing X-diamond cells, altitude-driven
+//                    under-expanded bell bloom via params.y in [1.0, 1.45], curved high-G bend)
+//                    and PAC-3 lateral ACM divert thrusters (params.y > 1.5).
+//  - params.z == 6:  3D raymarched detached paraboloid bow-shock reentry plasma sheath
+//                    (axisymmetric cylindrical turbulence, eyeInside-safe, zero fuselage striping).
 
 namespace apogee::metal
 {
@@ -28,20 +31,53 @@ struct O {
     float4 params, color;
     float axial, mach;
     float3 wpos, wnorm;
+    uint instanceId [[flat]];
 };
 
-float missile_hash(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+inline float3 safe_normalize(float3 v, float3 fallback) {
+    float lenSq = dot(v, v);
+    return (all(isfinite(v)) && lenSq > 1e-10f) ? (v * rsqrt(lenSq)) : fallback;
 }
 
-float missile_noise(float2 p) {
+inline float missile_hash_u32(uint h) {
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return float(h & 0x00ffffffu) * (1.0f / 16777216.0f);
+}
+
+inline float missile_hash(float2 p) {
+    float2 fp = floor(p);
+    int2 ip = int2(clamp(fp, float2(-1048576.0f), float2(1048576.0f)));
+    uint hx = as_type<uint>(ip.x);
+    uint hy = as_type<uint>(ip.y);
+    return missile_hash_u32(hx * 0x9e3779b1u ^ hy * 0x85ebca77u ^ 0x27d4eb2du);
+}
+
+inline float missile_noise(float2 p) {
     float2 a = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
+    f = f * f * (3.0f - 2.0f * f);
     return mix(
-        mix(missile_hash(a), missile_hash(a + float2(1.0, 0.0)), f.x),
-        mix(missile_hash(a + float2(0.0, 1.0)), missile_hash(a + float2(1.0, 1.0)), f.x),
+        mix(missile_hash(a), missile_hash(a + float2(1.0f, 0.0f)), f.x),
+        mix(missile_hash(a + float2(0.0f, 1.0f)), missile_hash(a + float2(1.0f, 1.0f)), f.x),
         f.y
     );
+}
+
+inline float missile_ign(float2 screenPos, float temporalSeed) {
+    float2 sp = screenPos + fract(temporalSeed * 17.31f) * 5.588238f;
+    return fract(52.9829189f * fract(dot(sp, float2(0.06711056f, 0.00583715f))));
+}
+
+inline void build_volume_basis(float3 rawAxis, thread float3& axis, thread float3& right, thread float3& up) {
+    axis = safe_normalize(rawAxis, float3(0.0f, 0.0f, 1.0f));
+    float3 ref = abs(axis.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+    // Right-handed orthonormal basis: cross(right, up) == +axis (det == +1),
+    // preserving outward CCW triangle winding on all 6 faces of boxPos[36].
+    right = safe_normalize(cross(ref, axis), float3(1.0f, 0.0f, 0.0f));
+    up = safe_normalize(cross(axis, right), float3(0.0f, 1.0f, 0.0f));
 }
 
 vertex O missile_vfx_vs(uint v [[vertex_id]],
@@ -49,149 +85,163 @@ vertex O missile_vfx_vs(uint v [[vertex_id]],
                         constant V& view [[buffer(0)]],
                         device const S* s [[buffer(1)]]) {
     constexpr float2 q[6] = {
-        float2(-1.0, -1.0), float2(1.0, -1.0), float2(1.0, 1.0),
-        float2(-1.0, -1.0), float2(1.0, 1.0),  float2(-1.0, 1.0)
+        float2(-1.0f, -1.0f), float2(1.0f, -1.0f), float2(1.0f, 1.0f),
+        float2(-1.0f, -1.0f), float2(1.0f, 1.0f),  float2(-1.0f, 1.0f)
     };
+    // All 6 faces strictly CCW outward in right-handed local space:
+    // cross(v1 - v0, v2 - v0) aligns with boxNrm[face] on every triangle.
     constexpr float3 boxPos[36] = {
         // +X
-        float3(1,-1,-1), float3(1,1,-1), float3(1,1,1),  float3(1,-1,-1), float3(1,1,1),  float3(1,-1,1),
+        float3(1,-1,-1),  float3(1,1,-1),   float3(1,1,1),    float3(1,-1,-1),  float3(1,1,1),   float3(1,-1,1),
         // -X
-        float3(-1,-1,1), float3(-1,1,1), float3(-1,1,-1), float3(-1,-1,1), float3(-1,1,-1), float3(-1,-1,-1),
+        float3(-1,-1,1),  float3(-1,1,1),   float3(-1,1,-1),  float3(-1,-1,1),  float3(-1,1,-1), float3(-1,-1,-1),
         // +Y
-        float3(-1,1,-1), float3(-1,1,1), float3(1,1,1),  float3(-1,1,-1), float3(1,1,1),  float3(1,1,-1),
+        float3(-1,1,-1),  float3(-1,1,1),   float3(1,1,1),    float3(-1,1,-1),  float3(1,1,1),   float3(1,1,-1),
         // -Y
-        float3(-1,-1,1), float3(-1,-1,-1), float3(1,-1,-1), float3(-1,-1,1), float3(1,-1,-1), float3(1,-1,1),
+        float3(-1,-1,1),  float3(-1,-1,-1), float3(1,-1,-1),  float3(-1,-1,1),  float3(1,-1,-1), float3(1,-1,1),
         // +Z
-        float3(-1,-1,1), float3(-1,1,1), float3(1,1,1),  float3(-1,-1,1), float3(1,1,1),  float3(1,-1,1),
+        float3(-1,-1,1),  float3(1,-1,1),   float3(1,1,1),    float3(-1,-1,1),  float3(1,1,1),   float3(-1,1,1),
         // -Z
-        float3(-1,-1,-1), float3(1,-1,-1), float3(1,1,-1), float3(-1,-1,-1), float3(1,1,-1), float3(-1,1,-1)
+        float3(-1,-1,-1), float3(-1,1,-1),  float3(1,1,-1),   float3(-1,-1,-1), float3(1,1,-1),  float3(1,-1,-1)
     };
     constexpr float3 boxNrm[6] = {
         float3(1,0,0), float3(-1,0,0), float3(0,1,0), float3(0,-1,0), float3(0,0,1), float3(0,0,-1)
     };
 
     S a = s[i];
-    if (a.params.z > 3.5) {
+    O o;
+    o.instanceId = i;
+    o.uv = float2(0.0f);
+    o.bend = float2(0.0f);
+    o.params = a.params;
+    o.color = a.color;
+    o.axial = 0.0f;
+    o.mach = isfinite(a.bend.w) ? a.bend.w : 1.0f;
+    o.wpos = float3(0.0f);
+    o.wnorm = float3(0.0f, 0.0f, 1.0f);
+
+    if (!all(isfinite(a.positionSize)) || !isfinite(a.axisLength.w) || !all(isfinite(a.params))) {
+        o.p = float4(2.0f, 2.0f, 2.0f, 1.0f);
+        o.color = float4(0.0f);
+        return o;
+    }
+
+    if (a.params.z > 3.5f) {
         // 3D volumetric bounding box for raymarched ShockCone (4), Exhaust/Divert (5), Plasma (6).
-        float3 axis = normalize(a.axisLength.xyz);
-        float3 ref = abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0);
-        float3 right = normalize(cross(axis, ref));
-        float3 up = cross(right, axis);
-        float3 lp = boxPos[v];
-        float3 ln = boxNrm[v / 6];
+        float3 axis, right, up;
+        build_volume_basis(a.axisLength.xyz, axis, right, up);
+        float W = max(a.positionSize.w, 0.0f);
+        float H = max(a.axisLength.w, 0.0f);
+        float3 lp = boxPos[min(v, 35u)];
+        float3 ln = boxNrm[min(v / 6u, 5u)];
         float3 world = a.positionSize.xyz +
-                       right * (lp.x * a.positionSize.w) +
-                       up * (lp.y * a.positionSize.w) +
-                       axis * (lp.z * a.axisLength.w);
-        float3 wnorm = normalize(right * ln.x + up * ln.y + axis * ln.z);
-        O o;
-        o.p = view.vp * float4(world, 1.0);
-        o.uv = float2(a.positionSize.w, a.axisLength.w);
-        o.bend = float2(float(i), 0.0);
-        o.params = a.params;
-        o.color = a.color;
-        o.axial = 0.0;
-        o.mach = a.bend.w;
+                       right * (lp.x * W) +
+                       up * (lp.y * W) +
+                       axis * (lp.z * H);
+        float3 wnorm = safe_normalize(right * ln.x + up * ln.y + axis * ln.z, axis);
+        o.p = view.vp * float4(world, 1.0f);
+        o.uv = float2(W, H);
         o.wpos = world;
         o.wnorm = wnorm;
         return o;
     }
 
-    float2 xy = q[v];
-    float3 r = view.right.xyz;
-    float3 u = view.up.xyz;
-    float bend = 0.0, expansion = 1.0, axial = 0.0;
-    float3 faceUp = float3(0.0);
+    float2 xy = q[min(v, 5u)];
+    float3 viewRight = safe_normalize(view.right.xyz, float3(1.0f, 0.0f, 0.0f));
+    float3 viewUp = safe_normalize(view.up.xyz, float3(0.0f, 1.0f, 0.0f));
+    float3 viewFwd = safe_normalize(cross(viewRight, viewUp), float3(0.0f, 0.0f, 1.0f));
+    float3 r = viewRight;
+    float3 u = viewUp;
+    float bendVal = 0.0f, expansion = 1.0f, axial = 0.0f;
+    float3 faceUp = float3(0.0f);
 
-    if (a.params.z > 0.5 && a.params.z < 1.5 && a.params.y >= 9.5) {
-        u = normalize(a.axisLength.xyz);
-        float3 ref = abs(u.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0);
-        float3 r0 = normalize(cross(u, ref));
-        float3 f0 = cross(r0, u);
-        float ang = (a.params.y - 10.0) * 1.04719755;
+    if (a.params.z > 0.5f && a.params.z < 1.5f && a.params.y >= 9.5f) {
+        float3 r0, f0;
+        build_volume_basis(a.axisLength.xyz, u, r0, f0);
+        float ang = (a.params.y - 10.0f) * 1.04719755f;
         r = r0 * cos(ang) + f0 * sin(ang);
-        float3 nrm = normalize(cross(u, r));
         float3 toEye = view.eye.xyz - a.positionSize.xyz;
-        float3 sight = dot(toEye, toEye) > 1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz, view.up.xyz));
-        axial = smoothstep(0.08, 0.45, abs(dot(nrm, sight)));
-        bend = clamp(dot(a.bend.xyz, r) * a.axisLength.w / max(a.positionSize.w, 0.01), -1.5, 1.5);
-        expansion = 1.0 + abs(bend);
+        float3 sight = safe_normalize(toEye, viewFwd);
+        if (dot(cross(r, u), sight) < 0.0f) r = -r;
+        float3 nrm = safe_normalize(cross(r, u), sight);
+        axial = smoothstep(0.08f, 0.45f, abs(dot(nrm, sight)));
+        float3 safeBend = all(isfinite(a.bend.xyz)) ? a.bend.xyz : float3(0.0f);
+        bendVal = clamp(dot(safeBend, r) * a.axisLength.w / max(a.positionSize.w, 0.01f), -1.5f, 1.5f);
+        expansion = 1.0f + abs(bendVal);
         r *= expansion;
-        float4 center = view.vp * float4(a.positionSize.xyz, 1.0);
-        float4 edge = view.vp * float4(a.positionSize.xyz + r * a.positionSize.w, 1.0);
-        if (center.w > 1e-4 && edge.w > 1e-4) {
-            float halfPixels = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5);
-            r *= clamp(1.5 / max(halfPixels, 1e-4), 1.0, 4.0);
+        float4 center = view.vp * float4(a.positionSize.xyz, 1.0f);
+        float4 edge = view.vp * float4(a.positionSize.xyz + r * a.positionSize.w, 1.0f);
+        if (center.w > 1e-4f && edge.w > 1e-4f) {
+            float halfPixels = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5f);
+            r *= clamp(1.5f / max(halfPixels, 1e-4f), 1.0f, 4.0f);
         }
-    } else if (a.params.z > 0.5 && a.params.z < 1.5 && a.params.y > 1.5 && a.params.y < 2.5) {
-        u = normalize(a.axisLength.xyz);
+    } else if (a.params.z > 0.5f && a.params.z < 1.5f && a.params.y > 1.5f && a.params.y < 2.5f) {
+        u = safe_normalize(a.axisLength.xyz, float3(0.0f, 0.0f, 1.0f));
         float3 toEye = view.eye.xyz - a.positionSize.xyz;
-        float3 sight = dot(toEye, toEye) > 1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz, view.up.xyz));
+        float3 sight = safe_normalize(toEye, viewFwd);
         axial = dot(sight, -u);
-        r = view.right.xyz;
-        faceUp = view.up.xyz;
-    } else if ((a.params.z > 0.5 && a.params.z < 1.5) || a.params.z > 2.5) {
-        u = normalize(a.axisLength.xyz);
+        r = viewRight;
+        faceUp = viewUp;
+    } else if ((a.params.z > 0.5f && a.params.z < 1.5f) || a.params.z > 2.5f) {
+        u = safe_normalize(a.axisLength.xyz, float3(0.0f, 0.0f, 1.0f));
         float3 toEye = view.eye.xyz - a.positionSize.xyz;
-        float3 sight = dot(toEye, toEye) > 1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz, view.up.xyz));
+        float3 sight = safe_normalize(toEye, viewFwd);
         r = cross(u, sight);
-        if (dot(r, r) < 1e-8) {
-            r = view.right.xyz - sight * dot(view.right.xyz, sight);
-            if (dot(r, r) < 1e-8) r = view.up.xyz - sight * dot(view.up.xyz, sight);
+        if (dot(r, r) < 1e-8f) {
+            r = viewRight - sight * dot(viewRight, sight);
+            if (dot(r, r) < 1e-8f) r = viewUp - sight * dot(viewUp, sight);
         }
-        r = normalize(r);
+        r = safe_normalize(r, viewRight);
         axial = abs(dot(u, sight));
-        faceUp = normalize(cross(sight, r));
-        if (dot(faceUp, u) < 0.0) faceUp = -faceUp;
+        faceUp = safe_normalize(cross(sight, r), viewUp);
+        if (dot(faceUp, u) < 0.0f) {
+            faceUp = -faceUp;
+            r = -r;
+        }
 
-        float4 center = view.vp * float4(a.positionSize.xyz, 1.0);
-        float4 edge = view.vp * float4(a.positionSize.xyz + r * a.positionSize.w, 1.0);
-        if (a.params.z > 2.5 && a.params.z < 3.5 && center.w > 1e-4 && edge.w > 1e-4) {
-            float halfWidth = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5);
-            float unforeshortenedHalfLen = halfWidth * (a.axisLength.w / max(a.positionSize.w, 1e-4));
-            float hotBoost = mix(1.0, 2.2, clamp(a.params.y, 0.0, 1.0));
-            float wScale = clamp((3.2 * hotBoost) / max(halfWidth, 1e-4), 1.0, 14.0);
-            float lScale = clamp((7.5 * hotBoost) / max(unforeshortenedHalfLen, 1e-4), 1.0, 14.0);
+        float4 center = view.vp * float4(a.positionSize.xyz, 1.0f);
+        float4 edge = view.vp * float4(a.positionSize.xyz + r * a.positionSize.w, 1.0f);
+        if (a.params.z > 2.5f && a.params.z < 3.5f && center.w > 1e-4f && edge.w > 1e-4f) {
+            float halfWidth = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5f);
+            float unforeshortenedHalfLen = halfWidth * (a.axisLength.w / max(a.positionSize.w, 1e-4f));
+            float hotBoost = mix(1.0f, 2.2f, clamp(a.params.y, 0.0f, 1.0f));
+            float wScale = clamp((3.2f * hotBoost) / max(halfWidth, 1e-4f), 1.0f, 14.0f);
+            float lScale = clamp((7.5f * hotBoost) / max(unforeshortenedHalfLen, 1e-4f), 1.0f, 14.0f);
             r *= wScale;
-            a.positionSize.xyz += u * a.axisLength.w * 0.72 * (1.0 - lScale);
+            a.positionSize.xyz += u * a.axisLength.w * 0.72f * (1.0f - lScale);
             u *= lScale;
-        } else if (a.params.z < 1.5 && center.w > 1e-4 && edge.w > 1e-4) {
-            float halfPixels = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5);
-            r *= clamp(1.5 / max(halfPixels, 1e-4), 1.0, 4.0);
+        } else if (a.params.z < 1.5f && center.w > 1e-4f && edge.w > 1e-4f) {
+            float halfPixels = length((edge.xy / edge.w - center.xy / center.w) * view.viewport.zw * 0.5f);
+            r *= clamp(1.5f / max(halfPixels, 1e-4f), 1.0f, 4.0f);
         }
     }
 
-    if (a.params.z < 0.5) {
-        float angle = a.params.w + a.params.x * 0.12;
+    if (a.params.z < 0.5f) {
+        float angle = a.params.w + a.params.x * 0.12f;
         float c = cos(angle), sn = sin(angle);
         float3 old = r;
         r = old * c + u * sn;
         u = u * c - old * sn;
-        float3 along = view.right.xyz * dot(a.axisLength.xyz, view.right.xyz) +
-                       view.up.xyz * dot(a.axisLength.xyz, view.up.xyz);
+        float3 safeAxis = all(isfinite(a.axisLength.xyz)) ? a.axisLength.xyz : float3(0.0f);
+        float3 along = viewRight * dot(safeAxis, viewRight) +
+                       viewUp * dot(safeAxis, viewUp);
         float amount = length(along);
-        if (amount > 1e-4) {
+        if (amount > 1e-4f) {
             along /= amount;
             r += along * dot(r, along) * amount;
             u += along * dot(u, along) * amount;
         }
     }
 
-    float3 span = (a.params.z > 0.5 && a.params.z < 1.5 && a.params.y > 1.5 && a.params.y < 2.5)
+    float3 span = (a.params.z > 0.5f && a.params.z < 1.5f && a.params.y > 1.5f && a.params.y < 2.5f)
         ? (faceUp * a.positionSize.w)
         : (u * a.axisLength.w);
     float3 world = a.positionSize.xyz + r * xy.x * a.positionSize.w + span * xy.y;
 
-    O o;
-    o.p = view.vp * float4(world, 1.0);
-    o.uv = xy * 0.5 + 0.5;
-    o.bend = float2(bend, expansion);
-    o.params = a.params;
-    o.color = a.color;
+    o.p = view.vp * float4(world, 1.0f);
+    o.uv = xy * 0.5f + 0.5f;
+    o.bend = float2(bendVal, expansion);
     o.axial = axial;
-    o.mach = a.bend.w;
-    o.wpos = float3(0.0);
-    o.wnorm = float3(0.0);
     return o;
 }
 
@@ -199,117 +249,121 @@ fragment float4 missile_vfx_fs(O i [[stage_in]],
                                constant V& view [[buffer(0)]],
                                device const S* s [[buffer(1)]],
                                texture2d<float> smoke [[texture(0)]]) {
+    if (!all(isfinite(i.color)) || !all(isfinite(i.params))) discard_fragment();
+
     // 1) Soft alpha-blended wispy smoke / launch steam / water-splash sprites.
-    if (i.params.z < 0.5) {
+    if (i.params.z < 0.5f) {
         constexpr sampler sm(coord::normalized, address::clamp_to_edge, filter::linear);
-        float variation = fract(sin(i.params.w * 37.73) * 43758.5453);
-        float progress = clamp(i.params.x / max(i.params.y, 1e-4), 0.0, 1.0);
-        float frame = clamp(mix(variation * 12.0, 58.0 + variation * 5.0, progress) + variation, 0.0, 63.0);
-        float n = floor(frame), next = min(63.0, n + 1.0);
-        float2 cell = float2(fmod(n, 8.0), floor(n / 8.0));
-        float2 nextCell = float2(fmod(next, 8.0), floor(next / 8.0));
-        float2 texel = 1.0 / float2(smoke.get_width(), smoke.get_height());
-        float2 p = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 uv = clamp((cell + p) / 8.0, cell / 8.0 + texel * 0.55, (cell + 1.0) / 8.0 - texel * 0.55);
-        float2 nextUV = clamp((nextCell + p) / 8.0, nextCell / 8.0 + texel * 0.55, (nextCell + 1.0) / 8.0 - texel * 0.55);
+        float seedScaled = clamp(abs(i.params.w) * 1024.0f, 0.0f, 16777215.0f);
+        float variation = missile_hash_u32(uint(floor(seedScaled)) ^ 0x517cc1b7u);
+        float progress = clamp(i.params.x / max(i.params.y, 1e-4f), 0.0f, 1.0f);
+        float frame = clamp(mix(variation * 12.0f, 58.0f + variation * 5.0f, progress) + variation, 0.0f, 63.0f);
+        float n = floor(frame), next = min(63.0f, n + 1.0f);
+        float2 cell = float2(fmod(n, 8.0f), floor(n / 8.0f));
+        float2 nextCell = float2(fmod(next, 8.0f), floor(next / 8.0f));
+        float2 texSize = max(float2(smoke.get_width(), smoke.get_height()), float2(1.0f));
+        float2 texel = 1.0f / texSize;
+        float2 sp = float2(i.uv.x, 1.0f - i.uv.y);
+        float2 uv = clamp((cell + sp) / 8.0f, cell / 8.0f + texel * 0.55f, (cell + 1.0f) / 8.0f - texel * 0.55f);
+        float2 nextUV = clamp((nextCell + sp) / 8.0f, nextCell / 8.0f + texel * 0.55f, (nextCell + 1.0f) / 8.0f - texel * 0.55f);
         float4 a = mix(smoke.sample(sm, uv), smoke.sample(sm, nextUV), fract(frame));
-        float edgeMask = smoothstep(0.0, 0.08, p.x) * smoothstep(1.0, 0.92, p.x) *
-                         smoothstep(0.0, 0.08, p.y) * smoothstep(1.0, 0.92, p.y);
-        float fade = smoothstep(0.0, 0.06, i.params.x) * pow(1.0 - smoothstep(0.28, 1.0, progress), 1.45);
-        float detail = clamp(dot(a.rgb, float3(0.2126, 0.7152, 0.0722)) / max(a.a, 0.001), 0.0, 1.0);
+        float edgeMask = smoothstep(0.0f, 0.08f, sp.x) * smoothstep(1.0f, 0.92f, sp.x) *
+                         smoothstep(0.0f, 0.08f, sp.y) * smoothstep(1.0f, 0.92f, sp.y);
+        float fade = smoothstep(0.0f, 0.06f, i.params.x) * pow(1.0f - smoothstep(0.28f, 1.0f, progress), 1.45f);
+        float detail = clamp(dot(a.rgb, float3(0.2126f, 0.7152f, 0.0722f)) / max(a.a, 0.001f), 0.0f, 1.0f);
         float alpha = a.a * i.color.a * fade * edgeMask;
-        return float4(i.color.rgb * (0.68 + 0.32 * detail) * alpha, alpha);
+        float4 outCol = float4(i.color.rgb * (0.68f + 0.32f * detail) * alpha, alpha);
+        return all(isfinite(outCol)) ? outCol : float4(0.0f);
     }
 
-    float2 p = i.uv * 2.0 - 1.0;
-
     // 2) 3D Raymarched Volumes (ShockCone = 4, Exhaust / PAC-3 Divert = 5, Bow-Shock Plasma = 6).
-    if (i.params.z > 3.5) {
-        bool isPlume = i.params.z > 4.5 && i.params.z < 5.5;
-        bool isPlasma = i.params.z > 5.5;
-        bool isDivert = isPlume && i.params.y > 1.5;
+    if (i.params.z > 3.5f) {
+        bool isPlume = i.params.z > 4.5f && i.params.z < 5.5f;
+        bool isPlasma = i.params.z > 5.5f;
+        bool isDivert = isPlume && i.params.y > 1.5f;
+
+        S a = s[i.instanceId];
+        float3 axis, right, up;
+        build_volume_basis(a.axisLength.xyz, axis, right, up);
+        float W = max(a.positionSize.w, 0.05f);
+        float H = max(a.axisLength.w, 0.05f);
 
         float3 viewToFrag = i.wpos - view.eye.xyz;
         float faceDot = dot(i.wnorm, viewToFrag);
-        S a = s[uint(i.bend.x + 0.5)];
-        float3 axis = normalize(a.axisLength.xyz);
-        float3 ref = abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0);
-        float3 right = normalize(cross(axis, ref));
-        float3 up = cross(right, axis);
-        float W = max(a.positionSize.w, 0.05);
-        float H = max(a.axisLength.w, 0.05);
-        float3 rdW = normalize(viewToFrag);
+        float3 rdW = safe_normalize(viewToFrag, axis);
         float3 relEye = view.eye.xyz - a.positionSize.xyz;
         float3 ro = float3(dot(relEye, right) / W, dot(relEye, up) / W, dot(relEye, axis) / H);
-        float3 rd = float3(dot(rdW, right) / W, dot(rdW, up) / W, dot(rdW, axis) / H);
+        float3 rdFrame = float3(dot(rdW, right), dot(rdW, up), dot(rdW, axis));
+        float3 rd = float3(rdFrame.x / W, rdFrame.y / W, rdFrame.z / H);
 
-        bool eyeInside = max(abs(ro.x), max(abs(ro.y), abs(ro.z))) < 1.02;
-        if (eyeInside ? (faceDot <= 0.0) : (faceDot >= 0.0)) discard_fragment();
+        bool eyeInside = max(abs(ro.x), max(abs(ro.y), abs(ro.z))) < 1.02f;
+        if (eyeInside ? (faceDot <= 0.0f) : (faceDot >= 0.0f)) discard_fragment();
 
-        float3 safeRd = select(rd, float3(1e-6), abs(rd) < 1e-6);
-        float3 invRd = 1.0 / safeRd;
-        float3 tA = (-1.0 - ro) * invRd, tB = (1.0 - ro) * invRd;
+        float3 safeRd = select(rd, float3(1e-6f), abs(rd) < 1e-6f);
+        float3 invRd = 1.0f / safeRd;
+        float3 tA = (-1.0f - ro) * invRd, tB = (1.0f - ro) * invRd;
         float3 tMin = min(tA, tB), tMax = max(tA, tB);
-        float t0 = max(0.0, max(tMin.x, max(tMin.y, tMin.z)));
+        float t0 = max(0.0f, max(tMin.x, max(tMin.y, tMin.z)));
         float t1 = min(tMax.x, min(tMax.y, tMax.z));
-        if (t1 <= t0) discard_fragment();
+        if (!isfinite(t0) || !isfinite(t1) || t1 <= t0) discard_fragment();
 
-        float3 rdUnit = normalize(rd);
-        float jitter = missile_hash(i.p.xy + fract(i.params.w * 17.31));
+        float3 invExtents = float3(1.0f / W, 1.0f / W, 1.0f / H);
+        float jitter = missile_ign(i.p.xy, i.params.w);
 
-        // --- 2A) Detached parabolic bow-shock plasma (ZERO fuselage striping!) ---
+        // --- 2A) Detached parabolic bow-shock plasma (eyeInside-safe, ZERO fuselage striping!) ---
         if (isPlasma) {
-            constexpr int N = 12;
+            constexpr int N = 14;
             float dt = (t1 - t0) / float(N);
-            float stepNorm = clamp(dt / (1.8 * W), 0.02, 0.40);
-            float hot = clamp(i.params.y, 0.0, 1.0);
-            float3 accRgb = float3(0.0);
-            float accA = 0.0;
+            float stepNorm = clamp(dt / (1.8f * W), 0.02f, 0.40f);
+            float hot = clamp(i.params.y, 0.0f, 1.0f);
+            float3 accRgb = float3(0.0f);
+            float accA = 0.0f;
             for (int k = 0; k < N; ++k) {
                 float t = t0 + (float(k) + jitter) * dt;
                 float3 q = ro + rd * t;
-                float d = (1.0 - q.z) * 0.5; // 0 at leading standoff, 1 at trailing wake
+                float d = (1.0f - q.z) * 0.5f; // 0 at leading standoff, 1 at trailing wake
                 float r = length(q.xy);
-                if (r >= 0.96 || d <= 0.02 || d >= 0.98) continue;
+                if (r >= 0.96f || d <= 0.02f || d >= 0.98f) continue;
 
                 // Smooth detached paraboloid bow shock: r^2 = k * max(0, d - standoff)
-                float standoff = 0.14;
-                float sDist = max(0.0, d - standoff);
-                float bowR = sqrt(max(0.0, sDist * 0.56 + 0.014));
-                float bowThick = mix(0.042, 0.125, pow(clamp(sDist / 0.85, 0.0, 1.0), 0.75));
-                float shell = exp(-pow((r - bowR) / bowThick, 2.0));
+                float standoff = 0.14f;
+                float sDist = max(0.0f, d - standoff);
+                float bowR = sqrt(max(0.0f, sDist * 0.56f + 0.014f));
+                float bowThick = mix(0.042f, 0.125f, pow(clamp(sDist / 0.85f, 0.0f, 1.0f), 0.75f));
+                float shell = exp(-pow((r - bowR) / bowThick, 2.0f));
 
-                // Analytic normal of the paraboloid shock for grazing Fresnel rim brightening.
-                float dRdD = 0.28 / max(bowR, 0.08);
-                float3 surfN = normalize(float3(q.xy / max(r, 1e-4), dRdD));
-                float fresnel = mix(0.45, 1.35, pow(1.0 - abs(dot(surfN, rdUnit)), 2.2));
+                // World-space aspect-aware analytic normal of the paraboloid bow shock.
+                float dRdD = 0.28f / max(bowR, 0.08f);
+                float3 surfN = safe_normalize(float3(q.xy / max(r, 1e-4f), dRdD * 0.5f) * invExtents, float3(0.0f, 0.0f, 1.0f));
+                float fresnel = mix(0.45f, 1.35f, pow(clamp(1.0f - abs(dot(surfN, rdFrame)), 0.0f, 1.0f), 2.2f));
 
                 // Axisymmetric periodic angular coordinates eliminate seam lines & axial striping.
-                float invR = 1.0 / max(r, 0.06);
+                float invR = 1.0f / max(r, 0.06f);
                 float ca = q.x * invR, sa = q.y * invR;
-                float flow = i.params.w * 3.4;
-                float n1 = missile_noise(float2(ca * 1.4 + sa * 0.9, d * 2.8 - flow));
-                float n2 = missile_noise(float2(sa * 2.1 - ca * 1.1, d * 5.2 - flow * 1.45));
-                float turb = mix(0.84, 0.62 + 0.66 * (n1 * 0.62 + n2 * 0.38), smoothstep(0.18, 0.62, d));
+                float flow = i.params.w * 3.4f;
+                float n1 = missile_noise(float2(ca * 1.4f + sa * 0.9f, d * 2.8f - flow));
+                float n2 = missile_noise(float2(sa * 2.1f - ca * 1.1f, d * 5.2f - flow * 1.45f));
+                float turb = mix(0.84f, 0.62f + 0.66f * (n1 * 0.62f + n2 * 0.38f), smoothstep(0.18f, 0.62f, d));
 
-                float frontFade = smoothstep(standoff - 0.04, standoff + 0.07, d);
-                float rearFade = pow(1.0 - smoothstep(0.55, 0.96, d), 1.45);
-                float noseCap = exp(-dot(float3(q.xy / 0.18, (d - standoff - 0.04) / 0.048),
-                                         float3(q.xy / 0.18, (d - standoff - 0.04) / 0.048)));
-                float boxFade = 1.0 - smoothstep(0.66, 0.92, r);
+                float frontFade = smoothstep(standoff - 0.04f, standoff + 0.07f, d);
+                float rearFade = pow(1.0f - smoothstep(0.55f, 0.96f, d), 1.45f);
+                float3 capVec = float3(q.xy / 0.18f, (d - standoff - 0.04f) / 0.048f);
+                float noseCap = exp(-dot(capVec, capVec));
+                float boxFade = 1.0f - smoothstep(0.66f, 0.92f, r);
                 float dens = max(shell * fresnel * frontFade * rearFade * turb,
-                                 noseCap * 1.35 * (0.7 + 0.3 * hot)) * boxFade;
-                float dA = clamp(dens * i.color.a * stepNorm * 2.9, 0.0, 1.0);
-                if (dA < 0.001) continue;
+                                 noseCap * 1.35f * (0.7f + 0.3f * hot)) * boxFade;
+                float dA = clamp(dens * i.color.a * stepNorm * 2.9f, 0.0f, 1.0f);
+                if (dA < 0.001f) continue;
 
-                float3 wakeTint = mix(i.color.rgb, float3(1.0, 0.56, 0.18), hot * 0.25 * (1.0 - noseCap));
-                float3 coreTint = float3(1.65, 1.46, 1.18);
-                float3 tint = mix(wakeTint, coreTint, clamp(noseCap * 0.85 + fresnel * 0.18 * (1.0 - d), 0.0, 1.0) * hot);
-                accRgb += (1.0 - accA) * tint * dA;
-                accA += (1.0 - accA) * dA;
-                if (accA > 0.97) break;
+                float3 wakeTint = mix(i.color.rgb, float3(1.0f, 0.56f, 0.18f), hot * 0.25f * (1.0f - noseCap));
+                float3 coreTint = mix(float3(1.65f, 1.46f, 1.18f), float3(1.58f, 1.50f, 1.88f),
+                                      hot * smoothstep(0.60f, 1.25f, fresnel) * (1.0f - d) * 0.28f);
+                float3 tint = mix(wakeTint, coreTint, clamp(noseCap * 0.85f + fresnel * 0.18f * (1.0f - d), 0.0f, 1.0f) * hot);
+                accRgb += (1.0f - accA) * tint * dA;
+                accA += (1.0f - accA) * dA;
+                if (accA > 0.97f) break;
             }
-            if (accA < 0.003) discard_fragment();
+            if (accA < 0.003f || !all(isfinite(accRgb)) || !isfinite(accA)) discard_fragment();
             return float4(accRgb, accA);
         }
 
@@ -317,223 +371,242 @@ fragment float4 missile_vfx_fs(O i [[stage_in]],
         if (!isPlume) {
             constexpr int N = 16;
             float dt = (t1 - t0) / float(N);
-            float stepNorm = clamp(dt / (1.4 * W), 0.015, 0.32);
-            float machVal = max(i.mach, 0.95);
+            float stepNorm = clamp(dt / (1.4f * W), 0.015f, 0.32f);
+            float machVal = max(i.mach, 0.95f);
             // Mach angle narrows as speed climbs through the transonic band.
-            float coneSlope = clamp(mix(0.88, 0.52, clamp((machVal - 0.90) / 0.48, 0.0, 1.0)), 0.45, 0.92);
-            float lipD = 0.16;
-            float3 accRgb = float3(0.0);
-            float accA = 0.0;
+            float coneSlope = clamp(mix(0.88f, 0.52f, clamp((machVal - 0.90f) / 0.48f, 0.0f, 1.0f)), 0.45f, 0.92f);
+            float lipD = 0.16f;
+            float3 accRgb = float3(0.0f);
+            float accA = 0.0f;
             for (int k = 0; k < N; ++k) {
                 float t = t0 + (float(k) + jitter) * dt;
                 float3 q = ro + rd * t;
-                float d = (1.0 - q.z) * 0.5;
+                float d = (1.0f - q.z) * 0.5f;
                 float r = length(q.xy);
-                if (r >= 0.98 || d <= 0.04 || d >= 0.98) continue;
+                if (r >= 0.98f || d <= 0.04f || d >= 0.98f) continue;
 
-                float s = max(0.0, d - lipD);
-                float rCone = mix(0.14, 0.14 + coneSlope * 0.82, pow(clamp(s / 0.82, 0.0, 1.0), 0.92));
+                float sc = max(0.0f, d - lipD);
+                float rCone = mix(0.14f, 0.14f + coneSlope * 0.82f, pow(clamp(sc / 0.82f, 0.0f, 1.0f), 0.92f));
                 // Crisp thin condensation sheet right at the shock lip, gently feathering behind.
-                float thick = mix(0.022, 0.072, pow(clamp(s / 0.82, 0.0, 1.0), 0.85));
-                float shell = exp(-pow((r - rCone) / thick, 2.0));
+                float thick = mix(0.022f, 0.072f, pow(clamp(sc / 0.82f, 0.0f, 1.0f), 0.85f));
+                float shell = exp(-pow((r - rCone) / thick, 2.0f));
 
-                // Thin conical Fresnel brightening makes the silhouette razor-crisp from every angle.
-                float3 coneN = normalize(float3(q.xy / max(r, 1e-4), coneSlope * 0.85));
-                float ndv = abs(dot(coneN, rdUnit));
-                float fresnel = 0.28 + 1.55 * pow(max(1.0 - ndv, 0.0), 2.8);
+                // World-space aspect-aware conical Fresnel brightening.
+                float3 coneN = safe_normalize(float3(q.xy / max(r, 1e-4f), coneSlope * 0.5f) * invExtents, float3(0.0f, 0.0f, 1.0f));
+                float ndv = abs(dot(coneN, rdFrame));
+                float fresnel = 0.28f + 1.55f * pow(clamp(1.0f - ndv, 0.0f, 1.0f), 2.8f);
 
                 // Sharp shock-front onset lip + clean tapered downstream fade.
-                float lip = smoothstep(lipD - 0.015, lipD + 0.028, d);
-                float tail = pow(1.0 - smoothstep(0.32, 0.94, d), 1.65);
-                float lipHighlight = exp(-pow((d - lipD - 0.025) / 0.042, 2.0));
+                float lip = smoothstep(lipD - 0.015f, lipD + 0.028f, d);
+                float tail = pow(1.0f - smoothstep(0.32f, 0.94f, d), 1.65f);
+                float lipHighlight = exp(-pow((d - lipD - 0.025f) / 0.042f, 2.0f));
 
                 // Fine vapor wisps along the shock cone (no blotchy airbrush circles).
-                float invR = 1.0 / max(r, 0.06);
+                float invR = 1.0f / max(r, 0.06f);
                 float ca = q.x * invR, sa = q.y * invR;
-                float wisp = 0.78 + 0.36 * missile_noise(float2(ca * 3.8 + sa * 2.2, s * 10.5 - i.params.w * 1.9));
-                float boxFade = 1.0 - smoothstep(0.84, 0.98, r);
+                float wisp = 0.78f + 0.36f * missile_noise(float2(ca * 3.8f + sa * 2.2f, sc * 10.5f - i.params.w * 1.9f));
+                float boxFade = 1.0f - smoothstep(0.84f, 0.98f, r);
 
-                float dens = shell * fresnel * lip * (tail * wisp + lipHighlight * 0.95) * boxFade;
-                float dA = clamp(dens * i.color.a * stepNorm * 4.2, 0.0, 1.0);
-                if (dA < 0.001) continue;
+                float dens = shell * fresnel * lip * (tail * wisp + lipHighlight * 0.95f) * boxFade;
+                float dA = clamp(dens * i.color.a * stepNorm * 4.2f, 0.0f, 1.0f);
+                if (dA < 0.001f) continue;
 
-                float3 vaporTint = mix(i.color.rgb, float3(1.18, 1.24, 1.32), clamp(lipHighlight * 0.65 + (fresnel - 0.28) * 0.25, 0.0, 1.0));
-                accRgb += (1.0 - accA) * vaporTint * dA;
-                accA += (1.0 - accA) * dA;
-                if (accA > 0.95) break;
+                float3 vaporTint = mix(i.color.rgb, float3(1.18f, 1.24f, 1.32f), clamp(lipHighlight * 0.65f + (fresnel - 0.28f) * 0.25f, 0.0f, 1.0f));
+                accRgb += (1.0f - accA) * vaporTint * dA;
+                accA += (1.0f - accA) * dA;
+                if (accA > 0.95f) break;
             }
-            if (accA < 0.003) discard_fragment();
+            if (accA < 0.003f || !all(isfinite(accRgb)) || !isfinite(accA)) discard_fragment();
             return float4(accRgb, accA);
         }
 
-        // --- 2C) Volumetric exhaust plume with standing X-diamond oblique shocks (ZERO polka-dots!) ---
-        constexpr int N = 12;
+        // --- 2C) Volumetric exhaust plume: standing X-diamonds -> stratospheric bell bloom + PAC-3 divert ---
+        constexpr int N = 14;
         float dt = (t1 - t0) / float(N);
-        float stepNorm = clamp(dt / (1.85 * W), 0.02, 0.42);
-        float machVal = max(i.mach, 0.5);
-        float machFactor = smoothstep(0.75, 1.40, machVal);
-        float shockFreq = isDivert ? 4.2 : mix(6.4, 3.6, clamp((machVal - 1.0) / 4.5, 0.0, 1.0));
-        float flowRate = isDivert ? 2.6 : (2.0 + 0.85 * clamp(machVal - 1.0, 0.0, 4.0));
-        float phaseWrap = fmod(max(i.params.w, 0.0), 64.0);
-        float adv = phaseWrap * 13.0 * flowRate;
+        float stepNorm = clamp(dt / (1.85f * W), 0.02f, 0.42f);
+        float machVal = max(i.mach, 0.5f);
+        float machFactor = smoothstep(0.75f, 1.40f, machVal);
+        float underExpand = isDivert ? 0.0f : clamp((i.params.y - 1.0f) / 0.45f, 0.0f, 1.0f);
+        float shockFreq = isDivert ? 4.2f : mix(6.4f, 3.6f, clamp((machVal - 1.0f) / 4.5f, 0.0f, 1.0f));
+        shockFreq *= mix(1.0f, 0.68f, underExpand);
+        float flowRate = isDivert ? 2.6f : (2.0f + 0.85f * clamp(machVal - 1.0f, 0.0f, 4.0f));
+        float phaseWrap = fmod(max(i.params.w, 0.0f), 64.0f);
+        float adv = phaseWrap * 13.0f * flowRate;
         // High-G curved exhaust deflection projected into local cross-section.
-        float2 bendLocal = float2(dot(a.bend.xyz, right), dot(a.bend.xyz, up)) * (a.axisLength.w / W);
-        bendLocal = clamp(bendLocal, float2(-0.42), float2(0.42));
+        float3 safeBend = all(isfinite(a.bend.xyz)) ? a.bend.xyz : float3(0.0f);
+        float2 bendLocal = float2(dot(safeBend, right), dot(safeBend, up)) * (H / W);
+        bendLocal = clamp(bendLocal, float2(-0.60f), float2(0.60f));
 
-        bool blueJet = i.color.b > i.color.r * 1.15;
-        float3 outerCol = isDivert ? float3(0.95, 0.42, 0.10)
-                        : (blueJet ? float3(0.12, 0.30, 0.92) : float3(0.88, 0.14, 0.01));
-        float3 midCol   = isDivert ? float3(1.38, 0.92, 0.48)
-                        : (blueJet ? float3(0.48, 0.78, 1.24) : float3(1.36, 0.54, 0.06));
-        float3 hotCol   = isDivert ? float3(1.85, 1.72, 1.52)
-                        : (blueJet ? float3(1.30, 1.44, 1.70) : float3(1.75, 1.54, 1.16));
+        bool blueJet = i.color.b > i.color.r * 1.15f;
+        float3 stratOuter = blueJet ? float3(0.30f, 0.36f, 1.06f) : float3(0.84f, 0.30f, 0.52f);
+        float3 outerCol = isDivert ? float3(0.95f, 0.42f, 0.10f)
+                        : mix(blueJet ? float3(0.12f, 0.30f, 0.92f) : float3(0.88f, 0.14f, 0.01f),
+                              stratOuter, underExpand * 0.52f);
+        float3 midCol   = isDivert ? float3(1.38f, 0.92f, 0.48f)
+                        : (blueJet ? float3(0.48f, 0.78f, 1.24f) : float3(1.36f, 0.54f, 0.06f));
+        float3 hotCol   = isDivert ? float3(1.85f, 1.72f, 1.52f)
+                        : (blueJet ? float3(1.30f, 1.44f, 1.70f) : float3(1.75f, 1.54f, 1.16f));
 
-        float3 accRgb = float3(0.0);
-        float accA = 0.0;
+        float3 accRgb = float3(0.0f);
+        float accA = 0.0f;
         for (int k = 0; k < N; ++k) {
             float t = t0 + (float(k) + jitter) * dt;
             float3 q = ro + rd * t;
-            float d = (1.0 - q.z) * 0.5;
-            if (d <= 0.002 || d >= 0.995) continue;
+            float d = (1.0f - q.z) * 0.5f;
+            if (d <= 0.002f || d >= 0.995f) continue;
 
             // Bend plume smoothly downstream under high-G turning.
             float2 qBent = q.xy - bendLocal * (d * d);
             float rRaw = length(q.xy);
-            if (rRaw >= 0.98) continue;
+            if (rRaw >= 0.985f) continue;
 
-            float billow = smoothstep(isDivert ? 0.25 : 0.14, 0.95, d);
-            float w1 = missile_noise(float2(qBent.x * 2.6 + qBent.y * 1.2, d * 5.8 - adv * 0.82));
-            float n1 = missile_noise(float2(qBent.y * 3.6 - qBent.x * 1.4 + (w1 - 0.5) * 1.1, d * 9.8 - adv));
-            float n2 = missile_noise(float2((qBent.x + qBent.y) * 5.8 + (n1 - 0.5) * 1.3, d * 19.5 - adv * 1.65));
-            float fbm = n1 * 0.56 + n2 * 0.44;
+            float billow = smoothstep(isDivert ? 0.25f : 0.14f, 0.95f, d);
+            float w1 = missile_noise(float2(qBent.x * 2.6f + qBent.y * 1.2f, d * 5.8f - adv * 0.82f));
+            float n1 = missile_noise(float2(qBent.y * 3.6f - qBent.x * 1.4f + (w1 - 0.5f) * 1.1f, d * 9.8f - adv));
+            float n2 = missile_noise(float2((qBent.x + qBent.y) * 5.8f + (n1 - 0.5f) * 1.3f, d * 19.5f - adv * 1.65f));
+            float fbm = n1 * 0.56f + n2 * 0.44f;
 
-            float build = smoothstep(d - 0.10, d + 0.10, i.params.x) * smoothstep(0.04, 0.24, i.params.x);
+            float build = smoothstep(d - 0.10f, d + 0.10f, i.params.x) * smoothstep(0.04f, 0.24f, i.params.x);
             float shockPos = d * shockFreq;
             float cellFrac = fract(shockPos);
-            float cellFade = (1.0 - smoothstep(0.04, isDivert ? 0.72 : 0.64, d)) * build * machFactor;
+            float cellFade = (1.0f - smoothstep(0.04f, isDivert ? 0.72f : 0.64f, d)) * build * machFactor;
 
+            // Sea-level tight needle + Mach barrel -> stratospheric wide under-expanded bell bloom.
+            float seaBaseR = mix(0.24f, 0.46f, smoothstep(0.0f, 0.14f, d)) * (1.0f - 0.46f * pow(smoothstep(0.28f, 1.0f, d), 1.15f));
+            float bellBaseR = mix(0.26f, 0.88f, pow(smoothstep(0.02f, 0.66f, d), 0.70f)) * (1.0f - 0.12f * smoothstep(0.76f, 1.0f, d));
             float baseR = isDivert
-                ? mix(0.22, 0.44, smoothstep(0.0, 0.18, d)) * (1.0 - 0.58 * pow(smoothstep(0.22, 1.0, d), 1.05))
-                : mix(0.26, 0.50, smoothstep(0.0, 0.14, d)) * (1.0 - 0.44 * pow(smoothstep(0.28, 1.0, d), 1.15));
-            float pinch = 1.0 - 0.16 * cellFade * pow(sin(cellFrac * 3.14159265), 1.6);
-            float R = baseR * pinch * mix(0.96, 0.66 + 0.78 * fbm, billow * (isDivert ? 0.65 : 1.0));
+                ? mix(0.22f, 0.44f, smoothstep(0.0f, 0.18f, d)) * (1.0f - 0.58f * pow(smoothstep(0.22f, 1.0f, d), 1.05f))
+                : mix(seaBaseR, bellBaseR, underExpand);
+            float pinch = 1.0f - (0.16f * mix(1.0f, 0.25f, underExpand)) * cellFade * pow(sin(cellFrac * 3.14159265f), 1.6f);
+            float R = baseR * pinch * mix(0.96f, 0.66f + 0.78f * fbm, billow * (isDivert ? 0.65f : mix(1.0f, 0.72f, underExpand)));
 
-            float2 qSway = qBent + float2(w1 - 0.5, n1 - 0.5) * (0.18 * billow * (isDivert ? 0.35 : 1.0));
+            float2 qSway = qBent + float2(w1 - 0.5f, n1 - 0.5f) * (0.18f * billow * (isDivert ? 0.35f : mix(1.0f, 0.65f, underExpand)));
             float rs = length(qSway);
-            float rn = rs / max(R, 0.02);
+            float rn = rs / max(R, 0.02f);
 
-            // Real oblique shock X-diamond lattice (crossing shock cones, NOT circular dots).
-            float triWave = abs(cellFrac * 2.0 - 1.0); // V-shape: 0 at cell center, 1 at nodes
-            float obliqueWave = exp(-pow(abs(rn * 0.88 - triWave * 0.64) / 0.11, 2.0));
-            // Tight diamond node where converging oblique shocks cross the jet centerline.
-            float nodeDiamond = max(0.0, 1.0 - (abs(cellFrac - 0.5) * 3.6 + rn * 2.4));
-            float diamondCell = clamp((obliqueWave * 0.72 + pow(nodeDiamond, 1.8) * 1.15) * cellFade, 0.0, 1.35);
+            // Real oblique shock X-diamond lattice (softening in thin stratospheric air).
+            float triWave = abs(cellFrac * 2.0f - 1.0f);
+            float obliqueWave = exp(-pow(abs(rn * 0.88f - triWave * 0.64f) / 0.11f, 2.0f));
+            float nodeDiamond = max(0.0f, 1.0f - (abs(cellFrac - 0.5f) * 3.6f + rn * 2.4f));
+            float diamondScale = mix(1.0f, 0.32f, underExpand);
+            float diamondCell = clamp((obliqueWave * 0.72f + pow(nodeDiamond, 1.8f) * 1.15f) * cellFade * diamondScale, 0.0f, 1.35f);
 
-            float outer = 1.0 - smoothstep(0.22, 1.04 + 0.24 * n2, rn);
-            float core = pow(clamp(1.0 - smoothstep(0.04, 0.44, rn), 0.0, 1.0), 1.35) * (1.0 - smoothstep(0.08, 0.70, d));
-            float ends = smoothstep(0.01, 0.06, d) * smoothstep(0.99, 0.68, d);
-            float boxFade = 1.0 - smoothstep(0.76, 0.98, rRaw);
-            float tongue = mix(1.0, smoothstep(0.22, 0.78, fbm + 0.36 * (1.0 - d)), billow * (isDivert ? 0.45 : 0.78));
-            float dens = outer * ends * boxFade * tongue * (0.62 + 0.52 * fbm) * (0.48 + 0.46 * core + diamondCell * 0.68);
-            float dA = clamp(dens * i.color.a * stepNorm * (isDivert ? 4.4 : 3.9), 0.0, 1.0);
-            if (dA < 0.001) continue;
+            float outer = 1.0f - smoothstep(mix(0.22f, 0.14f, underExpand), 1.04f + 0.24f * n2, rn);
+            float core = pow(clamp(1.0f - smoothstep(0.04f, mix(0.44f, 0.58f, underExpand), rn), 0.0f, 1.0f), 1.35f) * (1.0f - smoothstep(0.08f, 0.70f, d));
+            float ends = smoothstep(0.01f, 0.06f, d) * smoothstep(0.99f, mix(0.68f, 0.76f, underExpand), d);
+            float boxFade = 1.0f - smoothstep(mix(0.84f, 0.88f, underExpand), 0.995f, rRaw);
+            float tongue = mix(1.0f, smoothstep(0.22f, 0.78f, fbm + 0.36f * (1.0f - d)), billow * (isDivert ? 0.45f : mix(0.78f, 0.50f, underExpand)));
+            float bellRim = underExpand * exp(-pow((rn - 0.82f) / 0.18f, 2.0f)) * smoothstep(0.08f, 0.35f, d) * (1.0f - smoothstep(0.70f, 0.98f, d)) * 0.42f;
+            float dens = (outer * ends * boxFade * tongue * (0.62f + 0.52f * fbm) * (0.48f + 0.46f * core + diamondCell * 0.68f) + bellRim * boxFade);
+            float dA = clamp(dens * i.color.a * stepNorm * (isDivert ? 4.4f : mix(3.9f, 3.4f, underExpand)), 0.0f, 1.0f);
+            if (dA < 0.001f) continue;
 
-            float heatBand = clamp(core * 0.75 + diamondCell * 0.92 + (1.0 - d) * 0.36 * outer + (fbm - 0.45) * 0.25, 0.0, 1.0);
-            float3 col = heatBand < 0.50
-                ? mix(outerCol, midCol, heatBand / 0.50)
-                : mix(midCol, hotCol, (heatBand - 0.50) / 0.50);
-            accRgb += (1.0 - accA) * col * dA;
-            accA += (1.0 - accA) * dA;
-            if (accA > 0.98) break;
+            float heatBand = clamp(core * 0.75f + diamondCell * 0.92f + (1.0f - d) * 0.36f * outer + (fbm - 0.45f) * 0.25f - bellRim * 0.45f, 0.0f, 1.0f);
+            float3 col = heatBand < 0.50f
+                ? mix(outerCol, midCol, heatBand / 0.50f)
+                : mix(midCol, hotCol, (heatBand - 0.50f) / 0.50f);
+            accRgb += (1.0f - accA) * col * dA;
+            accA += (1.0f - accA) * dA;
+            if (accA > 0.98f) break;
         }
-        if (accA < 0.003) discard_fragment();
+        if (accA < 0.003f || !all(isfinite(accRgb)) || !isfinite(accA)) discard_fragment();
         return float4(accRgb, accA);
     }
 
+    float2 p = i.uv * 2.0f - 1.0f;
+
     // 3) Distant reentry streak fallback.
-    if (i.params.z > 2.5) {
+    if (i.params.z > 2.5f) {
         float t = i.uv.y;
-        float n = missile_noise(float2(t * 9.0 - i.params.w * 1.4, p.x * 2.0 + i.params.w * 0.19));
-        float width = mix(0.08, 0.30, smoothstep(0.10, 0.74, t)) * (0.78 + 0.42 * n);
-        float wake = (1.0 - smoothstep(width * 0.35, width * 1.35, abs(p.x + (n - 0.5) * 0.07))) *
-                     smoothstep(0.06, 0.48, t) * (1.0 - smoothstep(0.76, 0.92, t));
-        float2 h = float2(p.x / (0.46 + 0.10 * i.params.x), (t - 0.72) / (0.15 + 0.03 * i.params.x));
-        float head = 1.0 - smoothstep(0.28, 1.05, length(h) + (n - 0.5) * 0.14);
-        float edgeMask = smoothstep(1.0, 0.88, t) * smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.78, 1.0, abs(p.x)));
-        float alpha = clamp(max(wake * 0.72, head), 0.0, 1.0) * edgeMask * i.color.a;
-        float edgeWarm = i.params.y * 0.16 * (1.0 - head * 0.8);
-        float3 tint = mix(i.color.rgb, float3(1.0, 0.60, 0.24), edgeWarm);
-        tint = mix(tint, float3(1.42, 1.28, 1.04), clamp(head, 0.0, 1.0) * clamp(i.params.y, 0.0, 1.0) * 0.60);
-        return float4(tint * alpha, alpha);
+        float n = missile_noise(float2(t * 9.0f - i.params.w * 1.4f, p.x * 2.0f + i.params.w * 0.19f));
+        float width = mix(0.08f, 0.30f, smoothstep(0.10f, 0.74f, t)) * (0.78f + 0.42f * n);
+        float wake = (1.0f - smoothstep(width * 0.35f, width * 1.35f, abs(p.x + (n - 0.5f) * 0.07f))) *
+                     smoothstep(0.06f, 0.48f, t) * (1.0f - smoothstep(0.76f, 0.92f, t));
+        float2 h = float2(p.x / (0.46f + 0.10f * i.params.x), (t - 0.72f) / (0.15f + 0.03f * i.params.x));
+        float head = 1.0f - smoothstep(0.28f, 1.05f, length(h) + (n - 0.5f) * 0.14f);
+        float edgeMask = smoothstep(1.0f, 0.88f, t) * smoothstep(0.0f, 0.08f, t) * (1.0f - smoothstep(0.78f, 1.0f, abs(p.x)));
+        float alpha = clamp(max(wake * 0.72f, head), 0.0f, 1.0f) * edgeMask * i.color.a;
+        float edgeWarm = i.params.y * 0.16f * (1.0f - head * 0.8f);
+        float3 tint = mix(i.color.rgb, float3(1.0f, 0.60f, 0.24f), edgeWarm);
+        tint = mix(tint, float3(1.42f, 1.28f, 1.04f), clamp(head, 0.0f, 1.0f) * clamp(i.params.y, 0.0f, 1.0f) * 0.60f);
+        float4 outCol = float4(tint * alpha, alpha);
+        return all(isfinite(outCol)) ? outCol : float4(0.0f);
     }
 
     // 4) Ignition / launch / contact flash.
-    if (i.params.z > 1.5) {
+    if (i.params.z > 1.5f) {
         float r = length(p);
-        float a = (1.0 - smoothstep(0.12, 1.0, r)) * i.color.a;
-        return float4(mix(i.color.rgb, float3(1.0, 0.95, 0.78), 1.0 - smoothstep(0.0, 0.45, r)) * a, a);
+        float a = (1.0f - smoothstep(0.12f, 1.0f, r)) * i.color.a;
+        float4 outCol = float4(mix(i.color.rgb, float3(1.0f, 0.95f, 0.78f), 1.0f - smoothstep(0.0f, 0.45f, r)) * a, a);
+        return all(isfinite(outCol)) ? outCol : float4(0.0f);
     }
 
     // 5) Nozzle-anchored rear throat glow.
-    if (i.params.y > 1.5 && i.params.y < 2.5) {
-        float rearVis = smoothstep(0.20, 0.82, i.axial);
+    if (i.params.y > 1.5f && i.params.y < 2.5f) {
+        float rearVis = smoothstep(0.20f, 0.82f, i.axial);
         float radius = length(p);
-        float endNoise = missile_noise(float2(atan2(p.y, p.x) * 2.4, radius * 5.0 - i.params.w * 5.5));
-        float endBody = (1.0 - smoothstep(0.10, 0.95, radius)) * (0.76 + 0.30 * endNoise);
-        float endCore = 1.0 - smoothstep(0.04, 0.46, radius);
-        float machVal = max(i.mach, 0.5);
-        float3 hotCore = mix(float3(1.0, 0.94, 0.80), float3(0.88, 0.96, 1.0), clamp((machVal - 1.4) / 3.5, 0.0, 1.0) * 0.45);
-        float endAlpha = endBody * i.color.a * rearVis * (0.58 + 0.42 * endCore);
-        float3 endColor = mix(i.color.rgb * 0.90, hotCore, endCore * 0.88);
-        return float4(endColor * endAlpha, endAlpha);
+        float endNoise = missile_noise(float2(atan2(p.y, p.x) * 2.4f, radius * 5.0f - i.params.w * 5.5f));
+        float endBody = (1.0f - smoothstep(0.10f, 0.95f, radius)) * (0.76f + 0.30f * endNoise);
+        float endCore = 1.0f - smoothstep(0.04f, 0.46f, radius);
+        float machVal = max(i.mach, 0.5f);
+        float3 hotCore = mix(float3(1.0f, 0.94f, 0.80f), float3(0.88f, 0.96f, 1.0f), clamp((machVal - 1.4f) / 3.5f, 0.0f, 1.0f) * 0.45f);
+        float endAlpha = endBody * i.color.a * rearVis * (0.58f + 0.42f * endCore);
+        float3 endColor = mix(i.color.rgb * 0.90f, hotCore, endCore * 0.88f);
+        float4 outCol = float4(endColor * endAlpha, endAlpha);
+        return all(isfinite(outCol)) ? outCol : float4(0.0f);
     }
 
     // 6) 2D oblique X-diamond plume fallback (for billboard mode params.z == 1).
-    float along = (p.y + 1.0) * 0.5;
-    float downstream = 1.0 - along;
-    float machVal = max(i.mach, 0.5);
-    float machFactor = smoothstep(0.80, 1.45, machVal);
-    float shockFreq = mix(7.0, 3.8, clamp((machVal - 1.0) / 4.5, 0.0, 1.0));
-    float flowRate = 2.1 + 0.85 * clamp(machVal - 1.0, 0.0, 4.0);
-    float advect = i.params.w * 12.5 * flowRate;
-    float w1 = missile_noise(float2(p.x * 3.0, downstream * 6.5 - advect * 0.85));
-    float n1 = missile_noise(float2(p.x * 4.4 + (w1 - 0.5) * 1.3, downstream * 10.0 - advect));
-    float n2 = missile_noise(float2(p.x * 9.2 + (n1 - 0.5) * 1.8, downstream * 21.0 - advect * 1.65));
-    float fbm = n1 * 0.60 + n2 * 0.40;
-    float billow = smoothstep(0.08, 0.95, downstream);
-    float sway = (w1 - 0.5) * 0.24 * billow + (n2 - 0.5) * 0.14 * billow;
-    float build = smoothstep(downstream - 0.08, downstream + 0.08, i.params.x) * smoothstep(0.06, 0.30, i.params.x);
+    bool isFinnedRibbon = i.params.y >= 9.5f;
+    float along = (p.y + 1.0f) * 0.5f;
+    float downstream = 1.0f - along;
+    float machVal = max(i.mach, 0.5f);
+    float machFactor = smoothstep(0.80f, 1.45f, machVal);
+    float underExpand = isFinnedRibbon ? 0.0f : clamp((i.params.y - 1.0f) / 0.45f, 0.0f, 1.0f);
+    float shockFreq = mix(7.0f, 3.8f, clamp((machVal - 1.0f) / 4.5f, 0.0f, 1.0f)) * mix(1.0f, 0.68f, underExpand);
+    float flowRate = 2.1f + 0.85f * clamp(machVal - 1.0f, 0.0f, 4.0f);
+    float advect = i.params.w * 12.5f * flowRate;
+    float w1 = missile_noise(float2(p.x * 3.0f, downstream * 6.5f - advect * 0.85f));
+    float n1 = missile_noise(float2(p.x * 4.4f + (w1 - 0.5f) * 1.3f, downstream * 10.0f - advect));
+    float n2 = missile_noise(float2(p.x * 9.2f + (n1 - 0.5f) * 1.8f, downstream * 21.0f - advect * 1.65f));
+    float fbm = n1 * 0.60f + n2 * 0.40f;
+    float billow = smoothstep(0.08f, 0.95f, downstream);
+    float sway = (w1 - 0.5f) * 0.24f * billow + (n2 - 0.5f) * 0.14f * billow;
+    float build = smoothstep(downstream - 0.08f, downstream + 0.08f, i.params.x) * smoothstep(0.06f, 0.30f, i.params.x);
     float shockPos = downstream * shockFreq;
     float cellFrac = fract(shockPos);
-    float cellFade = (1.0 - smoothstep(0.04, 0.62, downstream)) * build * machFactor;
-    float baseProfile = mix(0.38, 0.64, smoothstep(0.0, 0.14, downstream)) * (1.0 - 0.42 * pow(smoothstep(0.25, 1.0, downstream), 1.1));
-    float pinch = 1.0 - 0.16 * cellFade * pow(sin(cellFrac * 3.14159265), 1.6);
-    float width = baseProfile * pinch * mix(0.95, 0.58 + 0.95 * fbm, billow);
+    float cellFade = (1.0f - smoothstep(0.04f, 0.62f, downstream)) * build * machFactor;
+    float seaProfile = mix(0.38f, 0.64f, smoothstep(0.0f, 0.14f, downstream)) * (1.0f - 0.42f * pow(smoothstep(0.25f, 1.0f, downstream), 1.1f));
+    float bellProfile = mix(0.36f, 0.92f, pow(smoothstep(0.02f, 0.68f, downstream), 0.72f)) * (1.0f - 0.14f * smoothstep(0.76f, 1.0f, downstream));
+    float baseProfile = mix(seaProfile, bellProfile, underExpand);
+    float pinch = 1.0f - (0.16f * mix(1.0f, 0.25f, underExpand)) * cellFade * pow(sin(cellFrac * 3.14159265f), 1.6f);
+    float width = baseProfile * pinch * mix(0.95f, 0.58f + 0.95f * fbm, billow);
     float x = abs(p.x + sway);
-    float rn = x / max(width, 0.02);
-    float triWave = abs(cellFrac * 2.0 - 1.0);
-    float obliqueWave = exp(-pow(abs(rn * 0.90 - triWave * 0.62) / 0.12, 2.0));
-    float nodeDiamond = max(0.0, 1.0 - (abs(cellFrac - 0.5) * 3.6 + rn * 2.4));
-    float diamonds = clamp((obliqueWave * 0.70 + pow(nodeDiamond, 1.8) * 1.10) * cellFade, 0.0, 1.3);
+    float rn = x / max(width, 0.02f);
+    float triWave = abs(cellFrac * 2.0f - 1.0f);
+    float obliqueWave = exp(-pow(abs(rn * 0.90f - triWave * 0.62f) / 0.12f, 2.0f));
+    float nodeDiamond = max(0.0f, 1.0f - (abs(cellFrac - 0.5f) * 3.6f + rn * 2.4f));
+    float diamonds = clamp((obliqueWave * 0.70f + pow(nodeDiamond, 1.8f) * 1.10f) * cellFade * mix(1.0f, 0.32f, underExpand), 0.0f, 1.3f);
 
-    float tongueMask = smoothstep(0.22, 0.78, fbm + 0.38 * (1.0 - downstream));
-    float edgeSoft = mix(0.25, 0.62, billow);
-    float body = pow(clamp(1.0 - smoothstep(width * (1.0 - edgeSoft), width * (1.05 + 0.30 * n2), x), 0.0, 1.0), 1.15) *
-                 mix(1.0, tongueMask, billow * 0.82);
-    float core = pow(clamp(1.0 - smoothstep(width * 0.03, width * 0.40, x), 0.0, 1.0), 1.30) *
-                 (1.0 - smoothstep(0.10, 0.72, downstream));
-    float ends = smoothstep(0.0, 0.32, along) * smoothstep(0.0, 0.02, downstream + 0.015);
-    float sideVis = 1.0 - smoothstep(0.84, 0.97, i.axial);
-    float alpha = clamp(body * ends * i.color.a * (0.68 + 0.52 * fbm) * (0.52 + 0.42 * core + diamonds * 0.62) * sideVis, 0.0, 1.0);
-    bool blueJet = i.color.b > i.color.r * 1.15;
-    float heatBand = clamp(core * 0.78 + diamonds * 0.92 + along * 0.38 * body + (fbm - 0.45) * 0.32, 0.0, 1.0);
-    float3 outerCol = blueJet ? float3(0.14, 0.32, 0.92) : float3(0.82, 0.12, 0.01);
-    float3 midCol   = blueJet ? float3(0.48, 0.78, 1.18) : float3(1.30, 0.50, 0.05);
-    float3 hotCol   = blueJet ? float3(1.25, 1.40, 1.65) : float3(1.68, 1.48, 1.08);
-    float3 sideColor = heatBand < 0.50
-        ? mix(outerCol, midCol, heatBand / 0.50)
-        : mix(midCol, hotCol, (heatBand - 0.50) / 0.50);
-    return float4(sideColor * alpha, alpha);
+    float tongueMask = smoothstep(0.22f, 0.78f, fbm + 0.38f * (1.0f - downstream));
+    float edgeSoft = mix(0.25f, 0.62f, billow);
+    float body = pow(clamp(1.0f - smoothstep(width * (1.0f - edgeSoft), width * (1.05f + 0.30f * n2), x), 0.0f, 1.0f), 1.15f) *
+                 mix(1.0f, tongueMask, billow * 0.82f);
+    float core = pow(clamp(1.0f - smoothstep(width * 0.03f, width * 0.40f, x), 0.0f, 1.0f), 1.30f) *
+                 (1.0f - smoothstep(0.10f, 0.72f, downstream));
+    float ends = smoothstep(0.0f, 0.32f, along) * smoothstep(0.0f, 0.02f, downstream + 0.015f);
+    float sideVis = isFinnedRibbon ? i.axial : (1.0f - smoothstep(0.84f, 0.97f, i.axial));
+    float alpha = clamp(body * ends * i.color.a * (0.68f + 0.52f * fbm) * (0.52f + 0.42f * core + diamonds * 0.62f) * sideVis, 0.0f, 1.0f);
+    bool blueJet = i.color.b > i.color.r * 1.15f;
+    float heatBand = clamp(core * 0.78f + diamonds * 0.92f + along * 0.38f * body + (fbm - 0.45f) * 0.32f, 0.0f, 1.0f);
+    float3 outerCol = blueJet ? float3(0.14f, 0.32f, 0.92f) : float3(0.82f, 0.12f, 0.01f);
+    float3 midCol   = blueJet ? float3(0.48f, 0.78f, 1.18f) : float3(1.30f, 0.50f, 0.05f);
+    float3 hotCol   = blueJet ? float3(1.25f, 1.40f, 1.65f) : float3(1.68f, 1.48f, 1.08f);
+    float3 sideColor = heatBand < 0.50f
+        ? mix(outerCol, midCol, heatBand / 0.50f)
+        : mix(midCol, hotCol, (heatBand - 0.50f) / 0.50f);
+    float4 outCol = float4(sideColor * alpha, alpha);
+    return all(isfinite(outCol)) ? outCol : float4(0.0f);
 }
 )MSL";
 

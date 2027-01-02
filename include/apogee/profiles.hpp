@@ -11,17 +11,19 @@
 namespace storm::ship::phonk::missile
 {
 enum class Type : uint32_t { Kinzhal = 0, Kalibr = 1, Shtorm = 2, Oreshnik = 4, Patriot = 5, Pantsir = 6, Zircon = 7 };
-inline bool isAirDefense(Type type) { return type == Type::Patriot || type == Type::Pantsir; }
+[[nodiscard]] constexpr bool isAirDefense(Type type) noexcept { return type == Type::Patriot || type == Type::Pantsir; }
 
 struct Vec3 { float x, y, z; };
-inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
-inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
-inline Vec3 operator*(Vec3 a, float s) { return {a.x*s, a.y*s, a.z*s}; }
-inline float magnitude(Vec3 v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); }
+[[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
+[[nodiscard]] constexpr Vec3 operator-(Vec3 a, Vec3 b) noexcept { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
+[[nodiscard]] constexpr Vec3 operator*(Vec3 a, float s) noexcept { return {a.x*s, a.y*s, a.z*s}; }
+[[nodiscard]] inline bool isFiniteVec3(Vec3 v) noexcept { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+[[nodiscard]] inline float magnitude(Vec3 v) noexcept { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); }
 
-inline void guide(Vec3 desiredPoint, float dt, float speed, Vec3 &target, Vec3 &velocity, float acceleration = 1800.f)
+inline void guide(Vec3 desiredPoint, float dt, float speed, Vec3 &target, Vec3 &velocity, float acceleration = 1800.f) noexcept
 {
-    if (!std::isfinite(dt) || dt <= 0.f || !std::isfinite(speed) || speed <= 0.f) return;
+    if (!isFiniteVec3(desiredPoint) || !isFiniteVec3(target) || !isFiniteVec3(velocity) ||
+        !std::isfinite(dt) || dt <= 0.f || !std::isfinite(speed) || speed <= 0.f) return;
     const auto correction = desiredPoint - target;
     const float length = magnitude(correction);
     if (!std::isfinite(length)) return;
@@ -38,13 +40,13 @@ inline void guide(Vec3 desiredPoint, float dt, float speed, Vec3 &target, Vec3 &
 }
 
 struct Profile { float speed, minDuration, maxAltitude, altitudeFraction; };
-inline float blastPower(float distance, float radius)
+[[nodiscard]] inline float blastPower(float distance, float radius) noexcept
 {
     if (!std::isfinite(distance) || !std::isfinite(radius) || radius <= 0.f || distance >= radius) return 0.f;
     const float remaining = 1.f - std::max(0.f, distance) / radius;
     return remaining * remaining;
 }
-inline Profile profile(Type type)
+[[nodiscard]] constexpr Profile profile(Type type) noexcept
 {
     // Gameplay values, not real-world performance specifications.
     return type == Type::Oreshnik ? Profile{3800.f, 1.2f, 9000.f, .75f}
@@ -57,18 +59,21 @@ inline Profile profile(Type type)
 }
 // Integral of a smooth velocity ramp, in seconds at cruise speed. The ramp
 // reaches cruise without easing back down at the target.
-inline float travelTime(float seconds, float ramp, float initial)
+[[nodiscard]] inline float travelTime(float seconds, float ramp, float initial) noexcept
 {
+    if (!std::isfinite(seconds) || !std::isfinite(ramp) || !std::isfinite(initial) || seconds <= 0.f) return 0.f;
+    if (ramp <= 1e-6f) return seconds;
     if (seconds >= ramp) return seconds - (1.f-initial)*ramp*.5f;
     const float u = std::max(0.f, seconds) / ramp;
     return ramp * (initial*u + (1.f-initial)*(u*u*u - .5f*u*u*u*u));
 }
-inline float rampTime(Type type) { return type == Type::Oreshnik ? 11.5f : type == Type::Shtorm ? 3.5f : type == Type::Kalibr ? 27.1f : type == Type::Patriot ? 2.2f : type == Type::Pantsir ? .75f : type == Type::Zircon ? 3.35f : 2.7f; }
-inline float initialSpeed(Type type) { return type == Type::Oreshnik ? .02f : type == Type::Shtorm ? .05f : type == Type::Kalibr ? 0.f : type == Type::Patriot ? .05f : type == Type::Zircon ? .015f : .1f; }
+[[nodiscard]] constexpr float rampTime(Type type) noexcept { return type == Type::Oreshnik ? 11.5f : type == Type::Shtorm ? 3.5f : type == Type::Kalibr ? 27.1f : type == Type::Patriot ? 2.2f : type == Type::Pantsir ? .75f : type == Type::Zircon ? 3.35f : 2.7f; }
+[[nodiscard]] constexpr float initialSpeed(Type type) noexcept { return type == Type::Oreshnik ? .02f : type == Type::Shtorm ? .05f : type == Type::Kalibr ? 0.f : type == Type::Patriot ? .05f : type == Type::Zircon ? .015f : .1f; }
 // A heavy carrier clears the deck before entering its normal acceleration ramp.
 // The time warp joins the powered phase with matching position and speed.
-inline float oreshnikPoweredTime(float seconds)
+[[nodiscard]] inline float oreshnikPoweredTime(float seconds) noexcept
 {
+    if (!std::isfinite(seconds)) return 0.f;
     seconds = std::max(0.f, seconds);
     // Start with a small forward velocity and join the normal clock with the
     // same speed at two seconds, avoiding a stationary first frame.
@@ -77,12 +82,12 @@ inline float oreshnikPoweredTime(float seconds)
 // One stable value per shot; callers choose the random values and retain them.
 // startScale applies to absolute start speed, not its fraction of cruise speed.
 struct FlightVariation { float speedScale = 1.f, rampScale = 1.f, startScale = 1.f, configuredSpeed = 1.f, configuredAcceleration = 1.f, arcScale = 1.f; unsigned arcPattern = 0; uint32_t approachSeed = 0; bool cluster = false; };
-inline float flightScale(float scale) { return std::isfinite(scale) ? std::clamp(scale, .92f, 1.08f) : 1.f; }
-inline float settingScale(float scale) { return std::isfinite(scale) ? std::clamp(scale, .25f, 4.f) : 1.f; }
-inline float trajectorySpeedLimit(Type type) { return type == Type::Shtorm ? 1120.f : type == Type::Kinzhal ? 5000.f : type == Type::Zircon ? 3600.f : type == Type::Patriot ? 2200.f : type == Type::Pantsir ? 1800.f : profile(type).speed; }
-inline float variedCruise(Type type, FlightVariation v) { return profile(type).speed * flightScale(v.speedScale) * settingScale(v.configuredSpeed); }
-inline float variedRamp(Type type, FlightVariation v) { return rampTime(type) * flightScale(v.rampScale) * settingScale(v.configuredSpeed) / settingScale(v.configuredAcceleration); }
-inline float variedInitial(Type type, FlightVariation v)
+[[nodiscard]] inline float flightScale(float scale) noexcept { return std::isfinite(scale) ? std::clamp(scale, .92f, 1.08f) : 1.f; }
+[[nodiscard]] inline float settingScale(float scale) noexcept { return std::isfinite(scale) ? std::clamp(scale, .25f, 4.f) : 1.f; }
+[[nodiscard]] constexpr float trajectorySpeedLimit(Type type) noexcept { return type == Type::Shtorm ? 1120.f : type == Type::Kinzhal ? 5000.f : type == Type::Zircon ? 3600.f : type == Type::Patriot ? 2200.f : type == Type::Pantsir ? 1800.f : profile(type).speed; }
+[[nodiscard]] inline float variedCruise(Type type, FlightVariation v) noexcept { return profile(type).speed * flightScale(v.speedScale) * settingScale(v.configuredSpeed); }
+[[nodiscard]] inline float variedRamp(Type type, FlightVariation v) noexcept { return rampTime(type) * flightScale(v.rampScale) * settingScale(v.configuredSpeed) / settingScale(v.configuredAcceleration); }
+[[nodiscard]] inline float variedInitial(Type type, FlightVariation v) noexcept
 {
     return initialSpeed(type) * flightScale(v.startScale) / (flightScale(v.speedScale) * settingScale(v.configuredSpeed));
 }
@@ -94,73 +99,80 @@ inline constexpr float kalibrPivotTime = kalibrTurnTime - kalibrCoastTime;
 inline constexpr float kalibrStarterLead = 0.f;
 inline constexpr float kalibrGravity = 34.f;
 inline constexpr float kalibrStarterAcceleration = 26.f;
-inline float kalibrSample(float value, float low, float high)
+[[nodiscard]] inline float kalibrSample(float value, float low, float high) noexcept
 {
-    return std::isfinite(value) ? std::clamp((value-low)/(high-low), 0.f, 1.f) : .5f;
+    if (!std::isfinite(value) || !std::isfinite(low) || !std::isfinite(high) || std::abs(high - low) < 1e-6f) return .5f;
+    return std::clamp((value-low)/(high-low), 0.f, 1.f);
 }
 // The three existing per-shot samples also own the launch timing; every
 // consumer derives its phase boundaries from the same retained variation.
-inline float kalibrEjectionDuration(FlightVariation v) { return kalibrEjectTime * (.90f + .20f * kalibrSample(v.startScale, .96f, 1.04f)); }
-inline float kalibrCoastDuration(FlightVariation v) { return kalibrCoastTime * (.88f + .24f * kalibrSample(v.speedScale, .97f, 1.03f)); }
-inline float kalibrPivotDuration(FlightVariation v) { return kalibrPivotTime * (.80f + .40f * kalibrSample(v.rampScale, .98f, 1.02f)); }
-inline float kalibrPivotStart(FlightVariation v) { return kalibrEjectionDuration(v) + kalibrCoastDuration(v); }
-inline float kalibrLaunchDuration(FlightVariation v) { return kalibrPivotStart(v) + kalibrPivotDuration(v); }
+[[nodiscard]] inline float kalibrEjectionDuration(FlightVariation v) noexcept { return kalibrEjectTime * (.90f + .20f * kalibrSample(v.startScale, .96f, 1.04f)); }
+[[nodiscard]] inline float kalibrCoastDuration(FlightVariation v) noexcept { return kalibrCoastTime * (.88f + .24f * kalibrSample(v.speedScale, .97f, 1.03f)); }
+[[nodiscard]] inline float kalibrPivotDuration(FlightVariation v) noexcept { return kalibrPivotTime * (.80f + .40f * kalibrSample(v.rampScale, .98f, 1.02f)); }
+[[nodiscard]] inline float kalibrPivotStart(FlightVariation v) noexcept { return kalibrEjectionDuration(v) + kalibrCoastDuration(v); }
+[[nodiscard]] inline float kalibrLaunchDuration(FlightVariation v) noexcept { return kalibrPivotStart(v) + kalibrPivotDuration(v); }
 // Fictional game units: near-original acceleration with a finite speed cap.
 inline constexpr float kalibrAcceleration = 48.f;
-inline float variedKalibrAcceleration(FlightVariation v)
+[[nodiscard]] inline float variedKalibrAcceleration(FlightVariation v) noexcept
 {
     return kalibrAcceleration * flightScale(v.speedScale) / flightScale(v.rampScale) * settingScale(v.configuredSpeed) * settingScale(v.configuredAcceleration);
 }
 // Monotonic boost + sustain motor curve up to cruise cap; duration() and
 // trajectoryProgress() share the exact same distance function.
-inline float kalibrBaseDistance(float seconds, FlightVariation v)
+[[nodiscard]] inline float kalibrBaseDistance(float seconds, FlightVariation v) noexcept
 {
+    if (!std::isfinite(seconds)) return 0.f;
     const float time = std::max(0.f, seconds);
     const float acceleration = variedKalibrAcceleration(v), cap = variedCruise(Type::Kalibr, v);
+    if (acceleration <= 1e-6f) return 0.f;
     const float ramp = cap / acceleration;
     return time < ramp ? .5f * acceleration * time * time : cap * (time - .5f * ramp);
 }
 struct KalibrMotor { float a, c, dvBoost, tau, tCap, dCap; };
-inline KalibrMotor kalibrMotor(FlightVariation v)
+[[nodiscard]] inline KalibrMotor kalibrMotor(FlightVariation v) noexcept
 {
-    const float a = variedKalibrAcceleration(v);
+    const float a = std::max(1e-6f, variedKalibrAcceleration(v));
     const float c = variedCruise(Type::Kalibr, v);
     const float dvBoost = .14f * c;
-    const float tau = .65f * flightScale(v.rampScale) / settingScale(v.configuredAcceleration);
+    const float tau = std::max(1e-6f, .65f * flightScale(v.rampScale) / settingScale(v.configuredAcceleration));
     float tCap = (c - dvBoost) / a;
     for (int i = 0; i < 6; ++i) {
         const float e = std::exp(-tCap / tau);
         const float f = dvBoost * (1.f - e) + a * tCap - c;
         const float df = (dvBoost / tau) * e + a;
-        tCap = std::max(0.f, tCap - f / df);
+        if (df > 1e-6f) tCap = std::max(0.f, tCap - f / df);
     }
     const float dCap = dvBoost * (tCap + tau * std::expm1(-tCap / tau)) + .5f * a * tCap * tCap;
     return {a, c, dvBoost, tau, tCap, dCap};
 }
-inline float kalibrPoweredDistance(float seconds, FlightVariation v)
+[[nodiscard]] inline float kalibrPoweredDistance(float seconds, FlightVariation v) noexcept
 {
+    if (!std::isfinite(seconds)) return 0.f;
     const float time = std::max(0.f, seconds);
     const auto m = kalibrMotor(v);
     if (time <= m.tCap)
         return m.dvBoost * (time + m.tau * std::expm1(-time / m.tau)) + .5f * m.a * time * time;
     return m.dCap + m.c * (time - m.tCap);
 }
-inline float kalibrPoweredAcceleration(float seconds, FlightVariation v)
+[[nodiscard]] inline float kalibrPoweredAcceleration(float seconds, FlightVariation v) noexcept
 {
+    if (!std::isfinite(seconds)) return 0.f;
     const float time = std::max(0.f, seconds);
     const auto m = kalibrMotor(v);
     if (time >= m.tCap) return 0.f;
-    return (m.dvBoost / m.tau) * std::exp(-time / m.tau) + m.a;
+    return (m.dvBoost / std::max(1e-6f, m.tau)) * std::exp(-time / std::max(1e-6f, m.tau)) + m.a;
 }
-inline float variationBit(uint32_t seed, uint32_t salt, unsigned shift = 0)
+[[nodiscard]] constexpr float variationBit(uint32_t seed, uint32_t salt, unsigned shift = 0) noexcept
 {
     uint32_t x = seed ^ (salt * 0x9e3779b9u);
     x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
     return float((x >> shift) & 65535u) / 65535.f;
 }
-inline float arcAltitude(Type type, float distance, FlightVariation variation)
+[[nodiscard]] inline float arcAltitude(Type type, float distance, FlightVariation variation) noexcept
 {
     if (isAirDefense(type) || type == Type::Zircon) return 0.f;
+    if (!std::isfinite(distance)) distance = 0.f;
+    distance = std::max(0.f, distance);
     const auto p = profile(type);
     const float scale = std::isfinite(variation.arcScale) ? std::clamp(variation.arcScale, .3f, 1.65f) : 1.f;
     float base = distance * p.altitudeFraction;
@@ -181,12 +193,15 @@ inline float arcAltitude(Type type, float distance, FlightVariation variation)
     return std::min(p.maxAltitude, base) * factor;
 }
 struct OreshnikCurve { float horizontal, vertical, altitude, loopWidth, loopSweep; };
-inline OreshnikCurve oreshnikCurve(float horizontal, float vertical, float altitude, FlightVariation variation = {})
+[[nodiscard]] inline OreshnikCurve oreshnikCurve(float horizontal, float vertical, float altitude, FlightVariation variation = {}) noexcept
 {
     constexpr float pi = 3.14159265358979323846f;
+    const float safeHorizontal = std::isfinite(horizontal) ? std::max(0.f, horizontal) : 0.f;
+    const float safeVertical = std::isfinite(vertical) ? vertical : 0.f;
+    const float safeAltitude = std::isfinite(altitude) ? std::max(0.f, altitude) : 0.f;
     // At short/medium range Oreshnik swings wide and high to turn smoothly onto
     // a steep (>= 30 deg) terminal dive; at long range it launches straight toward the target.
-    const float shortU = std::clamp((2600.f - horizontal) / 2400.f, 0.f, 1.f);
+    const float shortU = std::clamp((2600.f - safeHorizontal) / 2400.f, 0.f, 1.f);
     const float loopFactor = shortU * shortU * (3.f - 2.f * shortU);
     const float side = (!variation.approachSeed || variationBit(variation.approachSeed, 1u) < .5f) ? 1.f : -1.f;
     const float widthVar = variation.approachSeed ? (.82f + .36f * variationBit(variation.approachSeed, 3u)) : 1.f;
@@ -194,15 +209,15 @@ inline OreshnikCurve oreshnikCurve(float horizontal, float vertical, float altit
     const float loopSweep = 340.f * widthVar * loopFactor;
     // Guarantee terminal impact angle stays >= ~33 deg (tan > 0.65) even against elevated targets.
     const float endDx = -pi * loopWidth;
-    const float endDz = horizontal - 2.f * pi * loopSweep;
+    const float endDz = safeHorizontal - 2.f * pi * loopSweep;
     const float endHoriz = std::hypot(endDx, endDz);
-    const float minAlt = (std::max(0.f, vertical) + .65f * endHoriz) * .25f;
-    return {horizontal, vertical, std::max(altitude, minAlt), loopWidth, loopSweep};
+    const float minAlt = (std::max(0.f, safeVertical) + .65f * endHoriz) * .25f;
+    return {safeHorizontal, safeVertical, std::max(safeAltitude, minAlt), loopWidth, loopSweep};
 }
-inline float lateralOffset(Type type, float horizontal, float progress, FlightVariation variation)
+[[nodiscard]] inline float lateralOffset(Type type, float horizontal, float progress, FlightVariation variation) noexcept
 {
     if (isAirDefense(type)) return 0.f;
-    if (!variation.approachSeed || !std::isfinite(horizontal) || horizontal <= 10.f) return 0.f;
+    if (!variation.approachSeed || !std::isfinite(horizontal) || horizontal <= 10.f || !std::isfinite(progress)) return 0.f;
     const float p = std::clamp(progress, 0.f, 1.f);
     if (p <= 0.f || p >= 1.f) return 0.f;
     const unsigned mode = (variation.approachSeed >> 28) & 3u;
@@ -220,9 +235,9 @@ inline float lateralOffset(Type type, float horizontal, float progress, FlightVa
     // Keep a gentle salvo fan at short range while fading out aggressive hooks; Oreshnik uses its 3D loop at short range.
     const float rangeScale = type == Type::Oreshnik ? smoothRange : (.16f + .84f * smoothRange);
     if (rangeScale <= 0.f) return 0.f;
-    const auto smoother = [](float x) { return x * x * x * (10.f - 15.f * x + 6.f * x * x); };
-    const auto hook = [p, smoother](float peak) {
-        const float u = std::clamp(p / peak, 0.f, 1.f);
+    const auto smoother = [](float x) noexcept { return x * x * x * (10.f - 15.f * x + 6.f * x * x); };
+    const auto hook = [p, smoother](float peak) noexcept {
+        const float u = std::clamp(p / std::max(1e-6f, peak), 0.f, 1.f);
         const float w = std::clamp((p - peak) / std::max(.05f, 1.f - peak), 0.f, 1.f);
         return smoother(u) * (1.f - smoother(w));
     };
@@ -247,13 +262,17 @@ inline float lateralOffset(Type type, float horizontal, float progress, FlightVa
     // Oreshnik exo-atmospheric azimuthal bank
     return rangeScale * side * std::min(560.f, horizontal * (.12f + .08f * frac)) * hook(.52f + .14f * frac);
 }
-inline float kinzhalPatternBlend(float distance)
+[[nodiscard]] constexpr float kinzhalPatternBlend(float distance) noexcept
 {
+    constexpr float maxFloat = std::numeric_limits<float>::max();
+    if (!(distance >= -maxFloat && distance <= maxFloat)) return 0.f;
     const float u = std::clamp((distance - 250.f) / 650.f, 0.f, 1.f);
     return u * u * (3.f - 2.f * u);
 }
-inline float arcProgress(Type type, float travel, FlightVariation variation, float distance = 10000.f)
+[[nodiscard]] constexpr float arcProgress(Type type, float travel, FlightVariation variation, float distance = 10000.f) noexcept
 {
+    constexpr float maxFloat = std::numeric_limits<float>::max();
+    if (!(travel >= -maxFloat && travel <= maxFloat)) return 0.f;
     if (type == Type::Kinzhal && (variation.arcPattern == 1 || variation.arcPattern == 2)) {
         const float shaped = variation.arcPattern == 1 ? travel * travel * travel : 1.f - (1.f - travel) * (1.f - travel);
         const float blend = kinzhalPatternBlend(distance);
@@ -261,7 +280,7 @@ inline float arcProgress(Type type, float travel, FlightVariation variation, flo
     }
     return travel;
 }
-inline double oreshnikCurveSpeed(const OreshnikCurve &c, double u)
+[[nodiscard]] inline double oreshnikCurveSpeed(const OreshnikCurve &c, double u) noexcept
 {
     constexpr double pi = 3.14159265358979323846;
     const double dx = pi * c.loopWidth * std::cos(pi * u);
@@ -271,8 +290,9 @@ inline double oreshnikCurveSpeed(const OreshnikCurve &c, double u)
 }
 // Four bounded Gauss-Legendre panels integrate the actual 3D curve rather than
 // charging extra distance for turning.  The same mapping owns all consumers.
-inline double oreshnikLength(const OreshnikCurve &c, double u)
+[[nodiscard]] inline double oreshnikLength(const OreshnikCurve &c, double u) noexcept
 {
+    if (!std::isfinite(u) || u <= 0.) return 0.;
     constexpr double x[] = {.1834346424956498, .5255324099163290, .7966664774136267, .9602898564975363};
     constexpr double w[] = {.3626837833783620, .3137066458778873, .2223810344533745, .1012285362903763};
     double length = 0.;
@@ -283,7 +303,7 @@ inline double oreshnikLength(const OreshnikCurve &c, double u)
     }
     return length;
 }
-inline double oreshnikMinimumRadius(const OreshnikCurve &c)
+[[nodiscard]] inline double oreshnikMinimumRadius(const OreshnikCurve &c) noexcept
 {
     constexpr double pi = 3.14159265358979323846;
     double radius = std::numeric_limits<double>::infinity();
@@ -304,11 +324,12 @@ inline double oreshnikMinimumRadius(const OreshnikCurve &c)
     }
     return radius;
 }
-inline float oreshnikParameter(const OreshnikCurve &c, float fraction)
+[[nodiscard]] inline float oreshnikParameter(const OreshnikCurve &c, float fraction) noexcept
 {
-    if (fraction <= 0.f || fraction >= 1.f) return fraction;
+    if (!std::isfinite(fraction)) return 0.f;
+    if (fraction <= 0.f || fraction >= 1.f) return std::clamp(fraction, 0.f, 1.f);
     const double length = oreshnikLength(c, 1.);
-    if (length <= .001) return fraction;
+    if (!std::isfinite(length) || length <= .001) return fraction;
     const double desired = length * fraction;
     double lo = 0., hi = 1., u = fraction;
     for (unsigned i = 0; i < 8; ++i) {
@@ -323,7 +344,7 @@ inline float oreshnikParameter(const OreshnikCurve &c, float fraction)
 }
 // Parameterize arched 3D ballistic paths by true arc length so launch speed
 // and acceleration depend only on time since ignition, never target distance.
-inline double arcCurveSpeed(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation)
+[[nodiscard]] inline double arcCurveSpeed(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation) noexcept
 {
     const float uf = float(u);
     const float eps = 1.e-3f;
@@ -335,8 +356,9 @@ inline double arcCurveSpeed(Type type, Vec3 d, Vec3 right, float horizontal, flo
     const Vec3 p1 = d * u1 + Vec3{0.f, 4.f * altitude * a1 * (1.f - a1), 0.f} + right * lateralOffset(type, horizontal, u1, variation);
     return double(magnitude(p1 - p0)) / double(span);
 }
-inline double arcCurveLength(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation)
+[[nodiscard]] inline double arcCurveLength(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, double u, FlightVariation variation) noexcept
 {
+    if (!std::isfinite(u) || u <= 0.) return 0.;
     constexpr double x[] = {.1834346424956498, .5255324099163290, .7966664774136267, .9602898564975363};
     constexpr double w[] = {.3626837833783620, .3137066458778873, .2223810344533745, .1012285362903763};
     double length = 0.;
@@ -348,11 +370,12 @@ inline double arcCurveLength(Type type, Vec3 d, Vec3 right, float horizontal, fl
     }
     return length;
 }
-inline float arcCurveParameter(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, float fraction, FlightVariation variation)
+[[nodiscard]] inline float arcCurveParameter(Type type, Vec3 d, Vec3 right, float horizontal, float altitude, float fraction, FlightVariation variation) noexcept
 {
-    if (fraction <= 0.f || fraction >= 1.f) return fraction;
+    if (!std::isfinite(fraction)) return 0.f;
+    if (fraction <= 0.f || fraction >= 1.f) return std::clamp(fraction, 0.f, 1.f);
     const double length = arcCurveLength(type, d, right, horizontal, altitude, 1., variation);
-    if (length <= .001) return fraction;
+    if (!std::isfinite(length) || length <= .001) return fraction;
     const double desired = length * fraction;
     double lo = 0., hi = 1., u = fraction;
     for (unsigned i = 0; i < 8; ++i) {
@@ -372,31 +395,39 @@ struct OreshnikAir { float a, b, c; };
 inline constexpr float oreshnikDrag = .08f;
 // Bounded arcade approximation of gravity adding speed on the descending leg.
 inline constexpr float oreshnikDescentBias = .08f;
-inline OreshnikAir oreshnikAir(float startHeight, float targetHeight, float altitude)
+[[nodiscard]] inline OreshnikAir oreshnikAir(float startHeight, float targetHeight, float altitude) noexcept
 {
-    const auto density = [](float h) { return 1.f / (1.f + std::max(0.f, h) / 8000.f); };
-    const float first = density(startHeight), last = density(targetHeight);
-    const float middle = density((startHeight + targetHeight) * .5f + altitude);
+    const float sh = std::isfinite(startHeight) ? startHeight : 0.f;
+    const float th = std::isfinite(targetHeight) ? targetHeight : 0.f;
+    const float alt = std::isfinite(altitude) ? altitude : 0.f;
+    const auto density = [](float h) noexcept { return 1.f / (1.f + std::max(0.f, h) / 8000.f); };
+    const float first = density(sh), last = density(th);
+    const float middle = density((sh + th) * .5f + alt);
     const float control = std::clamp(2.f*middle - .5f*(first + last), 0.f, 1.f);
     return {first, 2.f*(control-first), first-2.f*control+last};
 }
-inline float oreshnikAirDistance(OreshnikAir air, float fraction)
+[[nodiscard]] constexpr float oreshnikAirDistance(OreshnikAir air, float fraction) noexcept
 {
+    constexpr float maxFloat = std::numeric_limits<float>::max();
+    if (!(fraction >= -maxFloat && fraction <= maxFloat)) return 0.f;
     return fraction * (1.f + oreshnikDrag * (air.a + fraction * (.5f*air.b + fraction*air.c/3.f)));
 }
-inline float oreshnikAirProgress(OreshnikAir air, float fraction)
+[[nodiscard]] inline float oreshnikAirProgress(OreshnikAir air, float fraction) noexcept
 {
-    if (fraction <= 0.f || fraction >= 1.f) return fraction;
+    if (!std::isfinite(fraction)) return 0.f;
+    if (fraction <= 0.f || fraction >= 1.f) return std::clamp(fraction, 0.f, 1.f);
     const float desired = fraction * oreshnikAirDistance(air, 1.f);
     float u = fraction;
     for (unsigned i = 0; i < 4; ++i) {
         const float density = air.a + u*(air.b + u*air.c);
-        u = std::clamp(u - (oreshnikAirDistance(air, u) - desired) / (1.f + oreshnikDrag*density), 0.f, 1.f);
+        const float denom = std::max(1e-6f, 1.f + oreshnikDrag*density);
+        u = std::clamp(u - (oreshnikAirDistance(air, u) - desired) / denom, 0.f, 1.f);
     }
     return u - oreshnikDescentBias * u * u * (1.f - u);
 }
-inline float zirconTraveled(float seconds, FlightVariation v)
+[[nodiscard]] inline float zirconTraveled(float seconds, FlightVariation v) noexcept
 {
+    if (!std::isfinite(seconds)) return 0.f;
     const float t = std::max(0.f, seconds);
     const float vBase = variedCruise(Type::Zircon, v);
     const float ramp = variedRamp(Type::Zircon, v);
@@ -410,8 +441,9 @@ inline float zirconTraveled(float seconds, FlightVariation v)
 // Instantaneous powered speed matching each missile's automatic launch/boost curve,
 // so manual flight preserves the exact heavy deck-clear ramp (e.g. Oreshnik, Zircon)
 // instead of jumping immediately to full linear cruise acceleration.
-inline float manualProfileSpeed(Type type, float elapsed, FlightVariation v = {})
+[[nodiscard]] inline float manualProfileSpeed(Type type, float elapsed, FlightVariation v = {}) noexcept
 {
+    if (!std::isfinite(elapsed)) return 0.f;
     const float t = std::max(0.f, elapsed);
     const float cruise = variedCruise(type, v);
     const float ramp = std::max(.05f, variedRamp(type, v));
@@ -429,10 +461,16 @@ inline float manualProfileSpeed(Type type, float elapsed, FlightVariation v = {}
     }
     return cruise * (init + (1.f - init) * std::clamp(t / ramp, 0.f, 1.f));
 }
-inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variation = {})
+[[nodiscard]] inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variation = {}) noexcept
 {
+    if (!isFiniteVec3(start) || !isFiniteVec3(target)) {
+        return type == Type::Kalibr ? (kalibrLaunchDuration(variation) + .1f) : profile(type).minDuration;
+    }
     const auto d = target - start;
     const float horizontal = std::sqrt(d.x*d.x + d.z*d.z);
+    if (!std::isfinite(horizontal) || !std::isfinite(d.y)) {
+        return type == Type::Kalibr ? (kalibrLaunchDuration(variation) + .1f) : profile(type).minDuration;
+    }
     if (type == Type::Zircon) {
         const float dist = horizontal > 0.f ? horizontal : std::abs(d.y);
         float lo = 0.f, hi = std::max(2.f, dist / std::max(200.f, variedCruise(Type::Zircon, variation) * .5f) + variedRamp(Type::Zircon, variation) + 2.f);
@@ -462,7 +500,7 @@ inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variat
         const auto m = kalibrMotor(variation);
         float powered = 0.f;
         if (distance >= m.dCap) {
-            powered = m.tCap + (distance - m.dCap) / m.c;
+            powered = m.tCap + (distance - m.dCap) / std::max(1e-6f, m.c);
         } else if (distance > 0.f) {
             float lo = 0.f, hi = m.tCap;
             for (int i = 0; i < 28; ++i) {
@@ -484,20 +522,11 @@ inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variat
         // The final time-warp slope grows by at most this factor; reserve it
         // in the cruise cap instead of allowing descent to exceed that cap.
         cruiseSpeed /= 1.f + oreshnikDescentBias;
-    } else if (type == Type::Zircon) {
-        Vec3 previous{0.f, 0.f, 0.f};
-        for (unsigned i = 1; i <= 24; ++i) {
-            const float u = float(i) / 24.f;
-            const float lat = lateralOffset(type, horizontal, u, variation);
-            const Vec3 point = d*u + right * lat;
-            distance += magnitude(point - previous);
-            previous = point;
-        }
     } else {
         distance = float(arcCurveLength(type, d, right, horizontal, altitude, 1., variation));
     }
     const float ramp = variedRamp(type, variation), initial = variedInitial(type, variation);
-    const auto solveFlight = [ramp, initial](float dist, float speed) {
+    const auto solveFlight = [ramp, initial](float dist, float speed) noexcept {
         const float needed = dist / std::max(.001f, speed);
         float flight = needed + (1.f - initial) * ramp * .5f;
         if (flight < ramp) {
@@ -512,83 +541,97 @@ inline float duration(Type type, Vec3 start, Vec3 target, FlightVariation variat
     };
     float flight = solveFlight(distance, cruiseSpeed);
     if (type == Type::Oreshnik)
-        flight = flight < 1.2f ? (std::sqrt(1.f + 20.f * flight) - 1.f) * .5f : flight + .8f;
+        flight = flight < 1.2f ? (std::sqrt(1.f + 20.f * std::max(0.f, flight)) - 1.f) * .5f : flight + .8f;
     return std::max(p.minDuration, flight);
 }
-inline float ignitionFraction(float flightDuration, FlightVariation variation = {})
+[[nodiscard]] inline float ignitionFraction(float flightDuration, FlightVariation variation = {}) noexcept
 {
-    return std::min(kalibrLaunchDuration(variation) / std::max(.1f, flightDuration), .999999f);
+    const float safeDur = std::isfinite(flightDuration) ? std::max(.1f, flightDuration) : .1f;
+    return std::min(kalibrLaunchDuration(variation) / safeDur, .999999f);
 }
 // Weight of the linear target interpolation. During vertical ejection the
 // missile does not follow target movement. Arc altitude also depends on the
 // target's horizontal distance and has its own contribution to velocity.
-inline float trajectoryProgress(Type type, float t, float flightDuration, FlightVariation variation = {})
+[[nodiscard]] inline float trajectoryProgress(Type type, float t, float flightDuration, FlightVariation variation = {}) noexcept
 {
+    if (!std::isfinite(t) || !std::isfinite(flightDuration) || flightDuration <= 0.f) return 0.f;
     t = std::clamp(t, 0.f, 1.f);
-    if (flightDuration <= 0.f) return 0.f;
     const float ejectEnd = type == Type::Kalibr ? ignitionFraction(flightDuration, variation) : 0.f;
     if (t <= ejectEnd) return 0.f;
     const float poweredTime = flightDuration * (1.f-ejectEnd);
     const float elapsed = flightDuration * (t-ejectEnd);
     if (type == Type::Kalibr) {
-        return kalibrPoweredDistance(elapsed, variation) / kalibrPoweredDistance(poweredTime, variation);
+        const float totalDist = kalibrPoweredDistance(poweredTime, variation);
+        return totalDist > 1e-6f ? std::clamp(kalibrPoweredDistance(elapsed, variation) / totalDist, 0.f, 1.f) : 0.f;
     }
     if (type == Type::Zircon) {
         const float total = zirconTraveled(poweredTime, variation);
-        return total > .001f ? zirconTraveled(elapsed, variation) / total : 0.f;
+        return total > 1e-6f ? std::clamp(zirconTraveled(elapsed, variation) / total, 0.f, 1.f) : 0.f;
     }
     const float flightTime = type == Type::Oreshnik ? oreshnikPoweredTime(elapsed) : elapsed;
     const float totalTime = type == Type::Oreshnik ? oreshnikPoweredTime(poweredTime) : poweredTime;
-    return travelTime(flightTime, variedRamp(type, variation), variedInitial(type, variation)) /
-           travelTime(totalTime, variedRamp(type, variation), variedInitial(type, variation));
+    const float ramp = variedRamp(type, variation), init = variedInitial(type, variation);
+    const float totalTravel = travelTime(totalTime, ramp, init);
+    return totalTravel > 1e-6f ? std::clamp(travelTime(flightTime, ramp, init) / totalTravel, 0.f, 1.f) : 0.f;
 }
-inline float kalibrLaunchHeight(FlightVariation variation, float distance = 10000.f)
+[[nodiscard]] inline float kalibrLaunchHeight(FlightVariation variation, float distance = 10000.f) noexcept
 {
+    const float safeDist = std::isfinite(distance) ? distance : 10000.f;
     const float scale = std::isfinite(variation.arcScale) ? std::clamp(variation.arcScale, .3f, 1.65f) : 1.f;
-    const float u = std::clamp((distance - 100.f) / 350.f, 0.f, 1.f);
+    const float u = std::clamp((safeDist - 100.f) / 350.f, 0.f, 1.f);
     const float shortScale = .62f + .38f * (u * u * (3.f - 2.f * u));
     return kalibrEjectHeight * shortScale * (.75f + .50f * (scale - .3f) / 1.35f);
 }
-inline Vec3 kalibrEjectionVelocity(float fx, float fz, FlightVariation variation, float distance = 10000.f)
+[[nodiscard]] inline Vec3 kalibrEjectionVelocity(float fx, float fz, FlightVariation variation, float distance = 10000.f) noexcept
 {
+    const float safeFx = std::isfinite(fx) ? fx : 0.f;
+    const float safeFz = std::isfinite(fz) ? fz : 1.f;
+    const float safeDist = std::isfinite(distance) ? distance : 10000.f;
     const float side = (kalibrSample(variation.rampScale, .98f, 1.02f) - .5f) * 6.f;
     const float forward = (kalibrSample(variation.speedScale, .97f, 1.03f) - .5f) * 4.f;
     const float scale = std::isfinite(variation.arcScale) ? std::clamp(variation.arcScale, .3f, 1.65f) : 1.f;
     const float scaleFrac = (scale - .3f) / 1.35f;
-    const float u = std::clamp((distance - 100.f) / 350.f, 0.f, 1.f);
+    const float u = std::clamp((safeDist - 100.f) / 350.f, 0.f, 1.f);
     const float shortScale = .84f + .16f * (u * u * (3.f - 2.f * u));
     // Snappy real-time naval canister mortar exit (~30.4..33.6 m/s under 34 m/s^2 ballistic pull):
     // pops violently above the warship bridge roof (~16 m above VLS deck at ~1.05 s), sags cleanly
     // ~1.8 m under gravity during cold-gas pitch-over (~1.38 s total), then booster catches C2-smoothly.
     const float vy0 = (30.4f + 3.2f * scaleFrac) * shortScale;
-    return {fx*forward - fz*side, vy0, fz*forward + fx*side};
+    return {safeFx*forward - safeFz*side, vy0, safeFz*forward + safeFx*side};
 }
-inline float kalibrStarterThrottle(float age, FlightVariation variation = {})
+[[nodiscard]] inline float kalibrStarterThrottle(float age, FlightVariation variation = {}) noexcept
 {
+    if (!std::isfinite(age)) return 0.f;
     const float start = kalibrPivotStart(variation) - kalibrStarterLead;
-    const float u = std::clamp((age - start) / (kalibrStarterLead + kalibrPivotDuration(variation)), 0.f, 1.f);
+    const float span = std::max(1e-6f, kalibrStarterLead + kalibrPivotDuration(variation));
+    const float u = std::clamp((age - start) / span, 0.f, 1.f);
     return u*u*(3.f-2.f*u);
 }
-inline bool kalibrLaunchJetActive(float age, FlightVariation variation)
+[[nodiscard]] inline bool kalibrLaunchJetActive(float age, FlightVariation variation) noexcept
 {
-    const float u = (age - kalibrPivotStart(variation)) / kalibrPivotDuration(variation);
+    if (!std::isfinite(age)) return false;
+    const float u = (age - kalibrPivotStart(variation)) / std::max(1e-6f, kalibrPivotDuration(variation));
     if (variation.arcPattern % 2u != 0u)
         return (u > .02f && u < .24f) || (u > .38f && u < .62f) || (u > .76f && u < .98f);
     return u > .02f && u < .98f && (u < .40f || u > .60f);
 }
-inline bool kalibrLaunchJetBraking(float age, FlightVariation variation)
+[[nodiscard]] inline bool kalibrLaunchJetBraking(float age, FlightVariation variation) noexcept
 {
-    const float u = (age - kalibrPivotStart(variation)) / kalibrPivotDuration(variation);
+    if (!std::isfinite(age)) return false;
+    const float u = (age - kalibrPivotStart(variation)) / std::max(1e-6f, kalibrPivotDuration(variation));
     return u > (variation.arcPattern % 2u != 0u ? .70f : .50f);
 }
-inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDuration = 0.f, FlightVariation variation = {})
+[[nodiscard]] inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDuration = 0.f, FlightVariation variation = {}) noexcept
 {
+    if (!isFiniteVec3(start)) return {0.f, 0.f, 0.f};
+    if (!isFiniteVec3(target) || !std::isfinite(t)) return start;
     t = std::clamp(t, 0.f, 1.f);
     const auto d = target - start;
     const float distance = std::sqrt(d.x*d.x+d.z*d.z);
+    if (!std::isfinite(distance) || !std::isfinite(d.y)) return start;
     const Vec3 right = distance > .001f ? Vec3{-d.z / distance, 0.f, d.x / distance} : Vec3{1.f, 0.f, 0.f};
     const float altitude = arcAltitude(type, distance, variation);
-    const float total = flightDuration > 0.f ? flightDuration : duration(type, start, target, variation);
+    const float total = (std::isfinite(flightDuration) && flightDuration > 0.f) ? flightDuration : duration(type, start, target, variation);
     float travel = trajectoryProgress(type, t, total, variation);
     if (type == Type::Oreshnik) {
         constexpr float pi = 3.14159265358979323846f;
@@ -659,9 +702,9 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float fx = horizontal > .001f ? d.x / horizontal : 0.f;
     const float fz = horizontal > .001f ? d.z / horizontal : 1.f;
     const Vec3 ejectVelocity = kalibrEjectionVelocity(fx, fz, variation, horizontal);
-    const float ejectTime = kalibrEjectionDuration(variation);
+    const float ejectTime = std::max(1e-6f, kalibrEjectionDuration(variation));
     const float coastTime = kalibrCoastDuration(variation);
-    const float pivotTime = kalibrPivotDuration(variation);
+    const float pivotTime = std::max(1e-6f, kalibrPivotDuration(variation));
     const float pivotStart = kalibrPivotStart(variation);
     const float launchEnd = kalibrLaunchDuration(variation);
     const float mortarHeight = .5f * ejectVelocity.y * ejectTime;
@@ -676,7 +719,7 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
     const float diveSpan = variation.cluster
         ? std::min(.22f, 480.f / std::max(1.f, distance))
         : (.42f + .04f * float(variation.arcPattern % 3u));
-    const float dive = std::clamp((1.f-travel) / diveSpan, 0.f, 1.f);
+    const float dive = std::clamp((1.f-travel) / std::max(1e-6f, diveSpan), 0.f, 1.f);
     const float smoothLift = lift*lift*(3.f-2.f*lift);
     const float smoothDive = dive*dive*(3.f-2.f*dive);
     const Vec3 ejected = start + Vec3{ejectVelocity.x * ejectTime, mortarHeight,
@@ -713,31 +756,35 @@ inline Vec3 position(Type type, Vec3 start, Vec3 target, float t, float flightDu
 
 // The body rotates independently while ejection momentum carries its centre.
 // Flight and collision continue to use position().
-inline Vec3 kalibrLaunchAxis(Vec3 start, Vec3 target, float elapsed, FlightVariation variation = {})
+[[nodiscard]] inline Vec3 kalibrLaunchAxis(Vec3 start, Vec3 target, float elapsed, FlightVariation variation = {}) noexcept
 {
+    if (!isFiniteVec3(start) || !isFiniteVec3(target) || !std::isfinite(elapsed)) return {0.f, 1.f, 0.f};
     const Vec3 d = target - start;
     const float horizontal = std::sqrt(d.x*d.x + d.z*d.z);
+    if (!std::isfinite(horizontal)) return {0.f, 1.f, 0.f};
     const float fx = horizontal > .001f ? d.x / horizontal : 0.f;
     const float fz = horizontal > .001f ? d.z / horizontal : 1.f;
-    const float u = std::clamp((elapsed - kalibrPivotStart(variation)) /
-                               kalibrPivotDuration(variation), 0.f, 1.f);
+    const float pivotDur = std::max(1e-6f, kalibrPivotDuration(variation));
+    const float u = std::clamp((elapsed - kalibrPivotStart(variation)) / pivotDur, 0.f, 1.f);
     const float smooth = u*u*(3.f-2.f*u);
     const float angle = smooth * 1.57079632679f;
     const Vec3 launch = kalibrEjectionVelocity(fx, fz, variation, horizontal);
-    const Vec3 initial = launch * (1.f / magnitude(launch));
+    const float launchLen = magnitude(launch);
+    const Vec3 initial = (std::isfinite(launchLen) && launchLen > 1e-6f) ? launch * (1.f / launchLen) : Vec3{0.f, 1.f, 0.f};
     const Vec3 axis = initial * std::cos(angle) + Vec3{fx,0.f,fz} * std::sin(angle);
-    return axis * (1.f / magnitude(axis));
+    const float axisLen = magnitude(axis);
+    return (std::isfinite(axisLen) && axisLen > 1e-6f) ? axis * (1.f / axisLen) : initial;
 }
 
 // Length is along +z. Ring radius and fin positions are model-relative;
 // renderer transforms these triangles into the missile's live orientation.
 struct Vertex { Vec3 position; uint32_t color; };
-constexpr std::array<uint32_t, 12> materialShades(uint32_t color)
+[[nodiscard]] constexpr std::array<uint32_t, 12> materialShades(uint32_t color) noexcept
 {
     constexpr std::array<unsigned, 12> light{230, 248, 255, 247, 224, 195, 170, 155, 162, 181, 202, 220};
     std::array<uint32_t, 12> shades{};
     for (unsigned i = 0; i < shades.size(); ++i) {
-        const auto channel = [&](unsigned shift) { return (((color >> shift) & 255u) * light[i] / 255u) << shift; };
+        const auto channel = [&](unsigned shift) noexcept { return (((color >> shift) & 255u) * light[i] / 255u) << shift; };
         shades[i] = 0xff000000u | channel(16) | channel(8) | channel(0);
     }
     return shades;
@@ -751,7 +798,7 @@ struct MassSpec
     float stage1FuelKg;
 };
 
-inline MassSpec massSpec(Type type)
+[[nodiscard]] constexpr MassSpec massSpec(Type type) noexcept
 {
     switch (type) {
     // Oreshnik is a 2-stage IRBM: Stage 1 (3700 kg shell + 6400 kg propellant) lifts the stack
@@ -765,8 +812,9 @@ inline MassSpec massSpec(Type type)
     }
 }
 
-inline float oreshnikStageSeparationAge(float duration, FlightVariation variation = {})
+[[nodiscard]] inline float oreshnikStageSeparationAge(float duration, FlightVariation variation = {}) noexcept
 {
+    if (!std::isfinite(duration) || duration <= 0.f) return 1.8f;
     const float ramp = variedRamp(Type::Oreshnik, variation);
     const float sepVar = variation.approachSeed
         ? (.78f + .44f * variationBit(variation.approachSeed, 7u))
@@ -775,29 +823,29 @@ inline float oreshnikStageSeparationAge(float duration, FlightVariation variatio
     return std::clamp(target, 1.8f, std::max(1.8f, duration * .56f));
 }
 
-inline float oreshnikStage2NozzleZ() { return 4.2f; }
-inline float oreshnikStage2CoastDuration() { return .55f; }
-inline float oreshnikStage2RampDuration() { return .65f; }
-inline float oreshnikStage2Throttle(float sinceSeparation)
+[[nodiscard]] constexpr float oreshnikStage2NozzleZ() noexcept { return 4.2f; }
+[[nodiscard]] constexpr float oreshnikStage2CoastDuration() noexcept { return .55f; }
+[[nodiscard]] constexpr float oreshnikStage2RampDuration() noexcept { return .65f; }
+[[nodiscard]] inline float oreshnikStage2Throttle(float sinceSeparation) noexcept
 {
     if (!std::isfinite(sinceSeparation) || sinceSeparation < oreshnikStage2CoastDuration()) return 0.f;
     const float u = std::clamp((sinceSeparation - oreshnikStage2CoastDuration()) / oreshnikStage2RampDuration(), 0.f, 1.f);
     return u * u * (3.f - 2.f * u);
 }
 
-inline float noseTip(Type type)
+[[nodiscard]] constexpr float noseTip(Type type) noexcept
 {
     return type == Type::Oreshnik ? 15.f : type == Type::Zircon ? 6.8f : type == Type::Shtorm ? 6.f : type == Type::Kalibr ? 4.5f : type == Type::Patriot ? 4.6f : type == Type::Pantsir ? 3.6f : 5.3f;
 }
-inline float tailTip(Type type)
+[[nodiscard]] constexpr float tailTip(Type type) noexcept
 {
     return type == Type::Shtorm ? -6.f : type == Type::Zircon ? -4.6f : type == Type::Kalibr ? -4.f : type == Type::Patriot ? -3.8f : type == Type::Pantsir ? -2.8f : -5.f;
 }
-inline float bodyRadius(Type type)
+[[nodiscard]] constexpr float bodyRadius(Type type) noexcept
 {
     return type == Type::Oreshnik ? 1.55f : type == Type::Shtorm ? 1.05f : type == Type::Zircon ? .44f : type == Type::Kalibr ? .6f : type == Type::Patriot ? .52f : type == Type::Pantsir ? .38f : .72f;
 }
-inline float outerRadius(Type type)
+[[nodiscard]] constexpr float outerRadius(Type type) noexcept
 {
     return type == Type::Oreshnik ? bodyRadius(type) : type == Type::Shtorm ? 1.85f : type == Type::Zircon ? .95f : type == Type::Kalibr ? 1.65f : type == Type::Patriot ? .85f : type == Type::Pantsir ? .65f : 1.25f;
 }
@@ -1017,9 +1065,9 @@ template<class Emit> inline void oreshnikStage2Geometry(Emit emit)
 }
 
 inline void applyWaterRicochetWear(Vertex &v, Type type, bool oreshnikUpperStage,
-                                   uint32_t dentHits, uint32_t shotSeed)
+                                   uint32_t dentHits, uint32_t shotSeed) noexcept
 {
-    if (dentHits == 0u) return;
+    if (dentHits == 0u || !isFiniteVec3(v.position)) return;
     const uint32_t hits = std::min(3u, dentHits);
     const float zNose = noseTip(type);
     const float zTail = oreshnikUpperStage ? oreshnikStage2NozzleZ() : tailTip(type);

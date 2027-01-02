@@ -19,11 +19,12 @@ namespace batch_detail
 struct Ref { size_t body; bool interceptor; detail::Box box; };
 struct Candidate { Contact contact; size_t interceptor, missile; bool detonation = false, physical = false; };
 
-inline bool bodyBounds(const Body &body, detail::Box &out)
+[[nodiscard]] inline bool bodyBounds(const Body &body, detail::Box &out) noexcept
 {
+    if (!std::isfinite(body.radius) || body.radius < 0. || std::isnan(body.expires)) return false;
     bool present=false;
     for (const auto &s:body.segments) {
-        if (s.start>=body.expires) continue;
+        if (!detail::validSegment(s) || s.start>=body.expires) continue;
         auto box=detail::bounds(s,body.radius);
         if (!present) { out=box; present=true; }
         else for (int axis=0;axis<3;++axis) {
@@ -40,8 +41,8 @@ inline bool bodyBounds(const Body &body, detail::Box &out)
 // bodies and contacting pairs; there are no fixed capacities. Dense overlaps
 // can still require quadratic work and memory. No body state is modified.
 template<class Hostile>
-std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
-                                const std::vector<Body> &missiles, Hostile hostile)
+[[nodiscard]] std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
+                                              const std::vector<Body> &missiles, Hostile hostile)
 {
     std::vector<batch_detail::Ref> refs;
     auto append=[&](const Body &body,size_t index,bool interceptor) {
@@ -74,8 +75,12 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
             double physicalBest=std::numeric_limits<double>::infinity();
             Vec3 position{};
             Vec3 physicalPosition{};
+            const double sensorStart = std::isfinite(interceptors[ir.body].sensorStart)
+                ? interceptors[ir.body].sensorStart : 0.;
             for (const auto &a:ib.segments) for (const auto &b:mb.segments) {
-                if (interceptors[ir.body].physicalRadius > 0. && mb.physicalRadius > 0.) {
+                if (!detail::validSegment(a) || !detail::validSegment(b)) continue;
+                if (std::isfinite(interceptors[ir.body].physicalRadius) && interceptors[ir.body].physicalRadius > 0. &&
+                    std::isfinite(mb.physicalRadius) && mb.physicalRadius > 0.) {
                     const Body physicalInterceptor{ib.id,ib.owner,ib.order,interceptors[ir.body].physicalRadius,ib.expires,{}};
                     const Body physicalMissile{mb.id,mb.owner,mb.order,mb.physicalRadius,mb.expires,{}};
                     double time;
@@ -84,7 +89,7 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
                     }
                 }
                 if (std::isfinite(interceptors[ir.body].pendingDetonation)) continue;
-                const double start=std::max(a.start,interceptors[ir.body].sensorStart);
+                const double start=std::max(a.start,sensorStart);
                 if (start>=a.end || std::max(start,b.start)>=best) continue;
                 const Segment armed{start,a.end,detail::at(a,start),a.to};
                 double time;
@@ -104,11 +109,14 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
     const size_t noMissile = std::numeric_limits<size_t>::max();
     for (size_t i=0;i<interceptors.size();++i) {
         const auto &it=interceptors[i];
-        const double detonation = std::min(it.pendingDetonation,
-            it.detonateOnExpiry ? it.body.expires : std::numeric_limits<double>::infinity());
+        const double pending = std::isnan(it.pendingDetonation)
+            ? std::numeric_limits<double>::infinity() : it.pendingDetonation;
+        const double expiry = (it.detonateOnExpiry && !std::isnan(it.body.expires))
+            ? it.body.expires : std::numeric_limits<double>::infinity();
+        const double detonation = std::min(pending, expiry);
         if (!std::isfinite(detonation)) continue;
         for (const auto &s:it.body.segments) {
-            if (detonation < s.start || detonation > s.end) continue;
+            if (!detail::validSegment(s) || detonation < s.start || detonation > s.end) continue;
             candidates.push_back({{detonation,it.body.id,0,it.body.order,0,
                                    detail::at(s,detonation)},i,noMissile,true});
             break;
@@ -127,21 +135,20 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
         if (used[c.interceptor] || (c.missile != noMissile && dead[c.missile])) continue;
         if (!c.detonation && c.missile==noMissile) continue;
         const auto &selected=interceptors[c.interceptor];
-        if (!c.detonation && !c.physical && selected.fuseDelay > 0.) {
-            used[c.interceptor]=1;
+        if (!c.detonation && !c.physical && std::isfinite(selected.fuseDelay) && selected.fuseDelay > 0.) {
             result.push_back({c.contact,{},true});
             const double due=std::min(c.contact.time+selected.fuseDelay, selected.body.expires);
-            for (const auto &s:selected.body.segments) {
-                if (due < s.start || due > s.end) continue;
-                batch_detail::Candidate next{{due,selected.body.id,0,selected.body.order,0,detail::at(s,due)},c.interceptor,noMissile,true};
-                candidates.insert(std::upper_bound(candidates.begin()+cursor+1,candidates.end(),next,earlier),next);
-                used[c.interceptor]=0;
-                break;
+            if (std::isfinite(due)) {
+                for (const auto &s:selected.body.segments) {
+                    if (!detail::validSegment(s) || due < s.start || due > s.end) continue;
+                    batch_detail::Candidate next{{due,selected.body.id,0,selected.body.order,0,detail::at(s,due)},c.interceptor,noMissile,true};
+                    candidates.insert(std::upper_bound(candidates.begin()+static_cast<std::ptrdiff_t>(cursor+1),candidates.end(),next,earlier),next);
+                    break;
+                }
             }
             // Even when detonation is in a later frame, a physical impact in
-            // this frame must remain eligible.
-            used[c.interceptor]=0;
-            // Suppress any additional contact candidates after this trigger.
+            // this frame must remain eligible, so keep used[c.interceptor] == 0.
+            // Suppress any additional non-physical proximity candidates after this trigger.
             for (size_t k=cursor+1;k<candidates.size();++k)
                 if (candidates[k].interceptor==c.interceptor && !candidates[k].detonation && !candidates[k].physical)
                     candidates[k].missile=noMissile;
@@ -151,10 +158,10 @@ std::vector<BatchEvent> resolve(const std::vector<Interceptor> &interceptors,
         std::vector<std::pair<std::pair<uint64_t,uint64_t>,size_t>> hits;
         for (size_t i=0;i<missiles.size();++i) {
             const auto &m=missiles[i];
-            if (dead[i] || c.contact.time>=m.expires || !hostile(selected.body.owner,m.owner)) continue;
+            if (dead[i] || std::isnan(m.expires) || c.contact.time>=m.expires || !hostile(selected.body.owner,m.owner)) continue;
             bool hit=!c.detonation && c.missile != noMissile && i==c.missile;
             if (!hit) for (const auto &s:m.segments) {
-                if (c.contact.time<s.start || c.contact.time>s.end) continue;
+                if (!detail::validSegment(s) || c.contact.time<s.start || c.contact.time>s.end) continue;
                 hit=detail::inSplash(c.contact.position,detail::at(s,c.contact.time),selected.splashRadius+m.radius);
                 break;
             }
