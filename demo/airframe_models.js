@@ -11,8 +11,8 @@ import {
   bodyRadius,
   outerRadius,
   clamp,
-} from './missile_math.js?v=27';
-import { patriotVisualSpec } from './patriot_sim.js?v=26';
+} from './missile_math.js?v=28';
+import { patriotVisualSpec } from './patriot_sim.js?v=28';
 
 // ============================================================================
 // Deterministic Hash & Value Noise Helpers (Zero Math.random)
@@ -1610,6 +1610,576 @@ export function createClusterSubmunitionPool(count = 16, scale = 1.6) {
 }
 
 // ============================================================================
+// Shared Pre-Allocated Battle-Damage VFX Rig (Zero Runtime Allocations!)
+// Scorch crater decal + flickering flame tongues + rising dark oil-smoke column
+// ============================================================================
+function normalizeMoodKey(mood) {
+  if (typeof mood === 'string') {
+    const k = mood.toLowerCase();
+    if (k === 'dusk' || k === 'night') return k;
+    return 'day';
+  }
+  if (mood && typeof mood === 'object') {
+    if (mood.nightFactor >= 0.5) return 'night';
+    if (mood.duskFactor >= 0.5) return 'dusk';
+    if (typeof mood.name === 'string') return normalizeMoodKey(mood.name);
+  }
+  return 'day';
+}
+
+function createBattleDamageVfxRig(opts = {}) {
+  const scorchW = opts.scorchW || 22.0;
+  const scorchD = opts.scorchD || 52.0;
+  const scorchY = opts.scorchY !== undefined ? opts.scorchY : 5.74;
+  const fireCount = opts.fireCount || 20;
+  const smokeCount = opts.smokeCount || 42;
+  const maxSmokeHeight = opts.maxSmokeHeight || 78.0;
+  const baseSmokeRadius = opts.baseSmokeRadius || 3.4;
+  const fireScale = opts.fireScale || 1.0;
+  const lightDist = opts.lightDist || 145.0;
+  const lightGain = opts.lightGain || 240.0;
+
+  const group = new THREE.Group();
+  group.name = opts.name || 'battle_damage_vfx';
+  const disposables = [];
+  const track = (x) => {
+    disposables.push(x);
+    return x;
+  };
+
+  // 1. Procedural Charcoal Blast Scorch + Glowing Ember Fissures Decal
+  const scorchUniforms = {
+    uTime: { value: 0.0 },
+    uScorchAlpha: { value: 0.0 },
+    uEmberGlow: { value: 0.0 },
+    uScorchCenter: { value: new THREE.Vector2(0.0, 0.0) },
+    uScorchRadius: { value: 0.42 },
+  };
+  const scorchGeo = track(new THREE.PlaneGeometry(scorchW, scorchD, 1, 1));
+  scorchGeo.rotateX(-Math.PI * 0.5);
+  const scorchMat = track(new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    uniforms: scorchUniforms,
+    vertexShader: /* glsl */ `
+      out vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      in vec2 vUv;
+      out vec4 fragColor;
+
+      uniform float uTime;
+      uniform float uScorchAlpha;
+      uniform float uEmberGlow;
+      uniform vec2 uScorchCenter;
+      uniform float uScorchRadius;
+
+      float scHash(vec2 p) {
+        uvec2 q = uvec2(ivec2(floor(p))) * uvec2(1597334677u, 3812015801u);
+        q = (q ^ q.yx) * uvec2(1597334677u, 3812015801u);
+        q ^= q >> 15u;
+        return float(q.x & 0x00ffffffu) * (1.0 / 16777216.0);
+      }
+
+      float scNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(scHash(i), scHash(i + vec2(1.0, 0.0)), u.x),
+          mix(scHash(i + vec2(0.0, 1.0)), scHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float scFbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        for (int i = 0; i < 4; ++i) {
+          v += a * scNoise(p);
+          p = p * 2.08 + vec2(3.7, -2.1);
+          a *= 0.48;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 rel = (vUv - 0.5) * 2.0 - uScorchCenter;
+        float n1 = scFbm(vUv * 8.5 + vec2(1.3, 4.1));
+        float n2 = scFbm(vUv * 22.0 - vec2(5.2, 2.7));
+        float r = length(rel) / max(uScorchRadius, 0.12);
+        float warpedR = r + (n1 - 0.5) * 0.42;
+
+        float sootMask = smoothstep(1.35, 0.15, warpedR) * uScorchAlpha;
+        float coreMask = smoothstep(0.75, 0.06, warpedR) * uScorchAlpha;
+        float edgeFade = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x)
+                       * smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+        float alpha = clamp(sootMask * edgeFade * 0.92, 0.0, 0.94);
+
+        // Charcoal soot surface + smoldering orange-crimson deck fissures
+        vec3 charcoal = mix(vec3(0.022, 0.024, 0.028), vec3(0.008, 0.009, 0.011), coreMask);
+        float crack = smoothstep(0.64, 0.88, n2) * smoothstep(0.68, 0.05, warpedR);
+        float pulse = 0.72 + 0.28 * sin(uTime * 3.8 + n1 * 9.0);
+        vec3 ember = vec3(2.45, 0.62, 0.08) * crack * pulse * uEmberGlow;
+        vec3 col = charcoal + ember;
+        fragColor = vec4(col, alpha);
+      }
+    `,
+  }));
+  const scorchMesh = new THREE.Mesh(scorchGeo, scorchMat);
+  scorchMesh.position.y = scorchY;
+  scorchMesh.visible = false;
+  scorchMesh.renderOrder = 2;
+  group.add(scorchMesh);
+
+  // 2. Pre-Allocated Flickering Orange-Amber Deck Fire Tongues (1 InstancedMesh Draw Call)
+  const fireGeo = track(new THREE.PlaneGeometry(1.0, 1.0, 1, 1));
+  const fireAnchors = new Float32Array(fireCount * 4);
+  const fireMeta = new Float32Array(fireCount * 4);
+  const fireAnchorAttr = new THREE.InstancedBufferAttribute(fireAnchors, 4);
+  const fireMetaAttr = new THREE.InstancedBufferAttribute(fireMeta, 4);
+  fireGeo.setAttribute('aAnchor', fireAnchorAttr);
+  fireGeo.setAttribute('aMeta', fireMetaAttr);
+
+  const fireUniforms = {
+    uTime: { value: 0.0 },
+    uFireIntensity: { value: 0.0 },
+    uMoodNight: { value: 0.0 },
+  };
+  const fireMat = track(new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: fireUniforms,
+    vertexShader: /* glsl */ `
+      in vec4 aAnchor;
+      in vec4 aMeta;
+      uniform float uTime;
+      uniform float uFireIntensity;
+      out vec2 vUv;
+      out float vPhase;
+      out float vGain;
+
+      void main() {
+        vUv = uv;
+        vPhase = aMeta.x;
+        float flick = 0.78 + 0.22 * sin(uTime * (5.2 + aMeta.y * 3.4) + aMeta.x * 19.0)
+                    * cos(uTime * (2.9 + aMeta.y * 2.1) - aMeta.x * 7.3);
+        vGain = aMeta.w * uFireIntensity * flick;
+
+        vec3 worldBase = (modelMatrix * vec4(aAnchor.xyz, 1.0)).xyz;
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 billUp = normalize(mix(vec3(0.0, 1.0, 0.0), camUp, 0.42));
+
+        float wSize = aAnchor.w * (0.85 + 0.30 * flick) * (0.55 + 0.45 * clamp(uFireIntensity, 0.0, 1.4));
+        float hSize = wSize * aMeta.z * (0.88 + 0.28 * flick);
+        float sway = sin(uTime * 4.4 + aMeta.x * 13.0) * 0.14 * wSize * uv.y;
+
+        vec3 wp = worldBase
+          + camRight * (position.x * wSize + sway)
+          + billUp * ((position.y + 0.5) * hSize);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      in vec2 vUv;
+      in float vPhase;
+      in float vGain;
+      out vec4 fragColor;
+
+      uniform float uTime;
+      uniform float uMoodNight;
+
+      float fHash(vec2 p) {
+        uvec2 q = uvec2(ivec2(floor(p))) * uvec2(1597334677u, 3812015801u);
+        q = (q ^ q.yx) * uvec2(1597334677u, 3812015801u);
+        q ^= q >> 15u;
+        return float(q.x & 0x00ffffffu) * (1.0 / 16777216.0);
+      }
+
+      float fNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(fHash(i), fHash(i + vec2(1.0, 0.0)), u.x),
+          mix(fHash(i + vec2(0.0, 1.0)), fHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float fFbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        for (int i = 0; i < 4; ++i) {
+          v += a * fNoise(p);
+          p = p * 2.04 + vec2(1.9, -3.1);
+          a *= 0.48;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 p = vec2((vUv.x - 0.5) * 2.0, vUv.y);
+        float flow = uTime * 3.1 + vPhase * 17.0;
+        float turb = fFbm(vec2(p.x * 2.4 + vPhase * 5.0, p.y * 3.2 - flow));
+        float turb2 = fFbm(vec2(p.x * 5.0 - vPhase * 3.0, p.y * 6.0 - flow * 1.65));
+
+        // Narrowing flame tongue silhouette with licking tips & smooth zero-cliff radial fade
+        float widthEnv = mix(0.68, 0.14, smoothstep(0.05, 0.96, p.y));
+        float xWarp = p.x + (turb - 0.5) * 0.58 * smoothstep(0.05, 0.95, p.y);
+        float horiz = exp(-(xWarp * xWarp) / max(widthEnv * widthEnv, 0.02));
+        float vert = smoothstep(0.0, 0.14, p.y) * pow(max(1.0 - p.y, 0.0), 1.35);
+        float tongue = horiz * vert * smoothstep(0.24, 0.78, turb * 0.65 + turb2 * 0.45 + (1.0 - p.y) * 0.35);
+        float edgeWindow = smoothstep(1.0, 0.12, length(vec2(p.x, (p.y - 0.42) * 1.4)));
+        float energy = clamp(tongue * edgeWindow * 1.45, 0.0, 1.0);
+
+        // Blackbody incandescent core -> rich orange-amber body -> deep ember crimson tips
+        vec3 crimson = vec3(1.15, 0.16, 0.02);
+        vec3 amber   = vec3(2.85, 0.96, 0.14);
+        vec3 hotCore = vec3(4.20, 2.75, 1.25);
+        float coreMask = smoothstep(0.32, 0.88, energy * (1.05 - p.y * 0.65));
+        vec3 col = mix(crimson, amber, smoothstep(0.08, 0.55, energy));
+        col = mix(col, hotCore, coreMask);
+
+        float boost = 1.0 + uMoodNight * 0.35;
+        vec3 outRgb = col * energy * vGain * boost;
+        fragColor = vec4(outRgb, clamp(energy * vGain, 0.0, 1.0));
+      }
+    `,
+  }));
+  const fireMesh = new THREE.InstancedMesh(fireGeo, fireMat, fireCount);
+  fireMesh.name = `${group.name}_fires`;
+  fireMesh.frustumCulled = false;
+  fireMesh.visible = false;
+  fireMesh.renderOrder = 6;
+  const identMat = new THREE.Matrix4();
+  for (let i = 0; i < fireCount; ++i) {
+    fireMesh.setMatrixAt(i, identMat);
+  }
+  fireMesh.instanceMatrix.needsUpdate = true;
+  group.add(fireMesh);
+
+  // 3. Pre-Allocated Rising Dark Oil-Smoke Column (1 InstancedMesh Draw Call)
+  const smokeGeo = track(new THREE.PlaneGeometry(1.0, 1.0, 1, 1));
+  const smokeAnchors = new Float32Array(smokeCount * 4);
+  const smokeMeta = new Float32Array(smokeCount * 4);
+  const smokeAnchorAttr = new THREE.InstancedBufferAttribute(smokeAnchors, 4);
+  const smokeMetaAttr = new THREE.InstancedBufferAttribute(smokeMeta, 4);
+  smokeGeo.setAttribute('aAnchor', smokeAnchorAttr);
+  smokeGeo.setAttribute('aMeta', smokeMetaAttr);
+
+  const smokeUniforms = {
+    uTime: { value: 0.0 },
+    uDamageAge: { value: 0.0 },
+    uSmokeIntensity: { value: 0.0 },
+    uWindXZ: { value: new THREE.Vector2(9.2, -5.4) },
+    uMoodDusk: { value: 0.0 },
+    uMoodNight: { value: 0.0 },
+  };
+  const smokeMat = track(new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: smokeUniforms,
+    vertexShader: /* glsl */ `
+      in vec4 aAnchor;
+      in vec4 aMeta;
+      uniform float uTime;
+      uniform float uDamageAge;
+      uniform float uSmokeIntensity;
+      uniform vec2 uWindXZ;
+      out vec2 vUv;
+      out float vRiseFrac;
+      out float vFade;
+      out float vSeed;
+
+      void main() {
+        vUv = uv;
+        vSeed = aMeta.x;
+        float period = max(aMeta.y, 4.0);
+        float maxH = aMeta.z;
+        float spread = aMeta.w;
+
+        // Progressive thick billowing smoke column from t=0 after impact (continuous dense plume!)
+        float stagger = aMeta.x * 2.2;
+        float activeAge = max(uDamageAge - stagger, 0.0);
+        float aliveMask = smoothstep(0.0, 0.35, activeAge);
+        float cycle = fract(activeAge / period);
+        float riseFrac = clamp(cycle, 0.0, 1.0);
+        vRiseFrac = riseFrac;
+
+        // Buoyant rise slows smoothly aloft while wind bends plume downwind
+        float riseY = maxH * pow(riseFrac, 0.80);
+        float windLag = pow(riseFrac, 1.32) * period * 0.42;
+        vec2 driftXZ = uWindXZ * windLag;
+
+        float swirlAng = uTime * 0.65 + aMeta.x * 25.0 + riseFrac * 4.2;
+        vec2 swirlXZ = vec2(cos(swirlAng), sin(swirlAng)) * (spread * (0.28 + 1.35 * riseFrac));
+
+        vec3 worldBase = (modelMatrix * vec4(aAnchor.xyz, 1.0)).xyz;
+        vec3 puffCenter = worldBase + vec3(driftXZ.x + swirlXZ.x, riseY, driftXZ.y + swirlXZ.y);
+
+        float rad = aAnchor.w * (0.95 + 3.85 * pow(riseFrac, 0.76));
+        float rotA = aMeta.x * 6.28318 + riseFrac * (aMeta.x > 0.5 ? 1.4 : -1.4);
+        float cR = cos(rotA);
+        float sR = sin(rotA);
+        vec2 rotP = vec2(position.x * cR - position.y * sR, position.x * sR + position.y * cR);
+
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = puffCenter + (camRight * rotP.x + camUp * rotP.y) * rad;
+
+        float birthFade = smoothstep(0.0, 0.12, riseFrac);
+        float deathFade = pow(max(1.0 - riseFrac, 0.0), 1.45);
+        vFade = aliveMask * birthFade * deathFade * clamp(uSmokeIntensity, 0.0, 1.25);
+
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      in vec2 vUv;
+      in float vRiseFrac;
+      in float vFade;
+      in float vSeed;
+      out vec4 fragColor;
+
+      uniform float uTime;
+      uniform float uSmokeIntensity;
+      uniform float uMoodDusk;
+      uniform float uMoodNight;
+
+      float smHash(vec2 p) {
+        uvec2 q = uvec2(ivec2(floor(p))) * uvec2(1597334677u, 3812015801u);
+        q = (q ^ q.yx) * uvec2(1597334677u, 3812015801u);
+        q ^= q >> 15u;
+        return float(q.x & 0x00ffffffu) * (1.0 / 16777216.0);
+      }
+
+      float smNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(smHash(i), smHash(i + vec2(1.0, 0.0)), u.x),
+          mix(smHash(i + vec2(0.0, 1.0)), smHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float smFbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        for (int i = 0; i < 4; ++i) {
+          v += a * smNoise(p);
+          p = p * 2.06 + vec2(2.3, -4.1);
+          a *= 0.48;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float radial = smoothstep(1.0, 0.14, r);
+        float billow = smFbm(p * 2.1 + vec2(vSeed * 13.7, -uTime * 0.28 + vRiseFrac * 2.4));
+        float detail = smFbm(p * 4.5 + vec2(-vSeed * 7.1, uTime * 0.18));
+        float density = radial * smoothstep(0.18, 0.80, billow * 0.68 + detail * 0.32 + (1.0 - r) * 0.28);
+        float alpha = clamp(density * vFade * 0.84, 0.0, 0.90);
+
+        // Thick black-charcoal diesel oil-smoke with sunlit/dusk rim + fire underglow at base
+        vec3 sootCore = vec3(0.014, 0.016, 0.020);
+        vec3 dayLit   = vec3(0.072, 0.082, 0.098);
+        vec3 duskLit  = vec3(0.155, 0.076, 0.044);
+        vec3 nightLit = vec3(0.024, 0.032, 0.048);
+        vec3 rimTint = mix(dayLit, duskLit, uMoodDusk);
+        rimTint = mix(rimTint, nightLit, uMoodNight);
+
+        float topRim = smoothstep(-0.35, 0.75, p.y * 0.75 + p.x * 0.45) * (0.35 + 0.65 * billow);
+        vec3 col = mix(sootCore, rimTint, clamp(topRim * 0.82, 0.0, 1.0));
+
+        // Fiery orange-amber underglow illuminating base of smoke column directly above flames
+        float baseGlow = pow(max(1.0 - vRiseFrac * 2.4, 0.0), 1.65)
+                       * smoothstep(0.65, -0.55, p.y)
+                       * (0.55 + 0.45 * billow)
+                       * clamp(uSmokeIntensity, 0.0, 1.2);
+        col += vec3(1.85, 0.52, 0.08) * baseGlow * (0.65 + 0.85 * uMoodNight + 0.35 * uMoodDusk);
+
+        fragColor = vec4(col, alpha);
+      }
+    `,
+  }));
+  const smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, smokeCount);
+  smokeMesh.name = `${group.name}_oil_smoke`;
+  smokeMesh.frustumCulled = false;
+  smokeMesh.visible = false;
+  smokeMesh.renderOrder = 5;
+  for (let i = 0; i < smokeCount; ++i) {
+    smokeMesh.setMatrixAt(i, identMat);
+  }
+  smokeMesh.instanceMatrix.needsUpdate = true;
+  group.add(smokeMesh);
+
+  // 4. Flickering Warm Fire PointLight
+  const fireLight = new THREE.PointLight(0xff6b1c, 0, lightDist, 1.48);
+  fireLight.position.set(0, scorchY + 3.2, 0);
+  group.add(fireLight);
+
+  let active = false;
+  let fireIntensity = 0.0;
+  let damageAge = 0.0;
+  let moodDusk = 0.0;
+  let moodNight = 0.0;
+  let anchorSeed = 1;
+
+  const populateClusters = (cx, cz, spreadX, spreadZ, seed, intensity) => {
+    anchorSeed = seed >>> 0;
+    const baseY = scorchY + 0.15;
+    // 4 distributed fire clusters centered near impact zone
+    const clusterOffsets = [
+      [0.0, 0.0],
+      [-spreadX * 0.55, spreadZ * 0.48],
+      [spreadX * 0.52, -spreadZ * 0.44],
+      [-spreadX * 0.28, -spreadZ * 0.72],
+    ];
+    for (let i = 0; i < fireCount; ++i) {
+      const c = clusterOffsets[i % clusterOffsets.length];
+      const rx = (hash01(anchorSeed, i * 17 + 3) - 0.5) * spreadX * 0.82;
+      const rz = (hash01(anchorSeed, i * 17 + 7) - 0.5) * spreadZ * 0.82;
+      const fx = clamp(cx + c[0] + rx, -scorchW * 0.42, scorchW * 0.42);
+      const fz = clamp(cz + c[1] + rz, -scorchD * 0.42, scorchD * 0.42);
+      const sz = (2.6 + 2.4 * hash01(anchorSeed, i * 17 + 11)) * fireScale * (0.75 + 0.35 * intensity);
+      fireAnchors[i * 4] = fx;
+      fireAnchors[i * 4 + 1] = baseY;
+      fireAnchors[i * 4 + 2] = fz;
+      fireAnchors[i * 4 + 3] = sz;
+
+      fireMeta[i * 4] = hash01(anchorSeed, i * 17 + 13);
+      fireMeta[i * 4 + 1] = 0.6 + 0.9 * hash01(anchorSeed, i * 17 + 19);
+      fireMeta[i * 4 + 2] = 1.45 + 0.75 * hash01(anchorSeed, i * 17 + 23);
+      fireMeta[i * 4 + 3] = 0.65 + 0.55 * hash01(anchorSeed, i * 17 + 29);
+    }
+    fireAnchorAttr.needsUpdate = true;
+    fireMetaAttr.needsUpdate = true;
+
+    for (let i = 0; i < smokeCount; ++i) {
+      const c = clusterOffsets[i % clusterOffsets.length];
+      const rx = (hash01(anchorSeed + 99, i * 19 + 5) - 0.5) * spreadX * 0.70;
+      const rz = (hash01(anchorSeed + 99, i * 19 + 9) - 0.5) * spreadZ * 0.70;
+      const sx = clamp(cx + c[0] * 0.8 + rx, -scorchW * 0.40, scorchW * 0.40);
+      const sz = clamp(cz + c[1] * 0.8 + rz, -scorchD * 0.40, scorchD * 0.40);
+      smokeAnchors[i * 4] = sx;
+      smokeAnchors[i * 4 + 1] = baseY + 1.2;
+      smokeAnchors[i * 4 + 2] = sz;
+      smokeAnchors[i * 4 + 3] = baseSmokeRadius * (0.78 + 0.52 * hash01(anchorSeed + 99, i * 19 + 13));
+
+      smokeMeta[i * 4] = i / smokeCount + hash01(anchorSeed + 99, i * 19 + 17) * (0.6 / smokeCount);
+      smokeMeta[i * 4 + 1] = 6.2 + 4.4 * hash01(anchorSeed + 99, i * 19 + 23);
+      smokeMeta[i * 4 + 2] = maxSmokeHeight * (0.74 + 0.36 * hash01(anchorSeed + 99, i * 19 + 29));
+      smokeMeta[i * 4 + 3] = 1.6 + 3.2 * hash01(anchorSeed + 99, i * 19 + 31);
+    }
+    smokeAnchorAttr.needsUpdate = true;
+    smokeMetaAttr.needsUpdate = true;
+  };
+
+  return {
+    group,
+    scorchMesh,
+    fireMesh,
+    smokeMesh,
+    fireLight,
+    ignite(localX, localZ, intensity = 1.0, seed = 1, spreadX = 5.5, spreadZ = 10.0) {
+      const clampedInt = clamp(Number.isFinite(intensity) ? intensity : 1.0, 0.35, 1.4);
+      const lx = clamp(Number.isFinite(localX) ? localX : 0.0, -scorchW * 0.35, scorchW * 0.35);
+      const lz = clamp(Number.isFinite(localZ) ? localZ : 0.0, -scorchD * 0.35, scorchD * 0.35);
+      if (!active) damageAge = 0.0;
+      active = true;
+      fireIntensity = Math.max(fireIntensity, clampedInt);
+
+      scorchUniforms.uScorchCenter.value.set(
+        clamp((lx / (scorchW * 0.5)), -0.65, 0.65),
+        clamp(-(lz / (scorchD * 0.5)), -0.65, 0.65)
+      );
+      scorchUniforms.uScorchRadius.value = clamp(0.64 + 0.28 * fireIntensity, 0.55, 0.96);
+      scorchUniforms.uScorchAlpha.value = clamp(0.84 + 0.16 * fireIntensity, 0.0, 1.0);
+      scorchUniforms.uEmberGlow.value = clamp(0.95 * fireIntensity, 0.0, 1.35);
+
+      fireUniforms.uFireIntensity.value = fireIntensity;
+      smokeUniforms.uSmokeIntensity.value = fireIntensity;
+
+      populateClusters(lx, lz, spreadX, spreadZ, seed, fireIntensity);
+      fireLight.position.set(lx, scorchY + 3.4, lz);
+
+      scorchMesh.visible = true;
+      fireMesh.visible = true;
+      smokeMesh.visible = true;
+    },
+    reset() {
+      active = false;
+      fireIntensity = 0.0;
+      damageAge = 0.0;
+      scorchUniforms.uScorchAlpha.value = 0.0;
+      scorchUniforms.uEmberGlow.value = 0.0;
+      fireUniforms.uFireIntensity.value = 0.0;
+      smokeUniforms.uSmokeIntensity.value = 0.0;
+      smokeUniforms.uDamageAge.value = 0.0;
+      fireLight.intensity = 0.0;
+      scorchMesh.visible = false;
+      fireMesh.visible = false;
+      smokeMesh.visible = false;
+    },
+    setMood(dusk, night) {
+      moodDusk = clamp(dusk, 0, 1);
+      moodNight = clamp(night, 0, 1);
+      fireUniforms.uMoodNight.value = moodNight;
+      smokeUniforms.uMoodDusk.value = moodDusk;
+      smokeUniforms.uMoodNight.value = moodNight;
+    },
+    update(dt, wallTime, windXZ) {
+      if (!active) return;
+      const stepDt = Number.isFinite(dt) ? clamp(dt, 0.0, 0.1) : 0.0;
+      const t = Number.isFinite(wallTime) ? wallTime : 0.0;
+      damageAge += stepDt;
+      scorchUniforms.uTime.value = t;
+      fireUniforms.uTime.value = t;
+      smokeUniforms.uTime.value = t;
+      smokeUniforms.uDamageAge.value = damageAge;
+      if (windXZ) {
+        const wx = Number.isFinite(windXZ.x) ? windXZ.x : 9.2;
+        const wz = Number.isFinite(windXZ.z) ? windXZ.z : (Number.isFinite(windXZ.y) ? windXZ.y : -5.4);
+        smokeUniforms.uWindXZ.value.set(wx, wz);
+      }
+      const flicker = 0.72 + 0.18 * Math.sin(t * 11.4 + anchorSeed) + 0.10 * Math.cos(t * 19.7);
+      const nightBoost = 1.0 + moodNight * 0.95 + moodDusk * 0.35;
+      fireLight.intensity = lightGain * fireIntensity * flicker * nightBoost;
+    },
+    getIntensity() {
+      return active ? fireIntensity : 0.0;
+    },
+    dispose() {
+      for (const d of disposables) {
+        if (d && typeof d.dispose === 'function') d.dispose();
+      }
+    },
+  };
+}
+
+// ============================================================================
 // Coastal M903 Patriot TEL + AN/MPQ-65 Radar Battery & Pantsir-S1 Variant
 // ============================================================================
 export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0) {
@@ -1659,8 +2229,9 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
     envMapIntensity: 0.45,
   }));
 
+  const intactOliveHex = 0x626b58;
   const oliveMat = track(new THREE.MeshStandardMaterial({
-    color: 0x626b58,
+    color: intactOliveHex,
     map: maps.steelAlbedo,
     roughnessMap: maps.steelRough,
     normalMap: maps.steelNormal,
@@ -1710,6 +2281,15 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
     envMapIntensity: 1.2,
   }));
 
+  const floodLensMat = track(new THREE.MeshStandardMaterial({
+    color: 0xffd79a,
+    emissive: 0xffa638,
+    emissiveIntensity: 0.55,
+    roughness: 0.14,
+    metalness: 0.12,
+    envMapIntensity: 1.2,
+  }));
+
   // 1. Rugged Coastal Basalt Outcrop Foundation (broad volcanic headland anchoring pad solidly into sea)
   const rockGeo = track(new THREE.CylinderGeometry(48.0, 68.0, 16.0, 48, 5));
   const rPos = rockGeo.attributes.position;
@@ -1750,6 +2330,45 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
   const rightBerm = new THREE.Mesh(sideBermGeo, concreteBermMat);
   rightBerm.position.set(29.2, padY + 1.15, -12.0);
   group.add(leftBerm, rightBerm);
+
+  // 2b. Perimeter Warm-Amber Pad Work Floodlight Stanchions & Rear Berm Warning Beacons
+  const stanchionPoleGeo = track(new THREE.CylinderGeometry(0.11, 0.16, 7.6, 8));
+  const lampHoodGeo = track(createChamferedBoxGeometry(1.15, 0.42, 0.62, 0.05));
+  const lampLensGeo = track(createChamferedBoxGeometry(0.96, 0.16, 0.44, 0.02));
+  const bermBeaconGeo = track(new THREE.SphereGeometry(0.22, 10, 8));
+  const stanchionSpecs = [
+    { x: -22.8, z: -21.5, yaw: 0.72 },
+    { x: 26.8,  z: -21.5, yaw: -0.72 },
+    { x: -22.8, z: 14.5,  yaw: 2.38 },
+    { x: 26.8,  z: 14.5,  yaw: -2.38 },
+  ];
+  for (const sp of stanchionSpecs) {
+    const post = new THREE.Group();
+    post.position.set(sp.x, padY, sp.z);
+    post.rotation.y = sp.yaw;
+    const pole = new THREE.Mesh(stanchionPoleGeo, darkSteelMat);
+    pole.position.y = 3.8;
+    const hood = new THREE.Mesh(lampHoodGeo, darkSteelMat);
+    hood.position.set(0, 7.62, 0.18);
+    hood.rotation.x = 0.42;
+    const lens = new THREE.Mesh(lampLensGeo, floodLensMat);
+    lens.position.set(0, 7.45, 0.30);
+    lens.rotation.x = 0.42;
+    post.add(pole, hood, lens);
+    group.add(post);
+  }
+  const bermBeaconL = new THREE.Mesh(bermBeaconGeo, beaconMat);
+  bermBeaconL.position.set(-24.2, padY + 2.95, -24.5);
+  const bermBeaconR = new THREE.Mesh(bermBeaconGeo, beaconMat);
+  bermBeaconR.position.set(28.2, padY + 2.95, -24.5);
+  group.add(bermBeaconL, bermBeaconR);
+
+  // Two warm-amber work floodlights illuminating launcher + radar pad in Dusk & Night
+  const workFloodA = new THREE.PointLight(0xff9d3a, 0, 82, 1.55);
+  workFloodA.position.set(-14.0, padY + 7.4, -12.0);
+  const workFloodB = new THREE.PointLight(0xffa442, 0, 82, 1.55);
+  workFloodB.position.set(18.0, padY + 7.4, 8.0);
+  group.add(workFloodA, workFloodB);
 
   // 3. ECS Command Shelter + Comms Masts (west pad)
   const ecsGroup = new THREE.Group();
@@ -1976,11 +2595,13 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
   const rFace = new THREE.Mesh(rFaceGeo, radarFaceMat);
   rFace.position.set(0, 4.92, 1.65);
   rFace.rotation.x = -0.34;
-  // Top IFF Bar
+  // Top IFF Bar + Red Radar Warning Beacon
   const iffBar = new THREE.Mesh(track(createChamferedBoxGeometry(2.8, 0.45, 0.35, 0.04)), darkSteelMat);
   iffBar.position.set(0, 6.85, 0.35);
   iffBar.rotation.x = -0.34;
-  radarUnit.add(rTrailer, rPedestal, rHousing, rFace, iffBar);
+  const radarBeacon = new THREE.Mesh(track(new THREE.SphereGeometry(0.22, 10, 8)), beaconMat);
+  radarBeacon.position.set(0, 7.30, 0.22);
+  radarUnit.add(rTrailer, rPedestal, rHousing, rFace, iffBar, radarBeacon);
 
   // Subtle animated volumetric radar acquisition fan (Overview/tactical only, < 0.07 opacity)
   const sweepUniforms = { uTime: { value: 0.0 }, uOpacity: { value: 0.065 } };
@@ -2025,11 +2646,58 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
   radarSweepMesh.rotation.x = -0.22;
   radarUnit.add(radarSweepMesh);
 
+  // 6. Pre-Allocated Breakthrough Battle-Damage Rig (Scorch + Propellant Cook-Off Fire + Smoke + Debris)
+  const damageVfx = createBattleDamageVfxRig({
+    name: `${group.name}_cookoff`,
+    scorchW: 48.0,
+    scorchD: 38.0,
+    scorchY: padY + 0.07,
+    fireCount: 14,
+    smokeCount: 28,
+    maxSmokeHeight: 38.0,
+    baseSmokeRadius: 2.2,
+    fireScale: 0.78,
+    lightDist: 105.0,
+    lightGain: 185.0,
+  });
+  damageVfx.group.position.set(2.0, 0.0, -4.0);
+  group.add(damageVfx.group);
+
+  const padDebrisCount = 10;
+  const padDebrisGeoA = track(createChamferedBoxGeometry(0.95, 0.36, 1.15, 0.06));
+  const padDebrisGeoB = track(createChamferedBoxGeometry(0.65, 0.45, 0.72, 0.05));
+  const padDebris = [];
+  for (let i = 0; i < padDebrisCount; ++i) {
+    const m = new THREE.Mesh(i % 2 === 0 ? padDebrisGeoA : padDebrisGeoB, i % 3 === 0 ? darkSteelMat : concreteBermMat);
+    m.visible = false;
+    group.add(m);
+    padDebris.push({
+      mesh: m,
+      active: false,
+      settled: false,
+      vx: 0, vy: 0, vz: 0,
+      wx: 0, wy: 0, wz: 0,
+    });
+  }
+
   // Dynamic Launch Flash Light (illuminates canisters & concrete apron on ignition)
   const launchLight = new THREE.PointLight(0xffaa52, 0, 140, 1.5);
   launchLight.position.set(0, padY + 4.5, 2.5);
   group.add(launchLight);
   let flashEnergy = 0;
+
+  // Breakthrough damage spring-damped launcher cant state (6-11 deg on hit)
+  let damaged = false;
+  let damageLevel = 0.0;
+  let targetCantX = 0.0;
+  let targetCantZ = 0.0;
+  let cantX = 0.0;
+  let cantZ = 0.0;
+  let cantVelX = 0.0;
+  let cantVelZ = 0.0;
+  let targetDropY = 0.0;
+  let dropY = 0.0;
+  let lightingMood = 'day';
 
   // Compute world-ready launcherSockets[16] and update cleanly on azimuth change
   const launcherSockets = localSocketSpecs.map(() => ({
@@ -2068,6 +2736,94 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
   };
   setThreatAzimuth(threatAzimuth);
 
+  const setLightingMood = (mood) => {
+    lightingMood = normalizeMoodKey(mood);
+    const isDusk = lightingMood === 'dusk';
+    const isNight = lightingMood === 'night';
+    floodLensMat.emissiveIntensity = isNight ? 5.2 : isDusk ? 2.6 : 0.55;
+    workFloodA.intensity = isNight ? 210 : isDusk ? 72 : 0;
+    workFloodB.intensity = isNight ? 185 : isDusk ? 64 : 0;
+    damageVfx.setMood(isDusk ? 1.0 : 0.0, isNight ? 1.0 : 0.0);
+  };
+  setLightingMood('day');
+
+  const applyBreakthroughDamage = (hitPos = null, seed = 1) => {
+    const s = ((seed | 0) * 2654435761) >>> 0;
+    damaged = true;
+    damageLevel = clamp(damageLevel + 0.85, 0.75, 1.0);
+
+    // Local hit point relative to battery group
+    let hx = 0.0;
+    let hz = 0.0;
+    if (hitPos && Number.isFinite(hitPos.x) && Number.isFinite(hitPos.z)) {
+      hx = clamp(hitPos.x - group.position.x, -20.0, 24.0);
+      hz = clamp(hitPos.z - group.position.z, -18.0, 14.0);
+    } else {
+      hx = (hash01(s, 3) - 0.5) * 10.0;
+      hz = (hash01(s, 7) - 0.5) * 8.0;
+    }
+
+    // Physical launcher cant/tilt strictly in 6.5 - 10.8 deg range with immediate spring impulse
+    const cantDeg = 6.8 + 3.9 * hash01(s, 11);
+    const cantRad = (cantDeg * Math.PI) / 180;
+    const tiltDir = hash01(s, 13) * Math.PI * 2.0;
+    const dirX = Math.abs(hx) > 1.2 ? Math.sign(hx) : Math.cos(tiltDir);
+    const dirZ = Math.abs(hz) > 1.2 ? Math.sign(hz) : Math.sin(tiltDir);
+    const dLen = Math.hypot(dirX, dirZ) || 1.0;
+    targetCantZ = -(dirX / dLen) * cantRad;
+    targetCantX = (dirZ / dLen) * cantRad * 0.78;
+    cantVelZ += targetCantZ * 4.2;
+    cantVelX += targetCantX * 4.2;
+    targetDropY = -0.26;
+
+    // Slight soot darkening on scorched launcher olive hull
+    oliveMat.color.setHex(0x454a3e);
+
+    // Ignite pad blast scorch + propellant cook-off fire + rising dark smoke wisps
+    damageVfx.ignite(hx - 2.0, hz + 4.0, damageLevel, s + 17, 4.4, 5.2);
+
+    // Launch pre-allocated pad blast debris chunks (zero runtime alloc!)
+    for (let i = 0; i < padDebrisCount; ++i) {
+      const d = padDebris[i];
+      const ang = (Math.PI * 2 * i) / padDebrisCount + hash01(s, i * 11 + 5) * 0.5;
+      const spd = 6.5 + 11.5 * hash01(s, i * 11 + 7);
+      d.active = true;
+      d.settled = false;
+      d.mesh.visible = true;
+      d.mesh.position.set(hx + Math.cos(ang) * 1.4, padY + 1.4 + hash01(s, i * 11 + 9) * 1.6, hz + Math.sin(ang) * 1.4);
+      d.mesh.rotation.set(hash01(s, i * 11 + 13) * 3.1, hash01(s, i * 11 + 17) * 3.1, 0);
+      d.vx = Math.cos(ang) * spd;
+      d.vy = 7.5 + 10.5 * hash01(s, i * 11 + 19);
+      d.vz = Math.sin(ang) * spd;
+      d.wx = (hash01(s, i * 11 + 23) - 0.5) * 8.5;
+      d.wy = (hash01(s, i * 11 + 29) - 0.5) * 8.5;
+      d.wz = (hash01(s, i * 11 + 31) - 0.5) * 8.5;
+    }
+  };
+
+  const resetDamage = () => {
+    damaged = false;
+    damageLevel = 0.0;
+    targetCantX = 0.0;
+    targetCantZ = 0.0;
+    cantX = 0.0;
+    cantZ = 0.0;
+    cantVelX = 0.0;
+    cantVelZ = 0.0;
+    targetDropY = 0.0;
+    dropY = 0.0;
+    launcherTurret.rotation.x = 0.0;
+    launcherTurret.rotation.z = 0.0;
+    launcherTurret.position.y = padY;
+    oliveMat.color.setHex(intactOliveHex);
+    damageVfx.reset();
+    for (let i = 0; i < padDebrisCount; ++i) {
+      padDebris[i].active = false;
+      padDebris[i].settled = false;
+      padDebris[i].mesh.visible = false;
+    }
+  };
+
   // Exact 3D OBB descriptors for spatial blast diffraction & backblast confinement
   const obbs = [
     {
@@ -2098,6 +2854,18 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
     obbs,
     padY,
     setThreatAzimuth,
+    setLightingMood,
+    applyBreakthroughDamage,
+    resetDamage,
+    getDamageState() {
+      return {
+        damaged,
+        damageLevel,
+        cantDeg: (Math.hypot(cantX, cantZ) * 180) / Math.PI,
+        fireIntensity: damageVfx.getIntensity(),
+        lightingMood,
+      };
+    },
     setTacticalSweep(visible) {
       radarSweepMesh.visible = Boolean(visible);
     },
@@ -2108,16 +2876,64 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
       }
       flashEnergy = 1.0;
     },
-    update(dt, t) {
-      sweepUniforms.uTime.value = t;
+    update(dt, t, windXZ = null) {
+      const stepDt = Number.isFinite(dt) ? clamp(dt, 0.0, 0.1) : 0.0;
+      const wallT = Number.isFinite(t) ? t : 0.0;
+      sweepUniforms.uTime.value = wallT;
+
+      // Red radar warning beacon pulse (vivid in dusk/night!)
+      const pulsePhase = (wallT * 1.15) % 1.0;
+      const beaconPulse = pulsePhase < 0.16 ? 1.0 : 0.22;
+      const moodMul = lightingMood === 'night' ? 3.2 : lightingMood === 'dusk' ? 1.9 : 1.0;
+      beaconMat.emissiveIntensity = (1.6 + 2.4 * beaconPulse) * moodMul;
+
       if (flashEnergy > 0.001) {
-        flashEnergy = Math.max(0, flashEnergy - dt * 3.8);
+        flashEnergy = Math.max(0, flashEnergy - stepDt * 3.8);
         launchLight.intensity = flashEnergy * flashEnergy * 950;
       } else {
         launchLight.intensity = 0;
       }
+
+      if (damaged) {
+        // Spring-damped launcher cant settling
+        const stiffness = 14.0;
+        const damping = 5.4;
+        cantVelX += ((targetCantX - cantX) * stiffness - cantVelX * damping) * stepDt;
+        cantVelZ += ((targetCantZ - cantZ) * stiffness - cantVelZ * damping) * stepDt;
+        cantX += cantVelX * stepDt;
+        cantZ += cantVelZ * stepDt;
+        dropY += (targetDropY - dropY) * clamp(stepDt * 6.0, 0, 1);
+        launcherTurret.rotation.x = cantX;
+        launcherTurret.rotation.z = cantZ;
+        launcherTurret.position.y = padY + dropY;
+
+        for (let i = 0; i < padDebrisCount; ++i) {
+          const d = padDebris[i];
+          if (!d.active || d.settled) continue;
+          d.vy -= 9.81 * stepDt;
+          d.mesh.position.x += d.vx * stepDt;
+          d.mesh.position.y += d.vy * stepDt;
+          d.mesh.position.z += d.vz * stepDt;
+          d.mesh.rotation.x += d.wx * stepDt;
+          d.mesh.rotation.y += d.wy * stepDt;
+          d.mesh.rotation.z += d.wz * stepDt;
+          const floorY = padY + 0.20;
+          if (d.mesh.position.y <= floorY) {
+            d.mesh.position.y = floorY;
+            if (Math.abs(d.vy) > 1.8) {
+              d.vy = -d.vy * 0.26;
+              d.vx *= 0.55;
+              d.vz *= 0.55;
+            } else {
+              d.settled = true;
+            }
+          }
+        }
+        damageVfx.update(stepDt, wallT, windXZ);
+      }
     },
     dispose() {
+      damageVfx.dispose();
       for (const d of disposables) {
         if (d && typeof d.dispose === 'function') d.dispose();
       }
@@ -2126,7 +2942,7 @@ export function createPatriotBatterySite(type = Type.Patriot, threatAzimuth = 0)
 }
 
 // ============================================================================
-// Moored Instrumented Naval Target Barge / Vessel
+// Moored Instrumented Destructible Naval Target Barge / Vessel
 // ============================================================================
 export function createNavalTargetVessel(opts = {}) {
   const maps = getIndustrialPbrMaps();
@@ -2139,8 +2955,11 @@ export function createNavalTargetVessel(opts = {}) {
     return x;
   };
 
+  const intactHullHex = 0x3b444e;
+  const intactDeckHex = 0xd4d8dc;
+
   const hullMat = track(new THREE.MeshStandardMaterial({
-    color: 0x3b444e,
+    color: intactHullHex,
     map: maps.steelAlbedo,
     roughnessMap: maps.steelRough,
     normalMap: maps.steelNormal,
@@ -2161,7 +2980,7 @@ export function createNavalTargetVessel(opts = {}) {
   }));
 
   const deckMat = track(new THREE.MeshStandardMaterial({
-    color: 0xd4d8dc,
+    color: intactDeckHex,
     map: maps.targetDeckAlbedo,
     roughnessMap: maps.steelRough,
     normalMap: maps.steelNormal,
@@ -2199,6 +3018,16 @@ export function createNavalTargetVessel(opts = {}) {
     envMapIntensity: 1.1,
   }));
 
+  const scorchedSteelMat = track(new THREE.MeshStandardMaterial({
+    color: 0x262a2e,
+    map: maps.steelAlbedo,
+    roughnessMap: maps.steelRough,
+    normalMap: maps.steelNormal,
+    roughness: 0.74,
+    metalness: 0.48,
+    envMapIntensity: 0.75,
+  }));
+
   const hullGroup = new THREE.Group();
   group.add(hullGroup);
 
@@ -2218,21 +3047,54 @@ export function createNavalTargetVessel(opts = {}) {
   sternWall.position.set(0, 6.4, -29.0);
   hullGroup.add(bowWall, sternWall);
 
-  // 4 Corner Radar-Reflector Truss Towers (octahedral aluminum corner reflectors for radar lock!)
+  // 4 Corner Radar-Reflector Truss Towers (individually grouped so impact can snap/blast/bend them!)
   const pylonGeo = track(createChamferedBoxGeometry(1.15, 7.6, 1.15, 0.10));
   const octGeo = track(new THREE.OctahedronGeometry(1.55, 0));
   const beaconGeo = track(new THREE.SphereGeometry(0.28, 12, 10));
+  const towers = [];
 
   for (const sx of [-8.8, 8.8]) {
     for (const sz of [-25.2, 25.2]) {
+      const tGroup = new THREE.Group();
+      tGroup.position.set(sx, 5.65, sz);
       const pylon = new THREE.Mesh(pylonGeo, towerOrangeMat);
-      pylon.position.set(sx, 9.2, sz);
+      pylon.position.set(0, 3.55, 0);
       const reflector = new THREE.Mesh(octGeo, reflectorMat);
-      reflector.position.set(sx, 13.8, sz);
+      reflector.position.set(0, 8.15, 0);
       const bcn = new THREE.Mesh(beaconGeo, markerBeaconMat);
-      bcn.position.set(sx, 15.65, sz);
-      hullGroup.add(pylon, reflector, bcn);
+      bcn.position.set(0, 10.0, 0);
+      tGroup.add(pylon, reflector, bcn);
+      hullGroup.add(tGroup);
+      towers.push({ group: tGroup, baseX: sx, baseY: 5.65, baseZ: sz });
     }
+  }
+
+  // Deck Target Instrumentation Containers & Radar Target Panels (detach/buckle on missile strike!)
+  const containerGeo = track(createChamferedBoxGeometry(5.6, 2.7, 8.4, 0.16));
+  const panelGeo = track(createChamferedBoxGeometry(0.32, 3.2, 5.4, 0.05));
+  const deckStructures = [];
+  const containerSpecs = [
+    { x: -4.2, y: 7.02, z: 16.5, mat: towerOrangeMat },
+    { x: 4.5,  y: 7.02, z: -16.8, mat: hullMat },
+  ];
+  for (const cs of containerSpecs) {
+    const cMesh = new THREE.Mesh(containerGeo, cs.mat);
+    cMesh.position.set(cs.x, cs.y, cs.z);
+    hullGroup.add(cMesh);
+    deckStructures.push({ mesh: cMesh, baseX: cs.x, baseY: cs.y, baseZ: cs.z, baseRotY: 0, kind: 'container' });
+  }
+  const panelSpecs = [
+    { x: -9.6, y: 7.35, z: 9.2,  rotY: 0.08 },
+    { x: 9.6,  y: 7.35, z: 9.2,  rotY: -0.08 },
+    { x: -9.6, y: 7.35, z: -9.2, rotY: -0.08 },
+    { x: 9.6,  y: 7.35, z: -9.2, rotY: 0.08 },
+  ];
+  for (const ps of panelSpecs) {
+    const pMesh = new THREE.Mesh(panelGeo, reflectorMat);
+    pMesh.position.set(ps.x, ps.y, ps.z);
+    pMesh.rotation.y = ps.rotY;
+    hullGroup.add(pMesh);
+    deckStructures.push({ mesh: pMesh, baseX: ps.x, baseY: ps.y, baseZ: ps.z, baseRotY: ps.rotY, kind: 'panel' });
   }
 
   // Mooring bollards along deck rails
@@ -2245,6 +3107,58 @@ export function createNavalTargetVessel(opts = {}) {
     }
   }
 
+  // Pre-Allocated Deck Fire + Rising Dark Oil-Smoke Column + Charcoal Blast Scorch (inside hullGroup!)
+  const damageVfx = createBattleDamageVfxRig({
+    name: 'target_barge_damage',
+    scorchW: 21.2,
+    scorchD: 55.4,
+    scorchY: 5.73,
+    fireCount: 22,
+    smokeCount: 48,
+    maxSmokeHeight: 88.0,
+    baseSmokeRadius: 4.4,
+    fireScale: 1.15,
+    lightDist: 175.0,
+    lightGain: 290.0,
+  });
+  hullGroup.add(damageVfx.group);
+
+  // Pre-Allocated Ballistic Debris Pool (18 tumbling radar reflectors, struts & deck panels — ZERO runtime alloc!)
+  const debrisCount = 18;
+  const debrisGeos = [
+    octGeo,
+    track(createChamferedBoxGeometry(0.72, 3.8, 0.72, 0.06)),
+    track(createChamferedBoxGeometry(0.28, 2.4, 3.4, 0.04)),
+    track(createChamferedBoxGeometry(1.85, 0.42, 2.35, 0.06)),
+  ];
+  const debrisMats = [reflectorMat, towerOrangeMat, scorchedSteelMat, hullMat];
+  const debrisPool = [];
+  for (let i = 0; i < debrisCount; ++i) {
+    const m = new THREE.Mesh(debrisGeos[i % debrisGeos.length], debrisMats[i % debrisMats.length]);
+    m.visible = false;
+    group.add(m);
+    debrisPool.push({
+      mesh: m,
+      active: false,
+      vx: 0, vy: 0, vz: 0,
+      wx: 0, wy: 0, wz: 0,
+    });
+  }
+
+  // Spring-Damped Flooding, List/Roll, Pitch & Buoyancy Dynamics State
+  let damaged = false;
+  let damageLevel = 0.0;
+  let targetDraft = 0.0;
+  let draftVal = 0.0;
+  let draftVel = 0.0;
+  let targetList = 0.0;
+  let listVal = 0.0;
+  let listVel = 0.0;
+  let targetTrim = 0.0;
+  let trimVal = 0.0;
+  let trimVel = 0.0;
+  let lightingMood = 'day';
+
   const obb = {
     name: 'naval_target_barge',
     center: { x: opts.x || 0, y: 5.5, z: opts.z || 3500 },
@@ -2256,9 +3170,175 @@ export function createNavalTargetVessel(opts = {}) {
   group.position.set(obb.center.x, 0, obb.center.z);
   group.rotation.y = obb.yaw;
 
+  const setLightingMood = (mood) => {
+    lightingMood = normalizeMoodKey(mood);
+    const isDusk = lightingMood === 'dusk';
+    const isNight = lightingMood === 'night';
+    markerBeaconMat.emissiveIntensity = isNight ? 5.6 : isDusk ? 3.4 : 2.0;
+    damageVfx.setMood(isDusk ? 1.0 : 0.0, isNight ? 1.0 : 0.0);
+  };
+  setLightingMood('day');
+
+  const applyImpactDamage = (hitPos = null, yieldScale = 1.0, seed = 1) => {
+    const yScale = clamp(Number.isFinite(yieldScale) ? yieldScale : 1.0, 0.35, 3.0);
+    const s = ((seed | 0) * 2654435761) >>> 0;
+    damaged = true;
+    damageLevel = clamp(damageLevel + 0.68 * Math.sqrt(yScale), 0.58, 1.0);
+
+    // Transform hitPos into barge local XZ coordinates
+    let localX = (hash01(s, 5) - 0.5) * 10.0;
+    let localZ = (hash01(s, 9) - 0.5) * 24.0;
+    if (hitPos && Number.isFinite(hitPos.x) && Number.isFinite(hitPos.z)) {
+      const dx = hitPos.x - group.position.x;
+      const dz = hitPos.z - group.position.z;
+      const cy = Math.cos(-group.rotation.y);
+      const sy = Math.sin(-group.rotation.y);
+      const rx = dx * cy - dz * sy;
+      const rz = dx * sy + dz * cy;
+      if (Math.hypot(rx, rz) < 120.0) {
+        localX = clamp(rx, -9.5, 9.5);
+        localZ = clamp(rz, -24.0, 24.0);
+      }
+    }
+
+    // Physical flood list (14-24 deg), trim/pitch (4.5-9.5 deg), and partial sink draft (-1.4..-2.2 m)
+    const listSign = Math.abs(localX) > 1.2 ? -Math.sign(localX) : (hash01(s, 13) > 0.5 ? 1 : -1);
+    const trimSign = Math.abs(localZ) > 3.0 ? Math.sign(localZ) : (hash01(s, 17) > 0.5 ? 1 : -1);
+    const listDeg = clamp(14.5 + 9.0 * clamp((damageLevel - 0.45) * 1.45 + 0.28 * hash01(s, 23), 0, 1), 14.2, 23.8);
+    const trimDeg = clamp(4.6 + 4.8 * clamp(damageLevel * 0.85 + 0.25 * hash01(s, 29), 0, 1), 4.2, 9.6);
+    targetList = listSign * (listDeg * Math.PI) / 180;
+    targetTrim = trimSign * (trimDeg * Math.PI) / 180;
+    targetDraft = -clamp(1.42 + 0.76 * damageLevel, 1.4, 2.2);
+
+    // Immediate hydrodynamic impulse recoil into spring-damped buoyancy rig
+    draftVel -= 2.65 * clamp(Math.sqrt(yScale), 0.7, 1.6);
+    listVel += listSign * 0.78 * clamp(Math.sqrt(yScale), 0.7, 1.5);
+    trimVel += trimSign * 0.34 * clamp(Math.sqrt(yScale), 0.7, 1.5);
+
+    // Scorch deck charcoal & darken upper steel plating
+    const charMix = clamp(damageLevel * 0.82, 0.35, 0.85);
+    deckMat.color.setRGB(
+      0.83 * (1 - charMix) + 0.16 * charMix,
+      0.85 * (1 - charMix) + 0.17 * charMix,
+      0.86 * (1 - charMix) + 0.19 * charMix
+    );
+    hullMat.color.setRGB(
+      0.23 * (1 - charMix * 0.45) + 0.09 * charMix * 0.45,
+      0.27 * (1 - charMix * 0.45) + 0.10 * charMix * 0.45,
+      0.31 * (1 - charMix * 0.45) + 0.11 * charMix * 0.45
+    );
+
+    // Shear/blast off nearest corner radar reflector towers & bend survivors
+    for (let i = 0; i < towers.length; ++i) {
+      const tw = towers[i];
+      const dist = Math.hypot(tw.baseX - localX, tw.baseZ - localZ);
+      const destroyThresh = 28.0 + 18.0 * clamp(yScale, 0.6, 2.0);
+      if (dist < destroyThresh || i < 2) {
+        tw.group.visible = false;
+      } else {
+        tw.group.visible = true;
+        tw.group.rotation.z = listSign * (0.32 + 0.25 * hash01(s, 41 + i));
+        tw.group.rotation.x = trimSign * (0.20 + 0.22 * hash01(s, 53 + i));
+      }
+    }
+
+    // Blast off deck target panels & buckle instrumentation containers
+    for (let i = 0; i < deckStructures.length; ++i) {
+      const ds = deckStructures[i];
+      const dist = Math.hypot(ds.baseX - localX, ds.baseZ - localZ);
+      if (ds.kind === 'panel' && (dist < 32.0 || damageLevel > 0.72)) {
+        ds.mesh.visible = false;
+      } else {
+        ds.mesh.visible = true;
+        ds.mesh.rotation.z = (hash01(s, 71 + i) - 0.5) * 0.42;
+        ds.mesh.rotation.x = (hash01(s, 83 + i) - 0.5) * 0.28;
+        ds.mesh.rotation.y = ds.baseRotY + (hash01(s, 97 + i) - 0.5) * 0.45;
+      }
+    }
+
+    // Launch all 18 pre-allocated tumbling ballistic debris pieces outward/upward
+    for (let i = 0; i < debrisCount; ++i) {
+      const d = debrisPool[i];
+      const ang = (Math.PI * 2 * i) / debrisCount + (hash01(s, i * 13 + 3) - 0.5) * 0.45;
+      const radialSpd = (7.5 + 19.5 * hash01(s, i * 13 + 7)) * clamp(Math.sqrt(yScale), 0.75, 1.55);
+      const launchY = (14.0 + 21.0 * hash01(s, i * 13 + 11)) * clamp(Math.sqrt(yScale), 0.75, 1.55);
+      d.active = true;
+      d.mesh.visible = true;
+      d.mesh.position.set(
+        localX + Math.cos(ang) * (2.5 + 5.5 * hash01(s, i * 13 + 17)),
+        6.8 + 4.2 * hash01(s, i * 13 + 19),
+        localZ + Math.sin(ang) * (3.0 + 7.5 * hash01(s, i * 13 + 23))
+      );
+      d.mesh.rotation.set(hash01(s, i * 13 + 29) * 3.14, hash01(s, i * 13 + 31) * 3.14, 0);
+      d.vx = Math.cos(ang) * radialSpd;
+      d.vy = launchY;
+      d.vz = Math.sin(ang) * radialSpd;
+      d.wx = (hash01(s, i * 13 + 37) - 0.5) * 10.0;
+      d.wy = (hash01(s, i * 13 + 41) - 0.5) * 10.0;
+      d.wz = (hash01(s, i * 13 + 43) - 0.5) * 10.0;
+    }
+
+    // Ignite charcoal deck scorch + flickering orange-amber deck fires + rising dark oil-smoke column
+    damageVfx.ignite(localX, localZ, clamp(damageLevel * 1.15, 0.7, 1.35), s + 31, 6.4, 13.5);
+  };
+
+  const resetDamage = () => {
+    damaged = false;
+    damageLevel = 0.0;
+    targetDraft = 0.0;
+    draftVal = 0.0;
+    draftVel = 0.0;
+    targetList = 0.0;
+    listVal = 0.0;
+    listVel = 0.0;
+    targetTrim = 0.0;
+    trimVal = 0.0;
+    trimVel = 0.0;
+    deckMat.color.setHex(intactDeckHex);
+    hullMat.color.setHex(intactHullHex);
+    for (let i = 0; i < towers.length; ++i) {
+      const tw = towers[i];
+      tw.group.visible = true;
+      tw.group.position.set(tw.baseX, tw.baseY, tw.baseZ);
+      tw.group.rotation.set(0, 0, 0);
+    }
+    for (let i = 0; i < deckStructures.length; ++i) {
+      const ds = deckStructures[i];
+      ds.mesh.visible = true;
+      ds.mesh.position.set(ds.baseX, ds.baseY, ds.baseZ);
+      ds.mesh.rotation.set(0, ds.baseRotY, 0);
+    }
+    for (let i = 0; i < debrisCount; ++i) {
+      debrisPool[i].active = false;
+      debrisPool[i].mesh.visible = false;
+    }
+    damageVfx.reset();
+    hullGroup.position.y = 0;
+    hullGroup.rotation.set(0, 0, 0);
+  };
+
   return {
     group,
     obb,
+    applyImpactDamage,
+    resetDamage,
+    setLightingMood,
+    getDamageState() {
+      let activeDebris = 0;
+      for (let i = 0; i < debrisCount; ++i) {
+        if (debrisPool[i].active) activeDebris++;
+      }
+      return {
+        damaged,
+        damageLevel,
+        draftOffset: draftVal,
+        listDeg: (Math.abs(listVal) * 180) / Math.PI,
+        pitchDeg: (Math.abs(trimVal) * 180) / Math.PI,
+        fireIntensity: damageVfx.getIntensity(),
+        activeDebris,
+        lightingMood,
+      };
+    },
     setPosition(x, y, z, yaw = 0) {
       group.position.set(x, y, z);
       group.rotation.y = yaw;
@@ -2267,16 +3347,56 @@ export function createNavalTargetVessel(opts = {}) {
       obb.center.z = z;
       obb.yaw = yaw;
     },
-    update(_dt, t) {
-      // water buoy wave motion
-      const heave = Math.sin(t * 0.88 + 0.6) * 0.42;
-      const roll = Math.sin(t * 0.68 + 1.4) * 0.018;
-      const trim = Math.cos(t * 0.54) * 0.010;
-      hullGroup.position.y = heave;
-      hullGroup.rotation.z = roll;
-      hullGroup.rotation.x = trim;
+    update(dt, wallTime, windXZ = null) {
+      const stepDt = Number.isFinite(dt) ? clamp(dt, 0.0, 0.1) : 0.0;
+      const t = Number.isFinite(wallTime) ? wallTime : 0.0;
+
+      // Spring-damped buoyancy & flooded hull list dynamics
+      if (damaged || Math.abs(draftVal) > 1e-4 || Math.abs(listVal) > 1e-4 || Math.abs(trimVal) > 1e-4) {
+        const kDraft = 2.8;
+        const cDraft = 1.25;
+        const kRot = 2.4;
+        const cRot = 1.12;
+        draftVel += ((targetDraft - draftVal) * kDraft - draftVel * cDraft) * stepDt;
+        listVel += ((targetList - listVal) * kRot - listVel * cRot) * stepDt;
+        trimVel += ((targetTrim - trimVal) * kRot - trimVel * cRot) * stepDt;
+        draftVal += draftVel * stepDt;
+        listVal += listVel * stepDt;
+        trimVal += trimVel * stepDt;
+      }
+
+      // water buoy wave motion layered cleanly atop spring-damped battle-damage list/sink
+      const swellScale = damaged ? 0.65 : 1.0;
+      const heave = Math.sin(t * 0.88 + 0.6) * 0.42 * swellScale;
+      const waveList = Math.sin(t * 0.68 + 1.4) * 0.018 * swellScale;
+      const waveTrim = Math.cos(t * 0.54) * 0.010 * swellScale;
+      hullGroup.position.y = draftVal + heave;
+      hullGroup.rotation.z = listVal + waveList;
+      hullGroup.rotation.x = trimVal + waveTrim;
+
+      // Step tumbling ballistic debris chunks until they splash beneath waves
+      for (let i = 0; i < debrisCount; ++i) {
+        const d = debrisPool[i];
+        if (!d.active) continue;
+        d.vy -= 9.81 * stepDt;
+        d.mesh.position.x += d.vx * stepDt;
+        d.mesh.position.y += d.vy * stepDt;
+        d.mesh.position.z += d.vz * stepDt;
+        d.mesh.rotation.x += d.wx * stepDt;
+        d.mesh.rotation.y += d.wy * stepDt;
+        d.mesh.rotation.z += d.wz * stepDt;
+        if (d.mesh.position.y < -3.2) {
+          d.active = false;
+          d.mesh.visible = false;
+        }
+      }
+
+      if (damaged) {
+        damageVfx.update(stepDt, t, windXZ);
+      }
     },
     dispose() {
+      damageVfx.dispose();
       for (const d of disposables) {
         if (d && typeof d.dispose === 'function') d.dispose();
       }
@@ -2284,8 +3404,11 @@ export function createNavalTargetVessel(opts = {}) {
   };
 }
 
+// Convenient spec alias so callers can import either createNavalTargetVessel or createTargetVessel
+export const createTargetVessel = createNavalTargetVessel;
+
 // ============================================================================
-// Admiral Gorshkov Project 22350 GLB Calibration + 2x4 UKSK VLS Sockets + Fallback
+// Admiral Gorshkov Project 22350 GLB Calibration + Weathered Naval PBR + Bridge/Nav Lights
 // ============================================================================
 function buildUKSKSockets(deckY = 8.4) {
   // Exact 2x4 UKSK VLS cell matrix matching ap-build-physics salvoLaunchOffset()
@@ -2304,7 +3427,8 @@ function buildUKSKSockets(deckY = 8.4) {
   return sockets;
 }
 
-function buildFrigateAttachments(deckY = 8.4) {
+function buildFrigateAttachments(deckY = 8.4, opts = {}) {
+  const isFallback = opts.isFallback === true;
   const maps = getIndustrialPbrMaps();
   const group = new THREE.Group();
   const disposables = [];
@@ -2315,13 +3439,13 @@ function buildFrigateAttachments(deckY = 8.4) {
 
   // Recessed machined 2x4 UKSK VLS hatch collars at y = deckY
   const hatchMat = track(new THREE.MeshStandardMaterial({
-    color: 0x2e363e,
+    color: 0x242c34,
     map: maps.steelAlbedo,
     roughnessMap: maps.steelRough,
     normalMap: maps.steelNormal,
-    roughness: 0.44,
-    metalness: 0.72,
-    envMapIntensity: 1.05,
+    roughness: 0.48,
+    metalness: 0.68,
+    envMapIntensity: 0.95,
   }));
   const vlsSockets = buildUKSKSockets(deckY);
   const hatchGeo = track(createChamferedBoxGeometry(1.12, 0.16, 1.12, 0.04));
@@ -2331,12 +3455,89 @@ function buildFrigateAttachments(deckY = 8.4) {
     group.add(h);
   }
 
-  // Realistic glossy marine navigation lights (port red, starboard green, masthead white, warm bridge glow)
-  const makeNavLight = (colorHex, emissiveHex, pos, r = 0.28) => {
+  // Warm-amber illuminated bridge windows + dark steel mullion framing (snapped cleanly to Gorshkov bridge!)
+  const bridgeWindowMat = track(new THREE.MeshStandardMaterial({
+    color: 0x16110c,
+    emissive: 0xff8e28,
+    emissiveIntensity: 0.45,
+    roughness: 0.14,
+    metalness: 0.72,
+    envMapIntensity: 1.35,
+  }));
+  const mullionMat = track(new THREE.MeshStandardMaterial({
+    color: 0x181f26,
+    roughness: 0.54,
+    metalness: 0.58,
+    envMapIntensity: 0.80,
+  }));
+
+  const fwdPaneGeo = track(createChamferedBoxGeometry(0.96, 0.54, 0.10, 0.015));
+  const fwdMullionGeo = track(createChamferedBoxGeometry(0.24, 0.78, 0.16, 0.02));
+  const sidePaneGeo = track(createChamferedBoxGeometry(0.10, 0.56, 1.28, 0.015));
+  const frameBarGeo = track(createChamferedBoxGeometry(10.6, 0.16, 0.18, 0.02));
+
+  if (!isFallback) {
+    // Exact measured GLB pilot-house windscreen: y=14.32, z=-11.55, x=[-5.3..+5.3], canted outward ~10 deg
+    const bridgeBand = new THREE.Group();
+    bridgeBand.position.set(0, 14.32, -11.52);
+    bridgeBand.rotation.x = 0.17;
+    const topMullion = new THREE.Mesh(frameBarGeo, mullionMat);
+    topMullion.position.set(0, 0.36, 0.02);
+    const botMullion = new THREE.Mesh(frameBarGeo, mullionMat);
+    botMullion.position.set(0, -0.36, 0.02);
+    bridgeBand.add(topMullion, botMullion);
+    for (let i = -3; i <= 3; ++i) {
+      const pane = new THREE.Mesh(fwdPaneGeo, bridgeWindowMat);
+      pane.position.set(i * 1.46, 0, 0.01);
+      bridgeBand.add(pane);
+    }
+    for (let i = -3; i <= 2; ++i) {
+      const vPost = new THREE.Mesh(fwdMullionGeo, mullionMat);
+      vPost.position.set((i + 0.5) * 1.46, 0, 0.03);
+      bridgeBand.add(vPost);
+    }
+    group.add(bridgeBand);
+
+    // Angled port & starboard bridge-wing wrap windows + side pilot-house windows
+    for (const side of [-1, 1]) {
+      const wingPane = new THREE.Mesh(fwdPaneGeo, bridgeWindowMat);
+      wingPane.position.set(side * 6.08, 14.32, -12.02);
+      wingPane.rotation.y = side * 0.44;
+      wingPane.rotation.x = 0.17;
+      group.add(wingPane);
+
+      for (const sz of [-13.6, -15.4, -17.2]) {
+        const sPane = new THREE.Mesh(sidePaneGeo, bridgeWindowMat);
+        sPane.position.set(side * 7.06, 14.32, sz);
+        group.add(sPane);
+      }
+      // Subtle lower combat ops deck porthole slits
+      const opsPane = new THREE.Mesh(track(createChamferedBoxGeometry(0.10, 0.38, 1.15, 0.015)), bridgeWindowMat);
+      opsPane.position.set(side * 6.85, 11.75, -14.8);
+      group.add(opsPane);
+    }
+  } else {
+    // Fallback frigate bridge windscreen snapped onto fallback bridge block (z = -18.0, y = 17.5)
+    for (let i = -2; i <= 2; ++i) {
+      const pane = new THREE.Mesh(fwdPaneGeo, bridgeWindowMat);
+      pane.position.set(i * 1.85, 17.6, -17.92);
+      group.add(pane);
+    }
+    for (const side of [-1, 1]) {
+      const sPane = new THREE.Mesh(sidePaneGeo, bridgeWindowMat);
+      sPane.position.set(side * 6.14, 17.6, -21.5);
+      group.add(sPane);
+    }
+  }
+
+  // Realistic glossy marine navigation & mast strobe lights (COLREGs exact: bow=+Z, +X=Port Red, -X=Starboard Green!)
+  const navMats = [];
+  const strobeMats = [];
+  const makeNavLight = (colorHex, emissiveHex, pos, r = 0.24, isStrobe = false) => {
     const mat = track(new THREE.MeshStandardMaterial({
       color: colorHex,
       emissive: emissiveHex,
-      emissiveIntensity: 2.6,
+      emissiveIntensity: 2.4,
       roughness: 0.14,
       metalness: 0.1,
       envMapIntensity: 1.2,
@@ -2344,24 +3545,81 @@ function buildFrigateAttachments(deckY = 8.4) {
     const mesh = new THREE.Mesh(track(new THREE.SphereGeometry(r, 10, 8)), mat);
     mesh.position.set(pos[0], pos[1], pos[2]);
     group.add(mesh);
+    if (isStrobe) strobeMats.push(mat);
+    else navMats.push(mat);
     return mesh;
   };
 
-  makeNavLight(0xff3828, 0xff2210, [-7.2, 16.2, -22.5], 0.26); // Port red
-  makeNavLight(0x28ff78, 0x10e860, [7.2, 16.2, -22.5], 0.26);  // Starboard green
-  makeNavLight(0xfff4d8, 0xffe8b0, [0.0, 32.8, -28.0], 0.30);  // Masthead white
+  if (!isFallback) {
+    makeNavLight(0xff3828, 0xff2210, [7.18, 15.26, -12.35], 0.24, false);  // Port red (+X = left facing +Z bow)
+    makeNavLight(0x28ff78, 0x10e860, [-7.18, 15.26, -12.35], 0.24, false); // Starboard green (-X = right facing +Z bow)
+    makeNavLight(0xfff4d8, 0xffe8b0, [0.05, 25.85, -17.35], 0.22, false);  // Forward yardarm masthead white
+    makeNavLight(0xfff8e6, 0xfff0c8, [0.05, 35.48, -22.02], 0.24, false);  // Top masthead white
+    makeNavLight(0xfff8e6, 0xff4028, [0.05, 36.12, -22.04], 0.26, true);   // Mast peak aviation strobe
+    makeNavLight(0xff3b28, 0xff2412, [0.0, 20.48, -35.06], 0.22, true);    // Aft mast red aviation strobe
+    makeNavLight(0xfff0cc, 0xffe29c, [0.0, 8.22, -87.45], 0.22, false);    // Stern white nav
+  } else {
+    makeNavLight(0xff3828, 0xff2210, [6.25, 19.6, -21.0], 0.24, false);
+    makeNavLight(0x28ff78, 0x10e860, [-6.25, 19.6, -21.0], 0.24, false);
+    makeNavLight(0xfff4d8, 0xffe8b0, [0.0, 34.15, -30.0], 0.26, true);
+    makeNavLight(0xfff0cc, 0xffe29c, [0.0, 8.45, -76.5], 0.22, false);
+  }
 
-  // Subtle warm interior bridge light (replaces artificial flat blue deckLight!)
-  const bridgeLight = new THREE.PointLight(0xffc988, 22, 36, 1.8);
-  bridgeLight.position.set(0, 17.5, -18.0);
+  // Warm interior bridge light + aft flight-deck amber work wash (scales dramatically in Dusk/Night!)
+  const bridgeLight = new THREE.PointLight(0xffbe72, 16, 44, 1.7);
+  bridgeLight.position.set(0, isFallback ? 18.2 : 15.6, isFallback ? -16.8 : -10.4);
   group.add(bridgeLight);
+
+  const aftDeckLight = new THREE.PointLight(0xffb45c, 0, 46, 1.75);
+  aftDeckLight.position.set(0, 12.2, -62.0);
+  group.add(aftDeckLight);
 
   // Dynamic VLS launch flash light on foredeck (0 idle, bursts warm orange-white on cell fire)
   const vlsFlashLight = new THREE.PointLight(0xffa852, 0, 160, 1.45);
   vlsFlashLight.position.set(0, deckY + 2.6, 0);
   group.add(vlsFlashLight);
 
-  return { group, vlsSockets, vlsFlashLight, disposables };
+  let lightingMood = 'day';
+  let navBaseGain = 2.4;
+  let strobePeakGain = 3.2;
+
+  const setMood = (mood) => {
+    lightingMood = normalizeMoodKey(mood);
+    const isDusk = lightingMood === 'dusk';
+    const isNight = lightingMood === 'night';
+    bridgeWindowMat.emissiveIntensity = isNight ? 2.45 : isDusk ? 1.45 : 0.45;
+    navBaseGain = isNight ? 5.6 : isDusk ? 3.8 : 2.2;
+    strobePeakGain = isNight ? 8.8 : isDusk ? 5.2 : 3.0;
+    for (let i = 0; i < navMats.length; ++i) {
+      navMats[i].emissiveIntensity = navBaseGain;
+    }
+    bridgeLight.intensity = isNight ? 72 : isDusk ? 38 : 12;
+    aftDeckLight.intensity = isNight ? 52 : isDusk ? 18 : 0;
+  };
+  setMood('day');
+
+  const updateStrobes = (wallTime) => {
+    const t = Number.isFinite(wallTime) ? wallTime : 0.0;
+    // Authentic maritime double-pulse masthead aviation strobe
+    const ph = (t * 0.85) % 1.0;
+    const pulse = (ph < 0.08 || (ph > 0.16 && ph < 0.24)) ? 1.0 : 0.14;
+    const val = strobePeakGain * pulse;
+    for (let i = 0; i < strobeMats.length; ++i) {
+      strobeMats[i].emissiveIntensity = val;
+    }
+  };
+
+  return {
+    group,
+    vlsSockets,
+    vlsFlashLight,
+    disposables,
+    setMood,
+    updateStrobes,
+    getMood() {
+      return lightingMood;
+    },
+  };
 }
 
 export function enhanceFrigateGLB(gltfScene) {
@@ -2380,20 +3638,95 @@ export function enhanceFrigateGLB(gltfScene) {
     for (const mat of mats) {
       if (!mat) continue;
       mat.depthWrite = true;
-      if ('envMapIntensity' in mat) mat.envMapIntensity = 1.12;
+      if ('envMapIntensity' in mat) mat.envMapIntensity = 1.04;
       if ('roughness' in mat && typeof mat.roughness === 'number') {
-        mat.roughness = clamp(mat.roughness, 0.34, 0.78);
+        mat.roughness = 0.56;
       }
       if ('metalness' in mat && typeof mat.metalness === 'number') {
-        mat.metalness = clamp(mat.metalness, 0.15, 0.62);
+        mat.metalness = 0.36;
       }
-      if (mat.color) mat.color.multiplyScalar(0.84);
+      // Deepen pale GLB grey to weathered North-Atlantic dark naval haze-grey steel (matching DDG-51 realism!)
+      if (mat.color) mat.color.setRGB(0.45, 0.50, 0.56);
+
+      // World/ship-space weathered naval steel PBR shader pass (non-skid dark flight/foredeck, hull plates, waterline)
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vShipLocalPos;\nvarying vec3 vShipLocalN;`)
+          .replace('#include <begin_vertex>', `
+            #include <begin_vertex>
+            vShipLocalPos = position * 0.92 + vec3(0.0, 0.0, -25.76);
+            vShipLocalN = normalize(normal);
+          `);
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `
+            #include <common>
+            varying vec3 vShipLocalPos;
+            varying vec3 vShipLocalN;
+
+            float shipHash(vec2 p) {
+              vec2 q = fract(p * vec2(123.34, 456.21));
+              q += dot(q, q + 45.32);
+              return fract(q.x * q.y);
+            }
+            float shipNoise(vec2 p) {
+              vec2 i = floor(p);
+              vec2 f = fract(p);
+              vec2 u = f * f * (3.0 - 2.0 * f);
+              return mix(
+                mix(shipHash(i), shipHash(i + vec2(1.0, 0.0)), u.x),
+                mix(shipHash(i + vec2(0.0, 1.0)), shipHash(i + vec2(1.0, 1.0)), u.x),
+                u.y
+              );
+            }
+          `)
+          .replace('#include <color_fragment>', `
+            #include <color_fragment>
+            vec3 sp = vShipLocalPos;
+            vec3 sn = normalize(vShipLocalN);
+            float deckMask = smoothstep(0.76, 0.94, sn.y)
+                           * smoothstep(3.8, 6.2, sp.y)
+                           * (1.0 - smoothstep(13.6, 16.4, sp.y));
+            float plateN = shipNoise(vec2(sp.z * 0.28, sp.y * 0.42));
+            float fineN  = shipNoise(vec2(sp.z * 1.15 + sp.x * 0.65, sp.y * 1.65));
+            float streak = shipNoise(vec2(sp.z * 1.45, sp.y * 0.16));
+            float grime  = smoothstep(0.56, 0.86, streak) * (1.0 - deckMask) * 0.22;
+            float panelVar = 0.88 + plateN * 0.16 + (fineN - 0.5) * 0.07;
+            // Richer weathered naval haze-grey steel + subtle rust/salt runoff streaks
+            diffuseColor.rgb *= panelVar;
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.74, 0.68, 0.62), grime);
+            // Dark charcoal non-skid foredeck & aft flight deck coating
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.45, 0.48, 0.53), deckMask);
+            // Dark wet waterline anti-fouling boot-top below y = 2.0 m
+            float wetHull = 1.0 - smoothstep(0.35, 2.35, sp.y);
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.58, 0.34, 0.30), wetHull * 0.62);
+          `)
+          .replace('#include <roughnessmap_fragment>', `
+            #include <roughnessmap_fragment>
+            float rDeck = smoothstep(0.76, 0.94, normalize(vShipLocalN).y)
+                        * smoothstep(3.8, 6.2, vShipLocalPos.y)
+                        * (1.0 - smoothstep(13.6, 16.4, vShipLocalPos.y));
+            float rVar = shipNoise(vec2(vShipLocalPos.z * 0.55, vShipLocalPos.y * 0.75));
+            float rWet = 1.0 - smoothstep(0.35, 2.35, vShipLocalPos.y);
+            roughnessFactor = clamp(roughnessFactor + (rVar - 0.5) * 0.26, 0.34, 0.74);
+            roughnessFactor = mix(roughnessFactor, 0.88, rDeck);
+            roughnessFactor = mix(roughnessFactor, 0.24, rWet * 0.80);
+          `)
+          .replace('#include <metalnessmap_fragment>', `
+            #include <metalnessmap_fragment>
+            float mDeck = smoothstep(0.76, 0.94, normalize(vShipLocalN).y)
+                        * smoothstep(3.8, 6.2, vShipLocalPos.y)
+                        * (1.0 - smoothstep(13.6, 16.4, vShipLocalPos.y));
+            float mVar = shipNoise(vec2(vShipLocalPos.z * 0.42 + 7.1, vShipLocalPos.y * 0.62));
+            metalnessFactor = clamp(metalnessFactor + (mVar - 0.5) * 0.22, 0.22, 0.58);
+            metalnessFactor = mix(metalnessFactor, 0.12, mDeck);
+          `);
+      };
       mat.needsUpdate = true;
     }
   });
   group.add(gltfScene);
 
-  const att = buildFrigateAttachments(deckY);
+  const att = buildFrigateAttachments(deckY, { isFallback: false });
   group.add(att.group);
 
   let flashEnergy = 0;
@@ -2423,6 +3756,9 @@ export function enhanceFrigateGLB(gltfScene) {
     deckY,
     obb: hullObb,
     obbs: [hullObb, superObb],
+    setLightingMood(mood) {
+      att.setMood(mood);
+    },
     triggerVlsFlash(cellIdx = 0) {
       const sock = att.vlsSockets[cellIdx % att.vlsSockets.length];
       if (sock) {
@@ -2430,7 +3766,8 @@ export function enhanceFrigateGLB(gltfScene) {
       }
       flashEnergy = 1.0;
     },
-    update(dt, _t) {
+    update(dt, t) {
+      att.updateStrobes(t);
       if (flashEnergy > 0.001) {
         flashEnergy = Math.max(0, flashEnergy - dt * 3.4);
         att.vlsFlashLight.intensity = flashEnergy * flashEnergy * 1150;
@@ -2461,17 +3798,40 @@ export function createFallbackFrigate() {
   };
 
   const navalMat = track(new THREE.MeshStandardMaterial({
-    color: 0x45515e,
+    color: 0x3b4856,
     map: maps.steelAlbedo,
     roughnessMap: maps.steelRough,
     normalMap: maps.steelNormal,
-    roughness: 0.48,
-    metalness: 0.62,
-    envMapIntensity: 1.05,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.54,
+    metalness: 0.44,
+    envMapIntensity: 1.02,
   }));
 
+  const nonSkidDeckMat = track(new THREE.MeshStandardMaterial({
+    color: 0x242c34,
+    map: maps.steelAlbedo,
+    roughnessMap: maps.concreteRough,
+    normalMap: maps.steelNormal,
+    roughness: 0.86,
+    metalness: 0.14,
+    envMapIntensity: 0.65,
+  }));
+
+  const bootMat = track(new THREE.MeshStandardMaterial({
+    color: 0x5c2320,
+    roughnessMap: maps.steelRough,
+    roughness: 0.36,
+    metalness: 0.22,
+    envMapIntensity: 0.72,
+  }));
+
+  const boot = new THREE.Mesh(track(createChamferedBoxGeometry(16.6, 2.2, 102.4, 0.25)), bootMat);
+  boot.position.set(0, -0.5, -26.0);
   const hull = new THREE.Mesh(track(createChamferedBoxGeometry(16.4, 9.6, 102.0, 0.45)), navalMat);
   hull.position.set(0, 3.6, -26.0);
+  const deckSlab = new THREE.Mesh(track(createChamferedBoxGeometry(15.2, 0.28, 98.0, 0.06)), nonSkidDeckMat);
+  deckSlab.position.set(0, deckY - 0.04, -26.0);
   const bow = new THREE.Mesh(track(new THREE.ConeGeometry(11.6, 26.0, 4)), navalMat);
   bow.rotation.x = Math.PI * 0.5;
   bow.rotation.y = Math.PI * 0.25;
@@ -2481,9 +3841,9 @@ export function createFallbackFrigate() {
   bridge.position.set(0, 14.0, -32.0);
   const mast = new THREE.Mesh(track(new THREE.CylinderGeometry(0.85, 2.4, 15.0, 8)), navalMat);
   mast.position.set(0, 26.5, -30.0);
-  group.add(hull, bow, bridge, mast);
+  group.add(boot, hull, deckSlab, bow, bridge, mast);
 
-  const att = buildFrigateAttachments(deckY);
+  const att = buildFrigateAttachments(deckY, { isFallback: true });
   group.add(att.group);
 
   let flashEnergy = 0;
@@ -2512,6 +3872,9 @@ export function createFallbackFrigate() {
     deckY,
     obb: hullObb,
     obbs: [hullObb, superObb],
+    setLightingMood(mood) {
+      att.setMood(mood);
+    },
     triggerVlsFlash(cellIdx = 0) {
       const sock = att.vlsSockets[cellIdx % att.vlsSockets.length];
       if (sock) {
@@ -2519,7 +3882,8 @@ export function createFallbackFrigate() {
       }
       flashEnergy = 1.0;
     },
-    update(dt, _t) {
+    update(dt, t) {
+      att.updateStrobes(t);
       if (flashEnergy > 0.001) {
         flashEnergy = Math.max(0, flashEnergy - dt * 3.4);
         att.vlsFlashLight.intensity = flashEnergy * flashEnergy * 1150;

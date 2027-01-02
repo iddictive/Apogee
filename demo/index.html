@@ -6,7 +6,7 @@
   <title>Apogee — Interactive 3D Missile Sandbox</title>
   <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=26" />
+  <link rel="stylesheet" href="./style.css?v=28" />
   <script type="importmap">
     {
       "imports": {
@@ -132,6 +132,16 @@
             <span id="val-quick-speed">1.0×</span>
             <input id="ctrl-quick-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation time scale" />
           </label>
+          <button id="audio-toggle-btn" class="icon-btn icon-only" type="button" data-sound-on="false" aria-pressed="false" title="Toggle sound (M)" aria-label="Enable sound">
+            <svg class="ui-icon icon-sound-on" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.75 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.75V6.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              <path d="M11 5.75C11.85 6.45 12.25 7.2 12.25 8C12.25 8.8 11.85 9.55 11 10.25M12.75 4.15C13.95 5.15 14.5 6.45 14.5 8C14.5 9.55 13.95 10.85 12.75 11.85" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+            <svg class="ui-icon icon-sound-off" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.75 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.75V6.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              <path d="M11.1 6.1L14.1 9.9M14.1 6.1L11.1 9.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+            </svg>
+          </button>
           <button id="btn-params" class="icon-btn icon-only" type="button" aria-expanded="false" aria-controls="inspector" title="Parameters (P)" aria-label="Parameters">
             <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M3 4.75H6.25M9.75 4.75H13M3 11.25H8.25M11.75 11.25H13" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
@@ -233,6 +243,23 @@
           </div>
         </div>
 
+        <div class="control-group" id="airdef-threat-group" hidden>
+          <div class="group-label">Air defense threat</div>
+          <div class="seg-well threat-pills" role="group" aria-label="Air defense threat mode">
+            <button class="pill-btn threat-btn active" data-threat="kinzhal" type="button" aria-pressed="true">Kinzhal</button>
+            <button class="pill-btn threat-btn" data-threat="mixed" type="button" aria-pressed="false">Mixed</button>
+            <button class="pill-btn threat-btn" data-threat="kalibr" type="button" aria-pressed="false">Kalibr</button>
+            <button class="pill-btn threat-btn" data-threat="zircon" type="button" aria-pressed="false">Zircon</button>
+            <button class="pill-btn threat-btn" data-threat="oreshnik" type="button" aria-pressed="false">Oreshnik</button>
+          </div>
+          <div class="toggles-grid single-col desktop-only">
+            <label class="toggle-tile">
+              <input id="ctrl-radar" type="checkbox" checked />
+              <span class="toggle-ui"><span>AN/MPQ-65 radar (G)</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            </label>
+          </div>
+        </div>
+
         <div class="control-group" id="warhead-group">
           <div class="group-label">Warhead</div>
           <div class="warhead-pills" role="group" aria-label="Warhead type">
@@ -246,6 +273,20 @@
             <div class="slider-meta"><span>Yield tier</span><output id="val-tier">1×</output></div>
             <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
           </label>
+        </div>
+
+        <div class="control-group" id="visuals-group">
+          <div class="group-label">Lighting &amp; optics</div>
+          <div class="seg-well mood-pills" role="group" aria-label="Lighting mood">
+            <button class="pill-btn mood-btn active" data-mood="day" type="button" aria-pressed="true">Day</button>
+            <button class="pill-btn mood-btn" data-mood="dusk" type="button" aria-pressed="false">Dusk</button>
+            <button class="pill-btn mood-btn" data-mood="night" type="button" aria-pressed="false">Night</button>
+          </div>
+          <div class="seg-well optics-pills" role="group" aria-label="Camera optics mode">
+            <button class="pill-btn optics-btn active" data-optics="optical" type="button" aria-pressed="true">Optical</button>
+            <button class="pill-btn optics-btn" data-optics="flir" type="button" aria-pressed="false">FLIR</button>
+            <button class="pill-btn optics-btn" data-optics="schlieren" type="button" aria-pressed="false">Schlieren</button>
+          </div>
         </div>
 
         <div class="control-group mobile-only" id="mobile-speed-group">
@@ -318,40 +359,48 @@
       </div>
     </aside>
 
-    <!-- Bottom Dock: Compact Telemetry + Clean Aim/Auto Capsule -->
+    <!-- Bottom Dock: Unified 2-Zone Telemetry Instrument + PPI Radar + Aim/Auto Capsule -->
     <div class="bottom-dock" data-allow-split-bar>
       <section class="floating-telemetry glass" id="telemetry-card" aria-label="Live flight telemetry">
-        <div class="telem-row">
-          <div class="telem-item telem-phase-col">
-            <span class="telem-label">Phase</span>
-            <span id="hud-phase" class="phase-tag">Cruise</span>
+        <div class="telem-header">
+          <div class="telem-status">
+            <span id="hud-phase-dot" class="telem-phase-dot" aria-hidden="true"></span>
+            <span id="hud-phase" class="telem-phase-text">Cruise</span>
           </div>
-          <div class="telem-item">
-            <span class="telem-label">Time</span>
-            <span id="hud-time" class="telem-val">0.00/0.00 s</span>
-          </div>
-          <div class="telem-item">
-            <span class="telem-label">Altitude</span>
-            <span id="hud-alt" class="telem-val">0.0 m</span>
-          </div>
-          <div class="telem-item telem-speed-col">
-            <span class="telem-label">Speed</span>
-            <span id="hud-speed" class="telem-val">0 m/s</span>
-          </div>
+          <span id="hud-time" class="telem-time">0.00 <span class="telem-time-total">/ 0.00 s</span></span>
         </div>
-        <div class="charts-well">
-          <div class="chart-box">
-            <div class="chart-head"><span>Altitude</span><span id="chart-alt-max" class="chart-max">0 m</span></div>
-            <canvas id="chart-alt" width="168" height="48"></canvas>
+        <div class="telem-columns">
+          <div class="telem-col">
+            <div class="telem-col-head">
+              <div class="telem-col-primary">
+                <span class="telem-col-label">Altitude</span>
+                <span id="hud-alt" class="telem-col-val">0.0 m</span>
+              </div>
+              <span id="chart-alt-max" class="telem-col-peak">↑ 0 m</span>
+            </div>
+            <canvas id="chart-alt" width="184" height="44"></canvas>
           </div>
-          <div class="chart-box">
-            <div class="chart-head"><span>Speed</span><span id="chart-spd-max" class="chart-max">0 m/s</span></div>
-            <canvas id="chart-spd" width="168" height="48"></canvas>
+          <div class="telem-col">
+            <div class="telem-col-head">
+              <div class="telem-col-primary">
+                <span class="telem-col-label">Speed</span>
+                <span id="hud-speed" class="telem-col-val">0 m/s</span>
+              </div>
+              <span id="chart-spd-max" class="telem-col-peak">↑ 0</span>
+            </div>
+            <canvas id="chart-spd" width="184" height="44"></canvas>
           </div>
         </div>
       </section>
 
       <div class="bottom-aim-slot">
+        <section id="tactical-radar-widget" class="tactical-radar-widget glass" aria-label="AN/MPQ-65 Tactical PPI Radar" hidden>
+          <div class="radar-head">
+            <span class="radar-title">AN/MPQ-65</span>
+            <span id="radar-range-readout" class="radar-meta">5.0 km</span>
+          </div>
+          <canvas id="tactical-radar-canvas" class="tactical-radar-canvas" width="312" height="312"></canvas>
+        </section>
         <div class="floating-fire-bar glass" id="fire-bar">
           <button id="btn-manual" class="fire-toggle" type="button" aria-pressed="false" title="Toggle click targeting (T or Shift+Click)">
             <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -419,6 +468,6 @@
     <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=27"></script>
+  <script type="module" src="./app.js?v=28"></script>
 </body>
 </html>

@@ -84,14 +84,23 @@ const SHORTCUT_COLUMNS = Object.freeze([
       ],
     },
     {
-      title: 'Cinema and escape',
+      title: 'Audio, optics and cinema',
       rows: [
+        { desc: 'Toggle procedural sound', keys: ['M'] },
+        { desc: 'Cycle optics (Optical/FLIR/Schlieren)', keys: ['I'] },
+        { desc: 'Cycle lighting (Day/Dusk/Night)', keys: ['N'] },
+        { desc: 'Toggle tactical PPI radar', keys: ['G'] },
         { desc: 'Hide or restore HUD', keys: ['H'] },
         { desc: 'Close overlay or restore HUD', keys: ['Esc'] },
       ],
     },
   ],
 ]);
+
+const LIGHTING_ORDER = Object.freeze(['day', 'dusk', 'night']);
+const LIGHTING_LABELS = Object.freeze({ day: 'Day', dusk: 'Dusk', night: 'Night' });
+const OPTICS_ORDER = Object.freeze(['optical', 'flir', 'schlieren']);
+const OPTICS_LABELS = Object.freeze({ optical: 'Optical', flir: 'FLIR Thermal', schlieren: 'Schlieren' });
 
 function formatTimeScale(v) {
   const n = Number.isFinite(v) ? v : 1.0;
@@ -122,7 +131,7 @@ function createSvgIcon(paths, strokeWidth = 1.45) {
 const KINZHAL_PATTERNS = Object.freeze(['Standard', 'Lofted', 'Depressed']);
 const KALIBR_PATTERNS = Object.freeze(['Dual pulse', 'Triple pulse', 'Extended']);
 
-const ACRONYMS = new Set(['VLS', 'H2K', 'ACM', 'SAM', 'IRBM', 'PAC-3']);
+const ACRONYMS = new Set(['VLS', 'H2K', 'ACM', 'SAM', 'IRBM', 'PAC-3', 'MIRV', 'CIWS', 'CLOS']);
 
 export function sizeRetinaCanvas(canvas, cssW, cssH) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -508,6 +517,12 @@ export function createApogeeHud(api) {
     onToggleHudHide,
     onParamChange,
     onSelectWarhead,
+    onSelectThreatMode,
+    onToggleRadar,
+    onSelectLightingMood,
+    onSelectOpticsMode,
+    onToggleAudio,
+    getAudioEnabled,
     onExportObj,
     onReset,
     getTelemetrySnapshot,
@@ -544,6 +559,7 @@ export function createApogeeHud(api) {
   const btnMobileCpp = $('btn-mobile-cpp');
   const mobileSheetBackdrop = $('mobile-sheet-backdrop');
   const btnParams = $('btn-params');
+  const btnAudio = $('audio-toggle-btn');
   const btnObj = $('btn-obj');
   const btnMobileObj = $('btn-mobile-obj');
   const btnCpp = $('btn-cpp');
@@ -553,11 +569,18 @@ export function createApogeeHud(api) {
   const inspectorEl = $('inspector');
   const flightControlsEl = $('flight-controls');
   const inspectControlsEl = $('inspect-controls');
+  const airdefThreatGroupEl = $('airdef-threat-group');
   const warheadGroupEl = $('warhead-group');
   const nuclearTierRowEl = $('nuclear-tier-row');
   const rowArcEl = $('row-arc');
   const rowPatternEl = $('row-pattern');
   const whButtons = [...document.querySelectorAll('.wh-btn')];
+  const threatButtons = [...document.querySelectorAll('.threat-btn')];
+  const moodButtons = [...document.querySelectorAll('.mood-btn')];
+  const opticsButtons = [...document.querySelectorAll('.optics-btn')];
+  const ctrlRadar = $('ctrl-radar');
+  const radarWidgetEl = $('tactical-radar-widget');
+  const radarRangeEl = $('radar-range-readout');
 
   const ctrlRange = $('ctrl-range');
   const valRange = $('val-range');
@@ -595,6 +618,7 @@ export function createApogeeHud(api) {
   const specSpan = $('spec-span');
 
   const telemetryCard = $('telemetry-card');
+  const hudPhaseDot = $('hud-phase-dot');
   const hudPhase = $('hud-phase');
   const hudTime = $('hud-time');
   const hudAlt = $('hud-alt');
@@ -1003,7 +1027,7 @@ export function createApogeeHud(api) {
     if (!cppBridgeStatusEl) return;
     const status = typeof getCrossLinkStatus === 'function' ? getCrossLinkStatus() : null;
     if (status && status.linked) {
-      const ver = status.bridgeVersion ? `v${status.bridgeVersion}` : 'v21.1';
+      const ver = status.bridgeVersion ? `v${status.bridgeVersion}` : 'v23.0';
       cppBridgeStatusEl.textContent = `Live bridge: Shockwave ${ver}`;
       cppBridgeStatusEl.classList.add('live');
     } else {
@@ -1275,6 +1299,16 @@ export function createApogeeHud(api) {
     if (specSpan && span != null) specSpan.textContent = `${Number(span).toFixed(2)} u`;
   }
 
+  function syncAudioButton() {
+    if (!btnAudio) return;
+    const on = Boolean(typeof getAudioEnabled === 'function' ? getAudioEnabled() : state.audioEnabled);
+    btnAudio.dataset.soundOn = on ? 'true' : 'false';
+    btnAudio.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btnAudio.setAttribute('aria-label', on ? 'Mute sound' : 'Enable sound');
+    btnAudio.setAttribute('title', on ? 'Mute sound (M)' : 'Enable sound (M)');
+    btnAudio.classList.toggle('active', on);
+  }
+
   function syncUI() {
     const camMode = state.camMode || 'overview';
     const inspect = camMode === 'inspect';
@@ -1289,6 +1323,7 @@ export function createApogeeHud(api) {
     }
 
     syncCameraButtons();
+    syncAudioButton();
 
     // Context-aware visibility: zero placebo controls!
     if (flightControlsEl) flightControlsEl.hidden = inspect;
@@ -1301,8 +1336,39 @@ export function createApogeeHud(api) {
 
     if (rowArcEl) rowArcEl.hidden = airDef || state.type === Type.Zircon;
     if (rowPatternEl) rowPatternEl.hidden = !hasPattern;
+    if (airdefThreatGroupEl) airdefThreatGroupEl.hidden = !airDef;
     if (warheadGroupEl) warheadGroupEl.hidden = airDef;
     if (nuclearTierRowEl) nuclearTierRowEl.hidden = airDef || state.warhead !== WarheadKind.Nuclear;
+
+    const radarAllowed = window.innerWidth >= 900;
+    const radarShown = !inspect && airDef && radarAllowed && state.radarVisible !== false;
+    if (radarWidgetEl) radarWidgetEl.hidden = !radarShown;
+    if (ctrlRadar) ctrlRadar.checked = radarAllowed && state.radarVisible !== false;
+    if (radarRangeEl) {
+      const maxKm = (Math.max(4500, (Number(state.range) || 3500) + 900) / 1000).toFixed(1);
+      radarRangeEl.textContent = `${maxKm} km`;
+    }
+
+    const activeThreat = state.threatMode || 'kinzhal';
+    for (const btn of threatButtons) {
+      const active = btn.dataset.threat === activeThreat;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    const activeMood = state.lightingMood || 'day';
+    for (const btn of moodButtons) {
+      const active = btn.dataset.mood === activeMood;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    const activeOptics = state.opticsMode || 'optical';
+    for (const btn of opticsButtons) {
+      const active = btn.dataset.optics === activeOptics;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
 
     // Sliders
     if (ctrlRange && Number.isFinite(state.range)) ctrlRange.value = String(Math.round(state.range));
@@ -1388,13 +1454,13 @@ export function createApogeeHud(api) {
 
   function drawSparkline(canvas, values, color, progress, eventMarkers) {
     if (!canvas) return;
-    const cssW = 168;
-    const cssH = 48;
+    const cssW = Math.max(120, Math.round(canvas.clientWidth || 184));
+    const cssH = 44;
     const ctx = sizeRetinaCanvas(canvas, cssW, cssH);
     if (!ctx) return;
 
     ctx.clearRect(0, 0, cssW, cssH);
-    const padY = 6;
+    const padY = 5;
     const plotH = cssH - padY * 2;
     const baseY = cssH - padY;
 
@@ -1498,11 +1564,30 @@ export function createApogeeHud(api) {
     const mach = Number.isFinite(snap.mach) ? snap.mach : speedMps / isaSpeedOfSound(altM);
 
     if (hudPhase) hudPhase.textContent = phase;
-    if (hudTime) hudTime.textContent = `${elapsed.toFixed(2)}/${dur.toFixed(2)} s`;
-    if (hudAlt) hudAlt.textContent = `${altM.toFixed(1)} m`;
+    if (hudPhaseDot) {
+      const meta = TYPE_META.find((m) => m.id === state.type);
+      const lowerPhase = phase.toLowerCase();
+      let dotColor = meta ? meta.color : '#38bdf8';
+      if (cleared || lowerPhase === 'standby') dotColor = '#666666';
+      else if (lowerPhase.includes('impact') || lowerPhase.includes('reentry') || lowerPhase.includes('mirv')) dotColor = '#f97316';
+      else if (lowerPhase.includes('h2k') || lowerPhase.includes('intercept') || lowerPhase.includes('ciws')) dotColor = '#22d3ee';
+      hudPhaseDot.style.backgroundColor = dotColor;
+    }
+    if (hudTime) {
+      hudTime.innerHTML = `${elapsed.toFixed(2)} <span class="telem-time-total">/ ${dur.toFixed(2)} s</span>`;
+    }
+    if (hudAlt) {
+      hudAlt.textContent = altM >= 100
+        ? `${Math.round(altM).toLocaleString('en-US')} m`
+        : `${altM.toFixed(1)} m`;
+    }
     if (hudSpeed) {
-      hudSpeed.textContent =
-        speedMps >= 15 ? `${Math.round(speedMps)} m/s M${mach.toFixed(1)}` : `${Math.round(speedMps)} m/s`;
+      const spdStr = Math.round(speedMps).toLocaleString('en-US');
+      if (speedMps >= 15) {
+        hudSpeed.innerHTML = `${spdStr} m/s <span class="telem-mach">M ${mach.toFixed(1)}</span>`;
+      } else {
+        hudSpeed.textContent = `${spdStr} m/s`;
+      }
     }
 
     if (mobHudPhase) mobHudPhase.textContent = phase;
@@ -1526,8 +1611,8 @@ export function createApogeeHud(api) {
         ? Math.max(0, ...spdSeries)
         : 0;
 
-    if (chartAltMax) chartAltMax.textContent = `${Math.round(altPeak)} m`;
-    if (chartSpdMax) chartSpdMax.textContent = `${Math.round(spdPeak)} m/s`;
+    if (chartAltMax) chartAltMax.textContent = `↑ ${Math.round(altPeak).toLocaleString('en-US')} m`;
+    if (chartSpdMax) chartSpdMax.textContent = `↑ ${Math.round(spdPeak).toLocaleString('en-US')}`;
 
     const progress = Number.isFinite(snap.progress)
       ? snap.progress
@@ -1723,6 +1808,11 @@ export function createApogeeHud(api) {
     syncUI();
   });
 
+  listen(btnAudio, 'click', () => {
+    onToggleAudio?.();
+    syncAudioButton();
+  });
+
   listen(btnParams, 'click', (e) => {
     e.stopPropagation();
     closeTypeMenu();
@@ -1830,6 +1920,38 @@ export function createApogeeHud(api) {
       const wh = parseInt(btn.dataset.wh, 10);
       if (!Number.isFinite(wh)) return;
       onSelectWarhead?.(wh);
+      syncUI();
+    });
+  }
+
+  for (const btn of threatButtons) {
+    listen(btn, 'click', () => {
+      const threat = btn.dataset.threat;
+      if (!threat) return;
+      onSelectThreatMode?.(threat);
+      syncUI();
+    });
+  }
+
+  listen(ctrlRadar, 'change', (e) => {
+    onToggleRadar?.(Boolean(e.target.checked));
+    syncUI();
+  });
+
+  for (const btn of moodButtons) {
+    listen(btn, 'click', () => {
+      const mood = btn.dataset.mood;
+      if (!mood) return;
+      onSelectLightingMood?.(mood);
+      syncUI();
+    });
+  }
+
+  for (const btn of opticsButtons) {
+    listen(btn, 'click', () => {
+      const optics = btn.dataset.optics;
+      if (!optics) return;
+      onSelectOpticsMode?.(optics);
       syncUI();
     });
   }
@@ -1975,6 +2097,37 @@ export function createApogeeHud(api) {
       onStepFrame?.();
       syncUI();
       updateTelemetry();
+    } else if (code === 'KeyM') {
+      e.preventDefault();
+      if (e.repeat) return;
+      onToggleAudio?.();
+      syncAudioButton();
+      const on = Boolean(typeof getAudioEnabled === 'function' ? getAudioEnabled() : state.audioEnabled);
+      showToast(on ? 'Sound on' : 'Sound muted', 1400);
+    } else if (code === 'KeyI') {
+      e.preventDefault();
+      if (e.repeat) return;
+      const curIdx = OPTICS_ORDER.indexOf(state.opticsMode || 'optical');
+      const nextOpt = OPTICS_ORDER[(curIdx + 1) % OPTICS_ORDER.length];
+      onSelectOpticsMode?.(nextOpt);
+      syncUI();
+      showToast(`Optics: ${OPTICS_LABELS[nextOpt] || nextOpt}`, 1500);
+    } else if (code === 'KeyN') {
+      e.preventDefault();
+      if (e.repeat) return;
+      const curIdx = LIGHTING_ORDER.indexOf(state.lightingMood || 'day');
+      const nextMood = LIGHTING_ORDER[(curIdx + 1) % LIGHTING_ORDER.length];
+      onSelectLightingMood?.(nextMood);
+      syncUI();
+      showToast(`Lighting: ${LIGHTING_LABELS[nextMood] || nextMood}`, 1500);
+    } else if (code === 'KeyG') {
+      if (!isAirDefense(state.type) || window.innerWidth < 900) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const nextVis = state.radarVisible === false;
+      onToggleRadar?.(nextVis);
+      syncUI();
+      showToast(nextVis ? 'AN/MPQ-65 radar on' : 'AN/MPQ-65 radar hidden', 1400);
     } else if (code === 'KeyH') {
       e.preventDefault();
       if (e.repeat) return;
@@ -2003,6 +2156,7 @@ export function createApogeeHud(api) {
   listen(window, 'resize', () => {
     syncCollapseLabel();
     syncMobileBackdrop();
+    syncUI();
     if (typePortalMenu && !typePortalMenu.hidden) positionTypeMenu();
     if (linksPortalMenu && !linksPortalMenu.hidden) positionLinksMenu();
     if (lastTelemetrySnap) updateTelemetry(lastTelemetrySnap);
@@ -2017,6 +2171,7 @@ export function createApogeeHud(api) {
   return {
     renderTypeButtons,
     syncUI,
+    syncAudioButton,
     syncCrossLinkBadge,
     openCppModal,
     setCppTab,

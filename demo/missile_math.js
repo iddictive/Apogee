@@ -1796,6 +1796,10 @@ export function sampleAeroState(
     const active = safeAge < 2.5 || (safeAge >= 4.0 && safeAge < 5.0);
     motorThrottle = active ? (safeAge < 2.5 ? 1.0 : 0.55) : 0;
     phase = safeAge < 2.5 ? 'Boost' : safeAge < 4.0 ? 'Coast' : safeAge < 5.0 ? 'Sustain' : 'Terminal';
+  } else if (type === Type.Pantsir) {
+    const active = safeAge >= 0 && safeAge < 2.2;
+    motorThrottle = active ? 1.0 : 0;
+    phase = active ? 'Boost' : 'CLOS Glide';
   } else if (type === Type.Zircon) {
     const ramp = variedRamp(Type.Zircon, variation);
     motorThrottle = 1.0;

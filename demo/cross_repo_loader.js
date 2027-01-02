@@ -16,10 +16,10 @@ function normalizeBaseUrl(rawBase, fallbackBase) {
 }
 
 function buildBridgeUrlFromBase(baseHref, version) {
-  const v = encodeURIComponent(String(version || '21'));
+  const v = encodeURIComponent(String(version || '23'));
   if (/\.m?js(\?.*)?$/i.test(baseHref)) {
     const url = new URL(baseHref);
-    if (!url.searchParams.has('v')) url.searchParams.set('v', String(version || '21'));
+    if (!url.searchParams.has('v')) url.searchParams.set('v', String(version || '23'));
     return url.href;
   }
   const normalized = baseHref.endsWith('/') ? baseHref : `${baseHref}/`;
@@ -37,11 +37,11 @@ function buildBridgeUrlFromBase(baseHref, version) {
  * @returns {Array<{ mode: string, url: string }>}
  */
 export function resolveShockwaveBridgeCandidates({
-  version = '22',
+  version = '23',
   baseUrl = import.meta.url,
   search = typeof window !== 'undefined' && window.location ? window.location.search : '',
 } = {}) {
-  const v = encodeURIComponent(String(version || '21'));
+  const v = encodeURIComponent(String(version || '23'));
   const candidates = [];
   const seen = new Set();
 
@@ -145,7 +145,7 @@ function isValidShockwaveBridge(mod) {
  * @param {{ version?: string, timeoutMs?: number }} [opts]
  * @returns {Promise<{ linked: boolean, mode: string, sourceUrl: string|null, bridge: object|null, error?: string }>}
  */
-export async function loadShockwaveBridge({ version = '22', timeoutMs = 2600 } = {}) {
+export async function loadShockwaveBridge({ version = '23', timeoutMs = 2600 } = {}) {
   const candidates = resolveShockwaveBridgeCandidates({ version });
   let lastError = null;
 

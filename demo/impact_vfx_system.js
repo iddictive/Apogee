@@ -10,7 +10,7 @@
 //   forward-fanned for shallow sea-skim impacts) + live ocean ring-wave & flash-light impulses
 
 import * as THREE from 'three';
-import { WarheadKind, nuclearYieldForTier } from './missile_math.js?v=27';
+import { WarheadKind, nuclearYieldForTier } from './missile_math.js?v=28';
 
 const MAX_ACTIVE_BLASTS = 8;
 const MAX_ACTIVE_SHOCKS = 8;
@@ -495,6 +495,7 @@ uniform sampler3D uNoiseTex;
 uniform vec3 uCenter;
 uniform float uRadius;
 uniform float uAge;
+uniform float uLife;
 uniform float uSeed;
 uniform float uSurface;      // 0=Sea, 1=Land, 2=Air
 uniform vec2 uWindXZ;
@@ -545,19 +546,20 @@ float nuclearCoarseDist(vec3 p, float safeAge, float growth, float height, float
 
 // Returns vec3(density, thermalTemp, wilsonCondMask)
 vec3 nuclearField(
-  vec3 q, float age, vec4 variant, float surface, vec2 windNorm, float stepHint,
+  vec3 q, float age, float life, vec4 variant, float surface, vec2 windNorm, float stepHint,
   vec3 deflectNorm, float obsExcl, float leeAtten, vec3 boxLo, vec3 boxHi
 ) {
   if (obsExcl <= 0.001) return vec3(0.0);
   vec3 contactPt = q;
   float safeAge = max(age, 0.001);
+  float safeLife = life > 0.1 ? life : 16.5;
   bool isAir = surface > 1.5;
   bool isWater = surface < 0.5;
   bool isLand = !isAir && !isWater;
 
   float growth = 1.0 - exp(-safeAge * (1.35 + variant.y * 0.28));
   float height = nuclearStemHeight(safeAge, variant.z - 0.5);
-  float spread = 0.20 + growth * (0.94 + variant.w * 0.12) + 0.19 * pow(safeAge, 0.86);
+  float spread = 0.20 + growth * (0.94 + variant.w * 0.12) + 0.19 * pow(safeAge, 0.86) / (1.0 + 0.042 * safeAge);
 
   vec2 windShift = nuclearWindOffset(q.y, safeAge, windNorm, isAir);
   vec3 qs = vec3(q.x - windShift.x, q.y, q.z - windShift.y) + deflectNorm;
@@ -575,10 +577,10 @@ vec3 nuclearField(
               + dot(axis3, vec2(variant.z - 0.5, variant.w - 0.5) * 0.18);
 
   // Full rounded convective mushroom dome + boiling lower toroidal roll collar
-  float anvilFlat = 1.0 - 0.12 * smoothstep(2.8, 6.8, safeAge);
-  float torusR = (0.12 + growth * 0.36 + 0.038 * pow(safeAge, 0.74)) * (1.0 + lobes);
+  float anvilFlat = 1.0 - 0.14 * smoothstep(2.8, safeLife * 0.72, safeAge);
+  float torusR = (0.12 + growth * 0.36 + 0.038 * pow(safeAge, 0.74) / (1.0 + 0.035 * safeAge)) * (1.0 + lobes);
   float vortexTorus = length(vec2(radial - rollRadius, capY + 0.08 * growth)) - torusR;
-  float crownH = (0.22 + growth * 0.58 + 0.048 * pow(safeAge, 0.68)) * anvilFlat;
+  float crownH = (0.22 + growth * 0.58 + 0.048 * pow(safeAge, 0.68) / (1.0 + 0.035 * safeAge)) * anvilFlat;
   float head = (length(vec3(qs.x / max(spread, 0.05), capY / max(crownH, 0.05), qs.z / max(spread, 0.05))) - 1.0 - lobes * 0.24) * spread;
   float airCloud = softUnion(head, vortexTorus, 0.22);
 
@@ -599,11 +601,13 @@ vec3 nuclearField(
   float rNormW = radial / max(spread * 1.12, 0.16);
   float domeArchY = crownH * 0.86 * sqrt(max(0.0, 1.0 - min(0.95, rNormW * rNormW * 0.84))) + 0.045;
   float wY = capY - domeArchY;
+  float wDomeFade = max(1.0 - smoothstep(safeLife * 0.30, safeLife * 0.68, safeAge), 0.0);
   float wDomeBand = exp(-sq(wY / 0.058)) * (1.0 - smoothstep(0.62, 1.04, rNormW))
-                  * smoothstep(0.28, 1.05, safeAge) * (1.0 - smoothstep(4.2, 8.2, safeAge));
+                  * smoothstep(0.28, 1.05, safeAge) * (wDomeFade > 1e-5 ? pow(wDomeFade, 1.55) : 0.0);
 
   // Curved lenticular twin stem condensation collars
-  float collarFade = smoothstep(0.35, 1.20, safeAge) * (1.0 - smoothstep(3.2, 7.2, safeAge));
+  float collarRem = max(1.0 - smoothstep(safeLife * 0.24, safeLife * 0.60, safeAge), 0.0);
+  float collarFade = smoothstep(0.35, 1.20, safeAge) * (collarRem > 1e-5 ? pow(collarRem, 1.55) : 0.0);
   float collarArch = -0.065 * sq(radial / max(spread * 0.72, 0.16));
   float collarBand1 = exp(-sq((qs.y - (height * 0.36 + 0.10 + collarArch)) / 0.082))
                     * smoothstep(0.14, 0.34, radial) * (1.0 - smoothstep(0.36, 0.76, radial)) * collarFade;
@@ -613,7 +617,7 @@ vec3 nuclearField(
   if (!isAir) {
     float together = smoothstep(0.10, 1.05, safeAge);
     crownY = mix(0.28 + 0.16 * growth, height, together);
-    pinch = smoothstep(1.95, 5.60, safeAge);
+    pinch = smoothstep(safeLife * 0.16, safeLife * 0.56, safeAge);
     float throatFloor = isLand ? -0.18 : -0.05;
     wakeBottom = mix(throatFloor, max(0.05, height * 0.28), pinch);
     wakeT = saturate((qs.y - wakeBottom) / max(crownY - wakeBottom, 0.14));
@@ -631,14 +635,15 @@ vec3 nuclearField(
 
     // Rolling 3D cauliflower base-surge torus (undulating crest height, NOT a flat pale disc!)
     float surgeSpread = isWater
-      ? (0.30 + growth * 0.68 + 0.18 * pow(safeAge, 0.80))
-      : (0.38 + growth * 0.90 + 0.28 * pow(safeAge, 0.82));
+      ? (0.30 + growth * 0.68 + 0.18 * pow(safeAge, 0.80) / (1.0 + 0.04 * safeAge))
+      : (0.38 + growth * 0.90 + 0.28 * pow(safeAge, 0.82) / (1.0 + 0.04 * safeAge));
     float surgeH = isWater
-      ? min(0.18, (0.11 + 0.07 * growth) * (1.0 - 0.34 * smoothstep(2.8, 6.8, safeAge)))
-      : min(0.26, (0.15 + 0.11 * growth) * (1.0 - 0.26 * smoothstep(3.4, 7.8, safeAge)));
-    surgeFade = isWater
-      ? (1.0 - smoothstep(3.2, 7.8, safeAge))
-      : (1.0 - smoothstep(4.2, 9.0, safeAge));
+      ? min(0.18, (0.11 + 0.07 * growth) * (1.0 - 0.34 * smoothstep(safeLife * 0.22, safeLife * 0.68, safeAge)))
+      : min(0.26, (0.15 + 0.11 * growth) * (1.0 - 0.26 * smoothstep(safeLife * 0.26, safeLife * 0.74, safeAge)));
+    float surgeRem = isWater
+      ? max(1.0 - smoothstep(safeLife * 0.24, safeLife * 0.72, safeAge), 0.0)
+      : max(1.0 - smoothstep(safeLife * 0.30, safeLife * 0.78, safeAge), 0.0);
+    surgeFade = surgeRem > 1e-5 ? pow(surgeRem, 1.45) : 0.0;
     float surgeCenterY = isWater ? (0.075 * (0.65 + 0.35 * growth)) : 0.10;
     floorMask = smoothstep(localFloorY - 0.04, localFloorY + 0.05, contactPt.y);
 
@@ -694,27 +699,42 @@ vec3 nuclearField(
              * (1.0 - smoothstep(height - 0.18, height + 0.18, qs.y));
   }
 
-  float breakup = smoothstep(5.0, 9.5, safeAge);
-  float disperse = 1.0 - smoothstep(6.4, 9.8, safeAge);
-  float wispField = billow * 0.64 + ridge * 0.20 + fineTear * 0.16;
-  float filamentMask = smoothstep(mix(0.16, 0.56, breakup), mix(0.60, 0.88, breakup), wispField + (1.0 - breakup) * 0.10);
+  // Genuine edge-inward 3D Worley/FBM volumetric erosion scaled cleanly to uLife (ZERO hardcoded 9.8s cutoff or 0.28 floor!):
+  // Outer shell & bottom stem shred first; upper wind-drifted cumulus crown wisps linger longest and reach 0.0 before uLife.
+  float breakup = smoothstep(safeLife * 0.36, safeLife * 0.985, safeAge);
+  float breakupPow = breakup > 1e-5 ? pow(breakup, 1.28) : 0.0;
+  float breakupSpatial = breakup > 1e-5 ? pow(breakup, 1.12) : 0.0;
+  float radialNorm = clamp(radial / max(spread * 1.05, 0.15), 0.0, 1.35);
+  float vertKeep = isAir
+    ? smoothstep(-spread * 0.85, spread * 0.65, capY)
+    : smoothstep(localFloorY + 0.08, height + crownH * 0.35, qs.y);
+  float windAlign = length(windNorm) > 1e-4 ? dot(safeXZ, normalize(windNorm)) : 0.0;
+  float spatialBias = radialNorm * 0.22 + (1.0 - vertKeep) * 0.24 - windAlign * 0.08 * breakup;
 
-  // Nyquist-safe volumetric cauliflower surface (>= 1.45 * stepHint -> ZERO blue-noise stipple grain!)
-  float sdf = cloud - churn * (0.38 + 0.18 * growth) + breakup * 0.34;
-  float edgeWidth = max(mix(0.074, 0.128, saturate(safeAge * 0.13)), stepHint * 1.52);
-  float density = (1.0 - smoothstep(-edgeWidth, edgeWidth * 1.18, sdf))
+  // Low-frequency velvety billow field mapped cleanly across [0..1] (ZERO high-frequency stipple grain!)
+  float smoothBillow = smoothstep(0.18, 0.74, n0.g * 0.76 + n1.g * 0.24);
+  float wispField = smoothstep(0.12, 0.78, smoothBillow * 0.78 + ridge * 0.22);
+  float erodeThresh = mix(0.06, 0.96, breakupPow) + spatialBias * breakupSpatial;
+  float erodeBand = mix(0.38, 0.22, breakup);
+  float filamentMask = smoothstep(erodeThresh, erodeThresh + erodeBand, wispField + (1.0 - breakup) * 0.14);
+
+  // Nyquist-safe volumetric cauliflower surface (>= 1.55 * stepHint -> ZERO blue-noise stipple grain!)
+  float sdf = cloud - churn * (0.38 + 0.18 * growth + 0.16 * breakup) + breakup * 0.08;
+  float edgeWidth = max(mix(0.078, 0.155, saturate(safeAge / max(safeLife * 0.70, 1.0))), stepHint * 1.65);
+  float density = (1.0 - smoothstep(-edgeWidth, edgeWidth * 1.25, sdf))
                 * filamentMask * 2.55 * clamp(stemErode, 0.0, 1.0);
 
-  // Curved silver-white Wilson condensation dome + twin stem collars (wispy lenticular edges)
+  // Curved silver-white Wilson condensation dome + twin stem collars (soft feathered wisps, zero blunt cut!)
   float humidGain = clamp(0.65 + uHumidity * 0.60, 0.45, 1.35);
-  float wilsonWisp = smoothstep(0.18, 0.72, n0.r * 0.55 + n1.g * 0.45);
+  float condErode = mix(0.16, 0.84, smoothstep(safeLife * 0.24, safeLife * 0.68, safeAge));
+  float wilsonWisp = smoothstep(condErode, condErode + 0.34, n0.r * 0.56 + n1.g * 0.32 + n2.b * 0.12);
   float wilsonDome = wDomeBand * wilsonWisp * humidGain;
   float wilsonCollar = max(collarBand1, collarBand2 * 0.88) * wilsonWisp * humidGain;
-  float condDens = max(wilsonDome * 1.08, wilsonCollar * 1.25) * (1.0 - breakup * 0.75);
+  float condDens = max(wilsonDome * 1.08, wilsonCollar * 1.25);
 
   if (!isAir) {
     float skirtGain = isLand ? 1.85 : 1.55;
-    float skirtErode = smoothstep(mix(0.20, 0.56, breakup), mix(0.62, 0.88, breakup), wispField);
+    float skirtErode = smoothstep(erodeThresh + 0.10 * breakup, erodeThresh + erodeBand + 0.10 * breakup, wispField);
     density = max(density, skirtMask * skirtGain * (0.55 + 0.65 * billow) * skirtErode);
     float groundClip = smoothstep(localFloorY - 0.04, localFloorY + 0.06, contactPt.y + (billow - 0.5) * 0.05);
     density *= groundClip;
@@ -727,7 +747,10 @@ vec3 nuclearField(
 
   float totalDens = max(density, condDens) * wallFade;
   float condMask = clamp(condDens / max(max(density, condDens), 1e-4), 0.0, 1.0);
-  totalDens *= smoothstep(0.0, 0.04, safeAge) * (0.28 + 0.72 * disperse) * (1.0 - smoothstep(9.1, 9.8, safeAge)) * obsExcl;
+  float tailRem = max(1.0 - smoothstep(safeLife * 0.74, safeLife * 0.985, safeAge), 0.0);
+  float tailEnv = tailRem > 1e-5 ? pow(tailRem, 1.20) : 0.0;
+  float volThin = 1.0 / (1.0 + 1.25 * (breakup > 1e-5 ? pow(breakup, 1.15) : 0.0));
+  totalDens *= smoothstep(0.0, 0.04, safeAge) * tailEnv * volThin * obsExcl;
 
   // Stark incandescent blackbody fire strictly inside deep folded crevices, anvil underside & throat
   float depthInside = clamp(-sdf * 3.8, 0.0, 1.0);
@@ -752,17 +775,18 @@ vec3 nuclearField(
 }
 
 // Fast single-fetch density tap for directional Beer-Powder self-shadowing
-float nuclearDensityFast(vec3 q, float age, vec4 variant, float surface, vec2 windNorm) {
+float nuclearDensityFast(vec3 q, float age, float life, vec4 variant, float surface, vec2 windNorm) {
   float safeAge = max(age, 0.001);
+  float safeLife = life > 0.1 ? life : 16.5;
   bool isAir = surface > 1.5;
   float growth = 1.0 - exp(-safeAge * (1.35 + variant.y * 0.28));
   float height = nuclearStemHeight(safeAge, variant.z - 0.5);
-  float spread = 0.20 + growth * (0.94 + variant.w * 0.12) + 0.19 * pow(safeAge, 0.86);
+  float spread = 0.20 + growth * (0.94 + variant.w * 0.12) + 0.19 * pow(safeAge, 0.86) / (1.0 + 0.042 * safeAge);
   vec2 wShift = nuclearWindOffset(q.y, safeAge, windNorm, isAir);
   vec3 qs = vec3(q.x - wShift.x, q.y, q.z - wShift.y);
   float radial = length(qs.xz);
   float capY = qs.y - height;
-  float crownH = (0.22 + growth * 0.58 + 0.048 * pow(safeAge, 0.68)) * (1.0 - 0.12 * smoothstep(2.8, 6.8, safeAge));
+  float crownH = (0.22 + growth * 0.58 + 0.048 * pow(safeAge, 0.68) / (1.0 + 0.035 * safeAge)) * (1.0 - 0.14 * smoothstep(2.8, safeLife * 0.72, safeAge));
   float head = (length(vec3(qs.x / max(spread, 0.05), capY / max(crownH, 0.05), qs.z / max(spread, 0.05))) - 1.0) * spread;
   float d = head;
   if (!isAir) {
@@ -774,11 +798,13 @@ float nuclearDensityFast(vec3 q, float age, vec4 variant, float surface, vec2 wi
   float rawB = texture(uNoiseTex, (vec3(qs.x, qs.y - (height * 0.48 + safeAge * 0.30), qs.z) * 1.24 + identity) * 0.52).g;
   float billow = smoothstep(0.22, 0.84, rawB);
   float sdf = d - (billow - 0.46) * 0.42;
-  return (1.0 - smoothstep(-0.08, 0.12, sdf)) * 2.4 * smoothstep(0.16, 0.66, billow);
+  float thin = max(1.0 - smoothstep(safeLife * 0.42, safeLife * 0.98, safeAge), 0.0);
+  return (1.0 - smoothstep(-0.08, 0.12, sdf)) * 2.4 * smoothstep(0.16, 0.66, billow) * thin;
 }
 
 void main() {
-  if (uAge <= 0.0005 || uAge >= 9.8) discard;
+  float safeLife = uLife > 0.1 ? uLife : 16.5;
+  if (uAge <= 0.0005 || uAge >= safeLife) discard;
 
   vec3 ray;
   float stopWorld;
@@ -797,7 +823,7 @@ void main() {
   float safeAge = max(uAge, 0.001);
   float dynGrowth = 1.0 - exp(-safeAge * 1.48);
   float dynHeight = nuclearStemHeight(safeAge, 0.5);
-  float dynSpread = 0.20 + dynGrowth * 1.08 + 0.20 * pow(safeAge, 0.86);
+  float dynSpread = 0.20 + dynGrowth * 1.08 + 0.20 * pow(safeAge, 0.86) / (1.0 + 0.042 * safeAge);
 
   bool isLand = (uSurface > 0.5 && uSurface < 1.5);
   bool isAir = (uSurface > 1.5);
@@ -806,9 +832,9 @@ void main() {
   float wMag = length(rawWind);
   vec2 windNorm = wMag > 1.25 ? rawWind * (1.25 / wMag) : rawWind;
 
-  // Generous vertical & horizontal AABB bounds — ZERO top or side clipping through t = 9.8s!
+  // Generous vertical & horizontal AABB bounds — ZERO top or side clipping through full uLife!
   float minY = isAir ? -(1.25 + 0.20 * dynGrowth) : (isLand ? -0.26 : -0.10);
-  float crownHMax = 0.28 + dynGrowth * 0.66 + 0.06 * pow(safeAge, 0.68);
+  float crownHMax = 0.28 + dynGrowth * 0.66 + 0.06 * pow(safeAge, 0.68) / (1.0 + 0.035 * safeAge);
   float maxY = max(dynHeight + crownHMax + 1.08, dynHeight + dynSpread * 1.02) + 0.92;
 
   vec2 wAtLo = nuclearWindOffset(minY, safeAge, windNorm, isAir);
@@ -816,7 +842,7 @@ void main() {
   vec2 windMin = min(vec2(0.0), min(wAtLo, wAtHi));
   vec2 windMax = max(vec2(0.0), max(wAtLo, wAtHi));
 
-  float surgePad = isLand ? (1.25 + dynGrowth * 1.48 + 0.44 * pow(safeAge, 0.82)) : (0.98 + dynGrowth * 0.92 + 0.28 * pow(safeAge, 0.80));
+  float surgePad = isLand ? (1.25 + dynGrowth * 1.48 + 0.44 * pow(safeAge, 0.82) / (1.0 + 0.04 * safeAge)) : (0.98 + dynGrowth * 0.92 + 0.28 * pow(safeAge, 0.80) / (1.0 + 0.04 * safeAge));
   float padR = max(dynSpread * 1.52 + 0.92, surgePad + 0.64);
   vec3 boxLo = vec3(windMin.x - padR, minY, windMin.y - padR);
   vec3 boxHi = vec3(windMax.x + padR, maxY, windMax.y + padR);
@@ -864,7 +890,7 @@ void main() {
     }
 
     vec3 field = nuclearField(
-      p, uAge, variant, uSurface, windNorm, fineStep,
+      p, uAge, safeLife, variant, uSurface, windNorm, fineStep,
       deflectNorm, obsExcl, leeAtten, boxLo, boxHi
     );
 
@@ -875,9 +901,9 @@ void main() {
         // Skip shadow taps on wispy edges or blinding self-emissive cores; adaptive 1-to-2 tap Oz/Nubis
         float sunVis = 0.58;
         if (field.x >= 0.04 && field.y < 1.35) {
-          float dSun1 = nuclearDensityFast(p + sunDir * 0.14, uAge, variant, uSurface, windNorm);
+          float dSun1 = nuclearDensityFast(p + sunDir * 0.14, uAge, safeLife, variant, uSurface, windNorm);
           float dSun2 = (field.x > 0.28 && trans > 0.22)
-            ? nuclearDensityFast(p + sunDir * 0.34, uAge, variant, uSurface, windNorm)
+            ? nuclearDensityFast(p + sunDir * 0.34, uAge, safeLife, variant, uSurface, windNorm)
             : dSun1 * 0.65;
           sunVis = ozMultiScatter(dSun1, dSun2, field.x, hgPhase);
         }
@@ -1002,15 +1028,16 @@ vec4 evalFocusedBlast(
   float jetLife = 1.0 - smoothstep(0.24, 0.90, safeAge);
   float jetPunch = smoothstep(0.002, 0.040, safeAge);
   float flash = 1.0 - smoothstep(0.005, 0.22, safeAge);
-  float safeLife = life > 0.1 ? life : 6.2;
-  float plumeLife = smoothstep(0.015, 0.12, safeAge) * (1.0 - smoothstep(2.4, safeLife * 0.95, safeAge));
-  float plumeBreakup = smoothstep(2.0, safeLife * 0.95, safeAge);
+  float safeLife = life > 0.1 ? life : 10.2;
+  float plumeRem = max(1.0 - smoothstep(safeLife * 0.34, safeLife * 0.985, safeAge), 0.0);
+  float plumeLife = smoothstep(0.015, 0.12, safeAge) * (plumeRem > 1e-5 ? pow(plumeRem, 1.45) : 0.0);
+  float plumeBreakup = smoothstep(safeLife * 0.26, safeLife * 0.975, safeAge);
 
   float standoff = air ? 0.0 : 1.50;
   float fwdLen = mix(0.40, air ? 2.35 : (standoff + 0.38), jetPunch);
   float backLen = mix(0.08, 0.20, jetPunch);
-  float plumeTop = air ? (0.16 + 0.38 * pow(safeAge, 0.68)) : (0.72 + 0.85 * pow(safeAge, 0.72));
-  float plumeSpread = 0.25 + 0.34 * pow(safeAge, 0.62);
+  float plumeTop = air ? (0.16 + 0.38 * pow(safeAge, 0.68) / (1.0 + 0.045 * safeAge)) : (0.72 + 0.85 * pow(safeAge, 0.72) / (1.0 + 0.045 * safeAge));
+  float plumeSpread = 0.25 + 0.34 * pow(safeAge, 0.62) / (1.0 + 0.045 * safeAge);
 
   vec3 pNose = -inc * standoff;
   vec3 boxLo = min(vec3(0.0), min(pNose + inc * (fwdLen + 0.30), pNose - inc * (backLen + 0.30))) - vec3(0.65);
@@ -1099,11 +1126,15 @@ vec4 evalFocusedBlast(
 
         vec3 pWarp = curlWarpFast(vec3(qp.x, qp.y - plumeTop * 0.5 - safeAge * 0.26, qp.z) * 1.35 + noiseOff, uNoiseTex, 0.34);
         float pBillow = billowFbm2Fast(pWarp * 1.25, uNoiseTex);
-        float sdfP = dPlume - (pBillow - 0.46) * 0.46 + plumeBreakup * 0.22;
+        float pRadBias = clamp(xzR / max(plumeSpread * 0.95, 0.12), 0.0, 1.2) * 0.22;
+        float pBreakPow = plumeBreakup > 1e-5 ? pow(plumeBreakup, 0.90) : 0.0;
+        float pErodeT = mix(0.14, 0.95, pBreakPow) + pRadBias * plumeBreakup;
+        float pVolThin = 1.0 / (1.0 + 2.0 * (plumeBreakup > 1e-5 ? pow(plumeBreakup, 1.20) : 0.0));
+        float sdfP = dPlume - (pBillow - 0.46) * (0.46 + 0.18 * plumeBreakup) + plumeBreakup * 0.10;
         float pEdge = max(0.09, outerStep * 1.5);
         float sDens = (1.0 - smoothstep(-pEdge, pEdge * 1.5, sdfP))
-                    * smoothstep(mix(0.22, 0.60, plumeBreakup), mix(0.70, 0.90, plumeBreakup), pBillow)
-                    * plumeLife * 2.55 * obb.exclusion * obb.leeAtten;
+                    * smoothstep(pErodeT, pErodeT + mix(0.36, 0.16, plumeBreakup), pBillow + (1.0 - plumeBreakup) * 0.10)
+                    * plumeLife * pVolThin * 2.55 * obb.exclusion * obb.leeAtten;
         if (!air) sDens *= smoothstep(-0.10, 0.04, p.y);
         if (sDens > 0.004) {
           float sunLit = 0.24 + 0.76 * saturate(dot(safeNormalize(qp + vec3(0.0, 0.25, 0.0), vec3(0.0, 1.0, 0.0)), sunDir) * 0.5 + 0.5);
@@ -1151,25 +1182,27 @@ vec4 evalImpactField(
   bool isCluster = (kind > 3.5 && kind < 4.5);
   bool isThermo = (kind > 5.5 && kind < 6.5);
 
-  float flameEnd = isH2K ? 0.52 : (isThermo ? 2.20 : (isCluster ? 0.78 : 1.15));
-  float smokeStart = isH2K ? 1.85 : (isThermo ? 4.4 : (isCluster ? 2.4 : 3.6));
-  float safeLife = life > 0.1 ? life : (isH2K ? 4.2 : 8.5);
-  float effEnd = max(safeLife * 0.96, smokeStart + 1.0);
+  float flameEnd = isH2K ? 0.58 : (isThermo ? 2.40 : (isCluster ? 0.85 : 1.25));
+  float safeLife = life > 0.1 ? life : (isH2K ? 7.8 : (isThermo ? 13.5 : (isCluster ? 9.8 : 11.2)));
+  float smokeStart = safeLife * (isH2K ? 0.68 : 0.72);
+  float effEnd = safeLife * 0.985;
 
   float lightLife = smoothstep(0.003, 0.035, a) * (1.0 - smoothstep(flameEnd * 0.35, flameEnd, a));
-  float ashFade = 1.0 - smoothstep(smokeStart, effEnd, a);
-  float ashLife = smoothstep(0.03, 0.20, a) * pow(max(saturate(ashFade), 1e-5), 1.32);
-  float breakup = smoothstep(smokeStart * 0.65, effEnd, a);
+  float breakup = smoothstep(safeLife * 0.36, effEnd, a);
+  float ashFade = max(1.0 - smoothstep(smokeStart, effEnd, a), 0.0);
+  float ashLife = smoothstep(0.03, 0.18, a) * (ashFade > 1e-5 ? pow(ashFade, 1.20) : 0.0);
+  float volThin = 1.0 / (1.0 + 1.30 * (breakup > 1e-5 ? pow(breakup, 1.15) : 0.0));
   float pulse = 1.0 - smoothstep(0.006, isH2K ? 0.065 : (isThermo ? 0.18 : 0.11), a);
 
   float open = 1.0 - exp(-a * (isH2K ? 5.2 : (isThermo ? 2.4 : 3.2)));
   float climbRate = isH2K ? 0.24 : (isThermo ? 0.50 : 0.44);
   float baseH = air ? 0.0 : (isThermo ? 0.22 : 0.18);
-  float height = baseH + climbRate * pow(a, 0.74);
+  float ageDamp = 1.0 / (1.0 + 0.052 * a);
+  float height = baseH + climbRate * pow(a, 0.74) * ageDamp;
 
   float initR = isH2K ? 0.22 : (isThermo ? 0.34 : 0.25);
   float spreadRate = isH2K ? 0.28 : (isThermo ? 0.30 : 0.23);
-  float spread = initR + open * (isH2K ? 0.26 : (isThermo ? 0.32 : 0.20)) + spreadRate * pow(a, 0.62);
+  float spread = initR + open * (isH2K ? 0.26 : (isThermo ? 0.32 : 0.20)) + spreadRate * pow(a, 0.62) * ageDamp;
 
   vec2 windShift = impactWindOffset(p.y, a, wVel, air);
   vec3 q = vec3(p.x - windShift.x, p.y, p.z - windShift.y) + deflectNorm;
@@ -1206,14 +1239,14 @@ vec4 evalImpactField(
     float dEarly = min(length(qRot - vec3(0.0, height * 0.5, 0.0)) - spread * 0.78, dKnuckles);
     sdf = mix(dEarly, dVortex, morph);
   } else {
-    float pinch = smoothstep(1.8, isThermo ? 8.2 : 6.4, a);
+    float pinch = smoothstep(safeLife * 0.18, safeLife * 0.72, a);
     float stemBot = mix(localFloorY - 0.04, max(0.04, height * 0.26), pinch);
     float stemT = saturate((qRot.y - stemBot) / max(height - stemBot, 0.12));
     float stemR = spread * (0.28 + 0.18 * stemT) * mix(1.0, 0.46 + 0.54 * stemT, pinch);
     float dStem = max(radial - stemR, max(stemBot - qRot.y, qRot.y - height));
     sdf = softUnion(dVortex, dStem, 0.22);
     floorMask = smoothstep(localFloorY - 0.04, localFloorY + 0.06, p.y);
-    float skirtR = spread * (land ? (isThermo ? 1.44 : 1.24) : 1.16) + 0.16 * pow(a, 0.70);
+    float skirtR = spread * (land ? (isThermo ? 1.44 : 1.24) : 1.16) + 0.16 * pow(a, 0.70) * ageDamp;
     skirtH = (land ? (isThermo ? 0.24 : 0.20) : 0.15) * (0.72 + 0.36 * open) * (1.0 - 0.28 * breakup);
     dSkirt = length(vec2((radial - skirtR * 0.60) / max(skirtR * 0.44, 0.10), (qRot.y - skirtH * 0.38) / max(skirtH, 0.04))) - 1.0;
   }
@@ -1240,11 +1273,31 @@ vec4 evalImpactField(
   float turb = (billow - 0.46) * 0.72 + (ridge - 0.48) * 0.28;
 
   float skirtMask = air ? 0.0 : ((1.0 - smoothstep(-0.24, 0.28, dSkirt - turb * 0.54)) * floorMask * leeAtten);
-  float wispField = billow * 0.66 + ridge * 0.20 + n1.b * 0.14;
-  float erodeMask = smoothstep(mix(0.18, 0.62, breakup), mix(0.62, 0.90, breakup), wispField + (1.0 - breakup) * 0.08);
-  float sdfWarped = sdf - turb * (0.42 + 0.16 * open) + breakup * 0.24 * spread;
+  // Genuine edge-inward 3D Worley/FBM volumetric erosion (ZERO 0.34 floor, threshold climbs to 0.96!):
+  // Outer shell & bottom stem shred first; upper wind-drifted cumulus wisps linger longest and hit 0.0 before uLife.
+  float radialNorm = clamp(radial / max(spread * 1.05, 0.15), 0.0, 1.35);
+  float vertKeep = air
+    ? smoothstep(-spread * 0.85, spread * 0.65, capY)
+    : smoothstep(localFloorY + 0.06, height + spread * 0.25, qRot.y);
+  float qxzLen = length(q.xz);
+  float windBias = (length(wVel) > 1e-4 && qxzLen > 1e-4)
+    ? dot(q.xz / qxzLen, normalize(wVel))
+    : 0.0;
+  float spatialBias = radialNorm * 0.22 + (1.0 - vertKeep) * 0.22 - windBias * 0.08 * breakup;
+
+  // Smooth low-frequency billow field mapped cleanly across [0..1] (velvety cloudlets, ZERO grainy speckles!)
+  float smoothBillow = smoothstep(0.18, 0.74, n0.g * 0.76 + n1.g * 0.24);
+  float wispField = smoothstep(0.12, 0.78, smoothBillow * 0.78 + ridge * 0.22);
+  float breakupPow = breakup > 1e-5 ? pow(breakup, 1.35) : 0.0;
+  float breakupSpatial = breakup > 1e-5 ? pow(breakup, 1.15) : 0.0;
+  float erodeThresh = mix(0.06, 0.96, breakupPow) + spatialBias * breakupSpatial;
+  float erodeBand = mix(0.38, 0.22, breakup);
+  float erodeMask = smoothstep(erodeThresh, erodeThresh + erodeBand, wispField + (1.0 - breakup) * 0.14);
+  float skirtErode = smoothstep(erodeThresh + 0.10 * breakup, erodeThresh + erodeBand + 0.10 * breakup, wispField);
+  float sdfWarped = sdf - turb * (0.42 + 0.16 * open + 0.16 * breakup) + breakup * 0.08 * spread;
   float groundClip = air ? 1.0 : smoothstep(localFloorY - 0.04, localFloorY + 0.06, p.y + (billow - 0.5) * 0.05);
-  float shape = (1.0 - smoothstep(-edgeW, edgeW * 1.20, sdfWarped)) * groundClip;
+  float edgeEff = max(edgeW, stepHint * 1.68);
+  float shape = (1.0 - smoothstep(-edgeEff, edgeEff * 1.28, sdfWarped)) * groundClip;
 
   // Smooth interior-of-box envelope guarantees zero rectangular box clipping on any blast!
   vec3 bfLo = smoothstep(vec3(0.0), vec3(0.24), p - boxLo);
@@ -1252,8 +1305,8 @@ vec4 evalImpactField(
   float wallFade = bfLo.x * bfLo.z * bfHi.x * bfHi.y * bfHi.z * (air ? bfLo.y : 1.0);
 
   float baseGain = isThermo ? 4.8 : (isH2K ? 4.5 : 4.2);
-  float dens = max(shape * erodeMask * baseGain, skirtMask * erodeMask * (land ? 2.4 : 1.65) * groundClip);
-  dens *= max(ashLife * (0.34 + 0.66 * (1.0 - breakup)), lightLife * 0.96) * obsExcl * wallFade;
+  float dens = max(shape * erodeMask * baseGain, skirtMask * skirtErode * (land ? 2.4 : 1.65) * groundClip);
+  dens *= max(ashLife * volThin, lightLife * 0.96) * obsExcl * wallFade;
   if (dens < 0.002) return vec4(0.0);
 
   float depthInside = clamp(-sdfWarped / max(spread * 0.45, 0.08), 0.0, 1.0);
@@ -1319,8 +1372,9 @@ void main() {
   bool isThermo = (uKind > 5.5 && uKind < 6.5);
   float a = max(uAge, 0.001);
   float open = 1.0 - exp(-a * (isH2K ? 5.2 : (isThermo ? 2.4 : 3.2)));
-  float height = (air ? 0.0 : (isThermo ? 0.22 : 0.18)) + (isH2K ? 0.24 : (isThermo ? 0.50 : 0.44)) * pow(a, 0.74);
-  float spread = (isH2K ? 0.22 : (isThermo ? 0.34 : 0.25)) + open * (isH2K ? 0.26 : 0.28) + (isH2K ? 0.28 : 0.26) * pow(a, 0.62);
+  float ageDamp = 1.0 / (1.0 + 0.052 * a);
+  float height = (air ? 0.0 : (isThermo ? 0.22 : 0.18)) + (isH2K ? 0.24 : (isThermo ? 0.50 : 0.44)) * pow(a, 0.74) * ageDamp;
+  float spread = (isH2K ? 0.22 : (isThermo ? 0.34 : 0.25)) + open * (isH2K ? 0.26 : (isThermo ? 0.32 : 0.20)) + (isH2K ? 0.28 : (isThermo ? 0.30 : 0.23)) * pow(a, 0.62) * ageDamp;
 
   // Expanded AABB bounds with clean interior margin so no fireball ever clips a box wall!
   float topY = height + spread * 1.48 + 0.92;
@@ -1892,7 +1946,10 @@ void main() {
         float trans = 1.0;
         vec3 hazeCol = vec3(0.0);
         const int SHELL_STEPS = 8;
-        float fade = smoothstep(0.0, 0.08, uAge) * sq(1.0 - smoothstep(uPressureLife * 0.28, uPressureLife * 0.96, uAge));
+        float hazeU = smoothstep(uPressureLife * 0.18, uPressureLife * 0.96, uAge);
+        float hazeUPow = hazeU > 1e-5 ? pow(hazeU, 0.92) : 0.0;
+        float fadeRem = max(1.0 - smoothstep(uPressureLife * 0.20, uPressureLife * 0.985, uAge), 0.0);
+        float fade = smoothstep(0.0, 0.08, uAge) * (fadeRem > 1e-5 ? pow(fadeRem, 2.20) : 0.0);
 
         for (int seg = 0; seg < 2; ++seg) {
           if (seg >= segCount) break;
@@ -1907,13 +1964,16 @@ void main() {
             vec3 domeVec = vec3(p.x, isSurface ? max(0.0, p.y) : p.y, p.z);
             float domeDist = length(domeVec);
             vec3 domeDir = domeDist > 1e-4 ? (domeVec / domeDist) : vec3(0.0, 1.0, 0.0);
-            float humidity = fbm2Smooth(domeDir * 4.2 + variant.xyz * 4.0, uNoiseTex);
+            float humidity = fbm2Smooth(domeDir * 4.2 + variant.xyz * 4.0 - vec3(0.0, uAge * 0.35, 0.0), uNoiseTex);
+            float fineWisp = fbm2Smooth(domeDir * 9.5 + variant.yzx * 6.0 + vec3(uAge * 0.28, -uAge * 0.52, 0.0), uNoiseTex);
+            float wispMix = humidity * 0.62 + fineWisp * 0.38;
 
             float rDome = (domeDist - (front + width * (humidity - 0.5) * 0.06)) / width;
             float wakeBand = smoothstep(-1.12, -0.18, rDome) * (1.0 - smoothstep(-0.06, 0.12, rDome));
             float fresnel = pow(max(0.0, 1.0 - abs(dot(domeDir, ray))), 2.4);
             float strata = pow(max(0.0, 0.5 + 0.5 * sin((p.y / max(front, 0.25)) * 10.0 + variant.y * 6.0 + 3.0 * (humidity - 0.5))), 1.85);
-            float patchMask = smoothstep(0.42, 0.80, humidity);
+            float hazeThresh = mix(0.38, 0.92, hazeUPow);
+            float patchMask = smoothstep(hazeThresh, hazeThresh + mix(0.38, 0.16, hazeU), wispMix);
             float poleRelief = 1.0 - 0.62 * pow(max(abs(domeDir.y), 0.0), 2.2);
             float domeDensity = wakeBand * strata * patchMask * poleRelief * (0.14 + 0.86 * fresnel) * (isAir ? 0.68 : 0.78);
 
@@ -2131,10 +2191,11 @@ void main() {
   float halfLen = max(0.5 * tLen, 0.5 * minLen);
   vec3 worldPos = center + axis * (position.y * halfLen) + side * (position.x * width * taper);
 
-  // Water-entry fade below sea level (y < 0) + soft birth & end fade
+  // Water-entry fade below sea level (y < 0) + soft birth & feathered end fade reaching 0 before expiry
   float subFade = smoothstep(-2.4, 0.4, worldPos.y);
   float birthFade = smoothstep(0.0, 0.06, ageNorm);
-  float endFade = pow(max(0.0, 1.0 - ageNorm), 1.45);
+  float endRem = max(0.0, 1.0 - smoothstep(0.18, 0.985, ageNorm));
+  float endFade = endRem > 1e-5 ? pow(endRem, 1.75) : 0.0;
 
   vUv = position.xy * 0.5 + 0.5;
   vAgeNorm = ageNorm;
@@ -2193,16 +2254,24 @@ void main() {
   float r2 = dot(centered, centered);
   if (r2 >= 1.0) discard;
 
-  // Multi-scale aerated spray / droplet breakup (never a flat smooth sticker!)
+  // Multi-octave aerated spray / sea-mist wispy breakup (zero flat circular disc cutoff!)
   vec2 nCoord = vec2(vUv.x * 3.6 + vSeed * 13.7, vUv.y * 5.2 - vAgeNorm * 3.4 + vSeed * 7.1);
   float n0 = noise2(nCoord);
-  float n1 = noise2(nCoord * 2.4 + vec2(4.1, 1.9));
-  float foamTex = n0 * 0.62 + n1 * 0.38;
+  float n1 = noise2(nCoord * 2.4 + vec2(4.1 + n0 * 0.9, 1.9 - vAgeNorm * 1.4));
+  float n2 = noise2(nCoord * 5.1 + vec2(n1 * 1.2, -n0 * 1.1 + vAgeNorm * 2.1));
+  float foamTex = n0 * 0.46 + n1 * 0.34 + n2 * 0.20;
 
-  // Soft elliptical droplet envelope fading cleanly to 0 at quad perimeter
-  float radEnv = pow(max(0.0, 1.0 - r2), 1.45);
-  float droplets = smoothstep(mix(0.22, 0.50, vAgeNorm), 0.86, foamTex * 0.72 + radEnv * 0.56);
-  float alpha = radEnv * droplets * vAlpha;
+  // Soft feathered edge-inward mist erosion climbing smoothly to 0.94 with per-sheet phase offset
+  float radBase = max(0.0, 1.0 - r2);
+  float radEnv = radBase > 1e-5 ? pow(radBase, 1.55) : 0.0;
+  float sheetPhase = fract(vSeed * 0.4317) * 0.14;
+  float diss = smoothstep(0.14 + sheetPhase, 0.97, vAgeNorm);
+  float dissPow = diss > 1e-5 ? pow(diss, 0.92) : 0.0;
+  float sprayThresh = mix(0.18, 0.94, dissPow) + r2 * mix(0.18, 0.34, diss);
+  float sprayField = foamTex * 0.78 + radEnv * 0.22 * (1.0 - diss * 0.85);
+  float droplets = smoothstep(sprayThresh, sprayThresh + mix(0.32, 0.14, diss), sprayField);
+  float mistThin = 1.0 / (1.0 + 1.65 * (vAgeNorm > 1e-5 ? pow(clamp(vAgeNorm, 0.0, 1.0), 1.25) : 0.0));
+  float alpha = radEnv * droplets * mistThin * vAlpha;
   if (alpha <= 0.00005) discard;
 
   vec3 viewDir = normalize(uCamPos - vWorldPos);
@@ -2433,6 +2502,7 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
       uCenter: { value: new THREE.Vector3() },
       uRadius: { value: 100.0 },
       uAge: { value: 0.0 },
+      uLife: { value: 16.5 },
       uSeed: { value: 1.0 },
       uSurface: { value: 0.0 },
       uWindXZ: { value: new THREE.Vector2(4.5, 2.6) },
@@ -2764,12 +2834,12 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
       : isCluster ? 22.0 * scaleBoost
       : 34.0 * scaleBoost;
 
-    const life = isNuc ? 9.6
-      : isThermo ? 7.8
-      : isH2K ? 4.4
-      : isFocused ? 5.8
-      : isCluster ? 4.6
-      : 6.4;
+    const life = isNuc ? 16.5
+      : isThermo ? 13.5
+      : isH2K ? 7.8
+      : isFocused ? 10.2
+      : isCluster ? 9.8
+      : 11.2;
 
     // Always fold seed into [1..999) so GLSL float32 sin/cos/fract retain full precision on Metal GPUs!
     const rawSeedInt = Number.isFinite(opts.seed)
@@ -2922,9 +2992,9 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
         vy = (4.5 + rng() * 8.5) * vScale;
         drag = 0.85 + rng() * 0.45;
         grav = 14.0 + rng() * 6.0;
-        life = (1.40 + rng() * 1.15) * Math.pow(s, 0.20);
+        life = (2.10 + rng() * 1.65) * Math.pow(s, 0.22);
         w0 = (2.2 + rng() * 2.0) * s;
-        w1 = (7.2 + rng() * 5.2) * s;
+        w1 = (8.4 + rng() * 5.8) * s;
       }
 
       const i3 = idx * 3;
@@ -3094,20 +3164,34 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
       const r = b.radius;
       const safeAge = Math.max(b.age, 0.001);
 
-      // Compute generous world AABB matching GLSL bounds (zero cap/Wilson/Cluster clipping!)
-      let padXZ, minY, maxY;
+      // Compute generous world AABB matching GLSL bounds (including wind drift -> ZERO cap/Wilson/wind clipping!)
+      const wxRaw = nuclearVolMat.uniforms.uWindXZ.value.x / Math.max(r, 1.0);
+      const wzRaw = nuclearVolMat.uniforms.uWindXZ.value.y / Math.max(r, 1.0);
+      const wMag = Math.hypot(wxRaw, wzRaw);
+      const wCap = isNuc ? 1.25 : 1.50;
+      const wnx = wMag > wCap ? (wxRaw * wCap / wMag) : wxRaw;
+      const wnz = wMag > wCap ? (wzRaw * wCap / wMag) : wzRaw;
+      let padXZ, minY, maxY, windMinX = 0, windMaxX = 0, windMinZ = 0, windMaxZ = 0;
       if (isNuc) {
         const g = 1.0 - Math.exp(-safeAge * 1.48);
         const h = 0.24 + 0.98 * Math.pow(safeAge, 0.62) / (1.0 + 0.12 * safeAge);
-        const sp = 0.20 + g * 1.12 + 0.20 * Math.pow(safeAge, 0.86);
-        const crownHMax = 0.28 + g * 0.66 + 0.06 * Math.pow(safeAge, 0.68);
-        padXZ = Math.max(sp * 1.56 + 0.96, 2.55) * r;
+        const sp = 0.20 + g * 1.12 + 0.20 * Math.pow(safeAge, 0.86) / (1.0 + 0.042 * safeAge);
+        const crownHMax = 0.28 + g * 0.66 + 0.06 * Math.pow(safeAge, 0.68) / (1.0 + 0.035 * safeAge);
+        const surgePad = 1.25 + g * 1.48 + 0.44 * Math.pow(safeAge, 0.82) / (1.0 + 0.04 * safeAge);
+        padXZ = Math.max(sp * 1.56 + 0.96, surgePad + 0.70, 2.55) * r;
         minY = b.surface === 2 ? -(1.42 * r) : -0.32 * r;
         maxY = (Math.max(h + crownHMax + 1.12, h + sp * 1.06) + 0.98) * r;
+        const shearHi = 0.12 + 0.56 * Math.pow(Math.max(maxY / r + 0.08, 0.01), 0.72);
+        const wSpan = 0.24 * Math.pow(safeAge, 1.05) * shearHi * r;
+        windMinX = Math.min(0, wnx * wSpan);
+        windMaxX = Math.max(0, wnx * wSpan);
+        windMinZ = Math.min(0, wnz * wSpan);
+        windMaxZ = Math.max(0, wnz * wSpan);
       } else {
         const open = 1.0 - Math.exp(-safeAge * 3.0);
-        const h = (b.surface === 2 ? 0.0 : 0.22) + 0.52 * Math.pow(safeAge, 0.74);
-        const sp = 0.34 + open * 0.32 + 0.30 * Math.pow(safeAge, 0.62);
+        const ageDamp = 1.0 / (1.0 + 0.052 * safeAge);
+        const h = (b.surface === 2 ? 0.0 : 0.22) + 0.52 * Math.pow(safeAge, 0.74) * ageDamp;
+        const sp = 0.34 + open * 0.32 + 0.30 * Math.pow(safeAge, 0.62) * ageDamp;
         padXZ = (sp * 1.94 + 0.94) * r;
         minY = b.surface === 2 ? -(sp * 1.40 + 0.72) * r : -0.35 * r;
         maxY = (h + sp * 1.55 + 0.98) * r;
@@ -3115,11 +3199,17 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
           padXZ = Math.max(padXZ, 2.65 * r);
           maxY = Math.max(maxY, 2.85 * r);
         }
+        const hFac = b.surface === 2 ? (0.55 + 0.45 * Math.max(0, maxY / r + 0.8)) : (0.35 + 0.65 * Math.max(0, maxY / r));
+        const wSpan = 0.16 * Math.pow(safeAge, 1.05) * hFac * r;
+        windMinX = Math.min(0, wnx * wSpan);
+        windMaxX = Math.max(0, wnx * wSpan);
+        windMinZ = Math.min(0, wnz * wSpan);
+        windMaxZ = Math.max(0, wnz * wSpan);
       }
 
       const sc = projectWorldBoxToScissor(
-        b.center.x - padXZ, b.center.y + minY, b.center.z - padXZ,
-        b.center.x + padXZ, b.center.y + maxY, b.center.z + padXZ,
+        b.center.x + windMinX - padXZ, b.center.y + minY, b.center.z + windMinZ - padXZ,
+        b.center.x + windMaxX + padXZ, b.center.y + maxY, b.center.z + windMaxZ + padXZ,
         _vpMat, targetW, targetH, 12
       );
       if (!sc) continue;
@@ -3161,12 +3251,12 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
       u.uCenter.value.copy(b.center);
       u.uRadius.value = r;
       u.uAge.value = b.age;
+      u.uLife.value = b.life;
       u.uSeed.value = b.seed;
       u.uSurface.value = b.surface;
       u.uStepScale.value = stepScale;
       u.uObsCount.value = localObsCount;
       if (!isNuc) {
-        u.uLife.value = b.life;
         u.uKind.value = b.kindFloat;
         u.uIncoming.value.copy(b.incoming);
       }
@@ -3471,6 +3561,7 @@ export function createImpactVfxSystem(noise3D, blueNoiseTex) {
     nu.uCenter.value.copy(dummyCenter);
     nu.uRadius.value = 45.0;
     nu.uAge.value = 1.2;
+    nu.uLife.value = 16.5;
 
     const iu = impactVolMat.uniforms;
     iu.uInvVP.value.copy(_invVPMat);

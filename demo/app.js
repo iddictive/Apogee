@@ -1,5 +1,5 @@
-// Apogee Wave-B Complete Integration — 5-Pass Linear HDR WebGL2 Sandbox
-// Exclusively local Three.js r188 + Wave-A modules (?v=26), zero CDN dependencies,
+// Apogee Wave-E Complete Integration — 5-Pass Linear HDR WebGL2 Sandbox
+// Exclusively local Three.js r188 + Wave-E modules (?v=28), zero CDN dependencies,
 // zero EffectComposer/UnrealBloomPass, zero unseeded Math.random(), zero runtime shader stalls.
 
 import * as THREE from 'three';
@@ -43,18 +43,23 @@ import {
   sub,
   mag,
   hash01,
-} from './missile_math.js?v=27';
+} from './missile_math.js?v=28';
 import {
   COASTAL_BATTERY_SITE,
+  AIR_DEFENSE_THREATS,
   patriotVisualSpec,
+  pantsirMotorActive,
   buildPatriotVisualBuffers,
   simulatePatriotIntercept,
   exportPatriotOBJ,
-} from './patriot_sim.js?v=26';
+} from './patriot_sim.js?v=28';
 import {
   SUN_DIR,
+  LIGHTING_MOODS,
+  resolveLightingMood,
   DEFAULT_ISLAND_SPECS,
   MAX_WORLD_OBBS,
+  MAX_SKIM_WAKES,
   sampleWindXZ,
   createSharedNoise3DTexture,
   getWorldObstacleObbs,
@@ -63,7 +68,7 @@ import {
   createAtmosphereSystem,
   createOceanSystem,
   createSculptedIslands,
-} from './world_atmosphere_shaders.js?v=26';
+} from './world_atmosphere_shaders.js?v=28';
 import {
   createHighCraftMissile,
   createOreshnikStage1Mesh,
@@ -72,27 +77,34 @@ import {
   createNavalTargetVessel,
   enhanceFrigateGLB,
   createFallbackFrigate,
-} from './airframe_models.js?v=26';
+} from './airframe_models.js?v=28';
 import {
   buildBlueNoise64Texture,
   createHalfDepthPass,
   createVolBilateralCompositeMaterial,
   createPostBloomPipeline,
-} from './vfx_post.js?v=26';
+} from './vfx_post.js?v=28';
 import {
   createVolumetricPlumePool,
   createReentryPlasmaPool,
   createMachConePool,
-} from './plume_reentry_shaders.js?v=26';
+} from './plume_reentry_shaders.js?v=28';
 import {
   createContrailSystem,
   createEventPuffPool,
-} from './contrail_smoke_system.js?v=26';
-import { loadShockwaveBridge } from './cross_repo_loader.js?v=27';
-import { createImpactVfxSystem } from './impact_vfx_system.js?v=26';
-import { createDebrisSparksSystem } from './debris_sparks_system.js?v=26';
-import { createApogeeHud } from './hud.js?v=26';
-import { createCameraDirector } from './camera_director.js?v=26';
+} from './contrail_smoke_system.js?v=28';
+import { loadShockwaveBridge } from './cross_repo_loader.js?v=28';
+import { createImpactVfxSystem } from './impact_vfx_system.js?v=28';
+import { createDebrisSparksSystem } from './debris_sparks_system.js?v=28';
+import { createApogeeAudioEngine } from './audio_engine.js?v=28';
+import {
+  buildOreshnikMirvPlan,
+  createOreshnikMirvPool,
+  createCiwsDefenseSystem,
+  createTacticalRadarCanvas,
+} from './mirv_ciws_system.js?v=28';
+import { createApogeeHud } from './hud.js?v=28';
+import { createCameraDirector } from './camera_director.js?v=28';
 
 // ============================================================================
 // 1. Core Simulation State & Deterministic Capture Mode Detection
@@ -102,6 +114,10 @@ let externalCaptureMode = searchParams.get('capture') === '1';
 if (externalCaptureMode) {
   document.body.classList.add('capture-mode');
 }
+
+const RADAR_MIN_VIEWPORT_PX = 900;
+const isRadarViewportAllowed = () => window.innerWidth >= RADAR_MIN_VIEWPORT_PX;
+let desktopRadarPref = true;
 
 const DEFAULT_STATE = Object.freeze({
   type: Type.Kinzhal,
@@ -120,6 +136,10 @@ const DEFAULT_STATE = Object.freeze({
   timeScale: 1.0,
   warhead: WarheadKind.Conventional,
   nuclearTier: 1,
+  threatMode: 'kinzhal',
+  radarVisible: isRadarViewportAllowed(),
+  lightingMood: 'day',
+  opticsMode: 'optical',
   camMode: 'overview',
   showIslands: true,
   manualAim: false,
@@ -132,6 +152,7 @@ const DEFAULT_STATE = Object.freeze({
 
 const state = {
   ...DEFAULT_STATE,
+  radarVisible: isRadarViewportAllowed(),
   targetNormal: { x: 0, y: 1, z: 0 },
   elapsed: 0,
   flightDuration: 1,
@@ -141,9 +162,16 @@ const state = {
   chartEventMarkers: [],
 };
 
+function syncRadarForViewport() {
+  state.radarVisible = isRadarViewportAllowed() ? desktopRadarPref : false;
+  return state.radarVisible;
+}
+
 const AUTO_LOOP_COOLDOWN_SEC = 2.6;
-const SUN_COLOR_LIN = new THREE.Color(1.05, 0.92, 0.78);
-const AMBIENT_SKY_LIN = new THREE.Color(0.20, 0.27, 0.38);
+const activeSunDir = SUN_DIR.clone();
+const activeSunColorLin = new THREE.Color(1.05, 0.92, 0.78);
+const activeAmbientSkyLin = new THREE.Color(0.20, 0.27, 0.38);
+let activeMoodCfg = LIGHTING_MOODS.day;
 
 // ============================================================================
 // 2. WebGL2 Renderer, 5-Pass Linear HDR Targets & Zero-Feedback-Loop Blits
@@ -722,6 +750,9 @@ new GLTFLoader().load(
     frigateHolder.remove(oldFrigate.group);
     oldFrigate.dispose();
     activeFrigate = enhanced;
+    if (typeof activeFrigate.setLightingMood === 'function') {
+      activeFrigate.setLightingMood(state.lightingMood);
+    }
     frigateHolder.add(activeFrigate.group);
     resolveFrigateReady(true);
   },
@@ -814,16 +845,35 @@ function alignObjectToNormal(obj, normalVec) {
 }
 
 // ============================================================================
-// 5. Wave-A Pooled Volumetric Flight & Impact VFX Systems
+// 5. Wave-E Pooled Volumetric Flight, MIRV, CIWS, Spatial Audio & Impact VFX Systems
 // ============================================================================
-const plumePool = createVolumetricPlumePool(noise3D, blueNoiseTex, 16);
+const MAX_PLUME_SLOTS = 32;
+const plumePool = createVolumetricPlumePool(noise3D, blueNoiseTex, MAX_PLUME_SLOTS);
 const plasmaPool = createReentryPlasmaPool(noise3D, blueNoiseTex, 8);
 const machConePool = createMachConePool(noise3D, blueNoiseTex, 12);
-const contrailSystem = createContrailSystem(noise3D, 28);
-const eventPuffPool = createEventPuffPool(noise3D, 64);
+const contrailSystem = createContrailSystem(noise3D, 56);
+const eventPuffPool = createEventPuffPool(noise3D, 128);
 
-// Load live Shockwave pure-leaf runtime bridge BEFORE GPU warm-up & rAF start (zero first-impact stall!)
-const crossBridgeResult = await loadShockwaveBridge({ version: '22', timeoutMs: 2600 });
+// Procedural Spatial Physics Audio (polite opt-in: defaults OFF, 0 AudioContext before user gesture!)
+const audioEngine = createApogeeAudioEngine({ seed: 0x2027a90e });
+
+// Oreshnik 6-Warhead Hypersonic MIRV Pool, 30 mm Rotary CIWS & AN/MPQ-65 PPI Radar Scope
+const mirvPool = createOreshnikMirvPool({ maxWarheads: 36 });
+const ciwsSystem = createCiwsDefenseSystem({ engageRangeM: 950, rpm: 3800 });
+const tacticalRadarEl = document.getElementById('tactical-radar-canvas');
+const tacticalRadar = tacticalRadarEl ? createTacticalRadarCanvas(tacticalRadarEl, { size: 156 }) : null;
+
+const _camRightScratch = new THREE.Vector3(1, 0, 0);
+function getCameraRightVec() {
+  camera.updateMatrixWorld();
+  _camRightScratch.setFromMatrixColumn(camera.matrixWorld, 0);
+  if (_camRightScratch.lengthSq() > 1e-6) _camRightScratch.normalize();
+  else _camRightScratch.set(1, 0, 0);
+  return _camRightScratch;
+}
+
+// Load live Shockwave v23 pure-leaf runtime bridge BEFORE GPU warm-up & rAF start (zero first-impact stall!)
+const crossBridgeResult = await loadShockwaveBridge({ version: '23', timeoutMs: 2600 });
 const shockwaveBridge = crossBridgeResult.linked ? crossBridgeResult.bridge : null;
 const isShockwaveLinked = Boolean(
   crossBridgeResult.linked &&
@@ -836,7 +886,7 @@ const crossLinkState = {
   mode: isShockwaveLinked ? crossBridgeResult.mode : 'offline-fallback',
   sourceUrl: isShockwaveLinked ? crossBridgeResult.sourceUrl : null,
   bridgeVersion: isShockwaveLinked
-    ? (shockwaveBridge.SHOCKWAVE_BRIDGE_VERSION || '21.1')
+    ? (shockwaveBridge.SHOCKWAVE_BRIDGE_VERSION || '23.0')
     : null,
   bridgeRepo: isShockwaveLinked
     ? (shockwaveBridge.SHOCKWAVE_BRIDGE_REPO || 'iddictive/Shockwave')
@@ -854,10 +904,13 @@ function getCrossLinkStatus() {
     bridgeRepo: crossLinkState.bridgeRepo,
     activeEngine: crossLinkState.activeEngine,
     impactsDriven: crossLinkState.impactsDriven,
+    hasActiveSeaSplash: typeof impactVfx?.hasActiveSeaSplash === 'function'
+      ? impactVfx.hasActiveSeaSplash()
+      : false,
   };
 }
 
-// Live Shockwave engine when linked; impact_vfx_system.js strictly as clean offline-fallback
+// Live Shockwave v23 engine (including Baker-shot sea water columns!) when linked; local fallback offline
 const impactVfx = isShockwaveLinked
   ? shockwaveBridge.createShockwaveImpactEngine(renderer, noise3D, {
       blueNoiseTex,
@@ -865,6 +918,7 @@ const impactVfx = isShockwaveLinked
       enableSparks: true,
       enableStreamers: true,
       enableFocusedLance: true,
+      enableSeaSplash: true,
     })
   : createImpactVfxSystem(noise3D, blueNoiseTex);
 
@@ -875,11 +929,93 @@ function spawnImpactBlast(blastOpts) {
 
 const debrisSparks = createDebrisSparksSystem();
 
-impactVfx.setSunLighting(SUN_DIR, SUN_COLOR_LIN, AMBIENT_SKY_LIN);
+impactVfx.setSunLighting(activeSunDir, activeSunColorLin, activeAmbientSkyLin);
 scene.add(impactVfx.group);
 scene.add(debrisSparks.group);
+scene.add(mirvPool.group);
+scene.add(ciwsSystem.group);
 smokeScene.add(contrailSystem.group);
 smokeScene.add(eventPuffPool.group);
+
+function applyLightingMood(mood, { resetIris = false } = {}) {
+  const { key, cfg } = resolveLightingMood(mood);
+  state.lightingMood = key;
+  activeMoodCfg = cfg;
+  activeSunDir.copy(cfg.sunDir);
+  activeSunColorLin.copy(cfg.sunColorLin);
+  activeAmbientSkyLin.copy(cfg.ambientSkyLin);
+
+  keyLight.position.copy(cfg.sunDir).multiplyScalar(2800);
+  keyLight.color.setHex(cfg.keyColorHex);
+  keyLight.intensity = cfg.keyIntensity;
+  hemiLight.color.setHex(cfg.hemiSky);
+  hemiLight.groundColor.setHex(cfg.hemiGround);
+  hemiLight.intensity = state.camMode === 'inspect' ? 0.44 : cfg.hemiIntensity;
+  rimLight.color.setHex(cfg.rimColorHex);
+  rimLight.intensity = cfg.rimIntensity;
+  underFill.color.setHex(cfg.underFillHex);
+  underFill.intensity = cfg.underFillIntensity;
+
+  atmosphere.setLightingMood(key);
+  ocean.setLightingMood(key);
+  islands.setLightingMood(key);
+  targetVessel.setLightingMood(key);
+  patriotBattery.setLightingMood(key);
+  pantsirBattery.setLightingMood(key);
+  if (activeFrigate && typeof activeFrigate.setLightingMood === 'function') {
+    activeFrigate.setLightingMood(key);
+  }
+  impactVfx.setSunLighting(cfg.sunDir, cfg.sunColorLin, cfg.ambientSkyLin);
+  if (resetIris && typeof postBloom.resetExposure === 'function') {
+    postBloom.resetExposure(cfg.exposureBias);
+  }
+  return key;
+}
+
+function applyOpticsMode(mode) {
+  const normalized = postBloom.setOpticsMode(mode);
+  state.opticsMode = normalized;
+  return normalized;
+}
+
+function updateCiwsMountsForAzimuth(threatAz) {
+  const rightX = Math.cos(threatAz);
+  const rightZ = -Math.sin(threatAz);
+  const fwdX = Math.sin(threatAz);
+  const fwdZ = Math.cos(threatAz);
+  const padY = COASTAL_BATTERY_SITE.patriot.padTopY;
+  ciwsSystem.setMounts([
+    {
+      id: 'ciws_port',
+      pos: { x: -rightX * 13.5 + fwdX * 9.5, y: padY + 4.4, z: -rightZ * 13.5 + fwdZ * 9.5 },
+      kind: 'battery',
+      rpm: 4000,
+    },
+    {
+      id: 'ciws_stbd',
+      pos: { x: rightX * 13.5 + fwdX * 9.5, y: padY + 4.4, z: rightZ * 13.5 + fwdZ * 9.5 },
+      kind: 'battery',
+      rpm: 3600,
+    },
+  ]);
+}
+
+function maybeApplyBargeDamage(hitPos, yieldScale = 1.0, seed = 1) {
+  if (isAirDefense(state.type) || state.targetY > 2.5 || !hitPos) return false;
+  const dist = Math.hypot(hitPos.x - state.targetX, hitPos.z - state.targetZ);
+  const dmgRadius = Math.max(95, 120 * Math.sqrt(Math.max(0.4, yieldScale)));
+  if (dist > dmgRadius) return false;
+  targetVessel.applyImpactDamage(hitPos, yieldScale, seed);
+  audioEngine.triggerImpact({
+    kind: 'barge',
+    pos: hitPos,
+    cameraPos: camera.position,
+    cameraRight: getCameraRightVec(),
+    scale: Math.min(1.6, Math.max(0.6, yieldScale)),
+    seed: (seed ^ 0x51a3) >>> 0,
+  });
+  return true;
+}
 
 const salvoGroup = new THREE.Group();
 salvoGroup.name = 'SalvoGroup';
@@ -1154,10 +1290,23 @@ function updateSlipstream(tr, vel, fwd, simDt, tauWake = 0.12) {
 }
 
 function resetMissileRuntimeFlags() {
+  mirvPool.resetRuntime();
+  ciwsSystem.resetRuntime();
+  targetVessel.resetDamage();
+  patriotBattery.resetDamage();
+  pantsirBattery.resetDamage();
+  if (typeof postBloom.resetExposure === 'function') {
+    postBloom.resetExposure(activeMoodCfg.exposureBias);
+  }
   for (const m of state.missiles) {
     m.launched = false;
     m.exploded = false;
     m.threatImpacted = false;
+    m.ciwsKilled = false;
+    m.ciwsKillTime = 0;
+    m.ciwsKillPos = null;
+    m.mirvSplitTriggered = false;
+    m.mirvAllImpacted = false;
     m.vlsSteamSpawned = false;
     m.pivotJetWasActive = false;
     m.stageSeparated = false;
@@ -1188,7 +1337,10 @@ function resetMissileRuntimeFlags() {
       for (const d of m.clusterDarts) d.exploded = false;
     }
     if (m.acmPulses) {
-      for (const p of m.acmPulses) p._wispSpawned = false;
+      for (const p of m.acmPulses) {
+        p._wispSpawned = false;
+        p._audioTriggered = false;
+      }
     }
   }
 }
@@ -1203,6 +1355,10 @@ function clearAllVfx() {
   eventPuffPool.clear();
   impactVfx.clear();
   debrisSparks.clear();
+  mirvPool.resetRuntime();
+  ciwsSystem.resetRuntime();
+  audioEngine.cancelPending();
+  ocean.setSkimWakes([]);
   recentNuclearBlasts.length = 0;
   dynamicBlastLight.intensity = 0;
 }
@@ -1248,6 +1404,13 @@ function precomputeCharts() {
     let prev = start;
     for (let i = 0; i <= N; ++i) {
       const tSec = i * dt;
+      if (lead.mirvPlan && tSec >= lead.mirvPlan.tSplit) {
+        const rvSt = lead.mirvPlan.sampleWarhead(0, tSec);
+        alts.push(Math.max(0, rvSt.pos.y));
+        spds.push(rvSt.speed);
+        prev = rvSt.pos;
+        continue;
+      }
       const u = Math.min(1, tSec / fullDur);
       const p = position(state.type, start, mTarget, u, fullDur, lead.variation);
       alts.push(Math.max(0, p.y));
@@ -1260,7 +1423,11 @@ function precomputeCharts() {
     } else if (state.type === Type.Oreshnik) {
       const st = computeOreshnikStageState(0, fullDur, lead.variation);
       if (st.tSep < effDur) markers.push({ progress: st.tSep / effDur, label: 'Stage 1' });
-      if (st.tBurnout < effDur) markers.push({ progress: st.tBurnout / effDur, label: 'MECO' });
+      if (lead.mirvPlan && lead.mirvPlan.tSplit < effDur) {
+        markers.push({ progress: lead.mirvPlan.tSplit / effDur, label: 'MIRV' });
+      } else if (st.tBurnout < effDur) {
+        markers.push({ progress: st.tBurnout / effDur, label: 'MECO' });
+      }
     } else if (state.warhead === WarheadKind.Cluster && lead.clusterSplitSec > 0 && lead.clusterSplitSec < effDur) {
       markers.push({ progress: lead.clusterSplitSec / effDur, label: 'Cluster' });
     }
@@ -1273,7 +1440,14 @@ function precomputeCharts() {
 
 function rebuildScenario(reframeCamera = false) {
   disposeSalvoMissiles();
+  mirvPool.clear();
   clearAllVfx();
+  targetVessel.resetDamage();
+  patriotBattery.resetDamage();
+  pantsirBattery.resetDamage();
+  if (typeof postBloom.resetExposure === 'function') {
+    postBloom.resetExposure(activeMoodCfg.exposureBias);
+  }
   state.missiles = [];
   state.elapsed = 0;
   state.cleared = false;
@@ -1282,10 +1456,11 @@ function rebuildScenario(reframeCamera = false) {
   const airDef = isAirDefense(state.type);
   const meta = TYPE_META.find((m) => m.id === state.type) || TYPE_META[0];
 
-  // Align coastal Air-Defense battery azimuth toward threat direction
+  // Align coastal Air-Defense battery azimuth & twin 30 mm CIWS mounts toward threat direction
   const threatAz = Math.atan2(target.x, target.z);
   patriotBattery.setThreatAzimuth(threatAz);
   pantsirBattery.setThreatAzimuth(threatAz);
+  updateCiwsMountsForAzimuth(threatAz);
 
   // Position naval target vessel & tactical target reticle
   targetVessel.setPosition(target.x, 0, target.z, 0.25);
@@ -1338,18 +1513,23 @@ function rebuildScenario(reframeCamera = false) {
         z: fwdZ * threatRange + rightZ * latSpread,
       };
       const defenseOrigin = { x: 0, y: COASTAL_BATTERY_SITE.patriot.padTopY, z: 0 };
-      const threatDur = duration(Type.Kinzhal, threatStart, defenseOrigin, threatVar);
+      const activeThreatMode = state.threatMode || 'kinzhal';
+      const legacyThreatDur = activeThreatMode === 'kinzhal'
+        ? duration(Type.Kinzhal, threatStart, defenseOrigin, threatVar)
+        : 0;
       const ic = simulatePatriotIntercept(
         defenseOrigin,
         threatStart,
-        Type.Kinzhal,
-        threatDur,
+        activeThreatMode,
+        legacyThreatDur,
         threatVar,
         variation,
         {
           forceMiss: isMiss,
           serial,
           samType: state.type,
+          threatMode: activeThreatMode,
+          islands: state.showIslands ? DEFAULT_ISLAND_SPECS : [],
           cellIndex: i,
           salvoIndex: i,
           salvoSeed: state.salvoSeed,
@@ -1402,6 +1582,12 @@ function rebuildScenario(reframeCamera = false) {
         samPath: ic.samPath,
         threatPath: ic.threatPath,
         threatType: ic.threatType,
+        threatKey: ic.threatKey || 'kinzhal',
+        isSeaSkimmer: Boolean(ic.isSeaSkimmer),
+        ciwsEligible: ic.ciwsEligible !== false,
+        ciwsKilled: false,
+        ciwsKillTime: 0,
+        ciwsKillPos: null,
         threatStart,
         threatDur: ic.threatDur,
         threatVar,
@@ -1501,6 +1687,7 @@ function rebuildScenario(reframeCamera = false) {
     salvoGroup.add(airframe.group);
 
     let stage1Visual = null;
+    let mirvPlan = null;
     if (state.type === Type.Oreshnik) {
       stage1Visual = createOreshnikStage1Mesh({ initialHeat: 0.0 });
       stage1Visual.group.visible = false;
@@ -1512,6 +1699,44 @@ function rebuildScenario(reframeCamera = false) {
     let clusterDarts = null;
     let clusterSplitSec = -1;
     let missileTotalDur = launchDelay + effectiveDur;
+
+    // Oreshnik 6-Warhead Hypersonic MIRV Bus (past MECO/apogee -> 6 independent RVs in 0.75 s volley!)
+    if (state.type === Type.Oreshnik && state.warhead !== WarheadKind.Cluster) {
+      mirvPlan = buildOreshnikMirvPlan(
+        launchOrigin,
+        missileTarget,
+        fullDur,
+        variation,
+        (state.salvoSeed * 197 + i * 59 + 13) >>> 0,
+        {
+          getGroundHeight: (x, z) => (
+            state.showIslands && typeof islands.evalIslandHeight === 'function'
+              ? Math.max(0, islands.evalIslandHeight(x, z))
+              : 0
+          ),
+        }
+      );
+      mirvPool.registerSalvo(mirvPlan, launchDelay, i);
+      effectiveDur = Math.max(effectiveDur, mirvPlan.endTime);
+      missileTotalDur = Math.max(missileTotalDur, launchDelay + mirvPlan.endTime);
+
+      // Subtle Overview fan preview wires for all 6 hypersonic MIRV reentry branches
+      for (let rvIdx = 0; rvIdx < mirvPlan.count; ++rvIdx) {
+        const rvPts = mirvPlan.sampleTrajectoryPoints(rvIdx, 36);
+        if (rvPts && rvPts.length >= 2) {
+          trajectoryLinesGroup.add(new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(
+              rvPts.map((pt) => new THREE.Vector3(pt.x, pt.y, pt.z))
+            ),
+            new THREE.LineBasicMaterial({
+              color: 0xf97316,
+              transparent: true,
+              opacity: i === 0 ? 0.22 : 0.10,
+            })
+          ));
+        }
+      }
+    }
 
     if (state.warhead === WarheadKind.Cluster) {
       let splitU = 0.72 * maxSampleT;
@@ -1593,6 +1818,9 @@ function rebuildScenario(reframeCamera = false) {
       stage1Visual,
       stage1Body: null,
       stageSeparated: false,
+      mirvPlan,
+      mirvSplitTriggered: false,
+      mirvAllImpacted: false,
       clusterPool,
       clusterDarts,
       clusterSplitSec,
@@ -1641,6 +1869,8 @@ function applyCameraMode(reframe = true, forceSnap = false, preserveOverride = f
   targetReticle.visible = !inspect && !airDef && (showOverviewLines || state.manualAim);
   impactVfx.group.visible = !inspect;
   debrisSparks.group.visible = !inspect;
+  mirvPool.group.visible = !inspect && state.type === Type.Oreshnik;
+  ciwsSystem.group.visible = !inspect && airDef;
   contrailSystem.group.visible = !inspect;
   eventPuffPool.group.visible = !inspect;
 
@@ -1651,7 +1881,7 @@ function applyCameraMode(reframe = true, forceSnap = false, preserveOverride = f
   keyLight.visible = !inspect;
   rimLight.visible = !inspect;
   underFill.visible = !inspect;
-  hemiLight.intensity = inspect ? 0.44 : 0.64;
+  hemiLight.intensity = inspect ? 0.44 : activeMoodCfg.hemiIntensity;
 
   if (inspect) {
     aimReticle.visible = false;
@@ -1772,6 +2002,20 @@ const oceanPlumeLightsBuf = Array.from({ length: 6 }, () => ({
   col: new THREE.Vector3(),
 }));
 
+const skimWakesPool = Array.from({ length: MAX_SKIM_WAKES }, () => ({
+  x: 0,
+  z: 0,
+  headingRad: 0,
+  intensity: 0,
+}));
+let lastSkimWakesCount = 0;
+
+const ciwsThreatsBuf = [];
+const radarInterceptorsBuf = [];
+const radarThreatsBuf = [];
+const radarInterceptPtsBuf = [];
+const _mirvCamFwd = new THREE.Vector3(0, -1, 0);
+
 function getTelemetrySnapshot() {
   const altSeries = state.chartAltData;
   const spdSeries = state.chartSpdData;
@@ -1795,15 +2039,21 @@ function getTelemetrySnapshot() {
 function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
   const simDt = Math.max(0, dt);
   simWallTime += Math.max(0, rawDt);
+  const wind0 = sampleWindXZ(0);
 
-  // Update ambient naval & battery animations
+  // Update ambient naval, weathered frigate, damaged barge & floodlit battery animations
   activeFrigate.update(rawDt, simWallTime);
-  patriotBattery.update(rawDt, simWallTime);
-  pantsirBattery.update(rawDt, simWallTime);
-  targetVessel.update(rawDt, simWallTime);
+  patriotBattery.update(rawDt, simWallTime, wind0);
+  pantsirBattery.update(rawDt, simWallTime, wind0);
+  targetVessel.update(rawDt, simWallTime, wind0);
   targetReticle.material.uniforms.uPulse.value = 1.0 + 0.04 * Math.sin(simWallTime * 3.8);
 
   if (state.camMode === 'inspect') {
+    audioEngine.updateFlightBed({ throttle: 0, paused: true });
+    audioEngine.updateAmbience({ windSpeed: Math.hypot(wind0.x, wind0.z), paused: true });
+    if (typeof postBloom.updateExposureAdaptation === 'function') {
+      postBloom.updateExposureAdaptation(rawDt, 0, 1.0);
+    }
     if (inspectGoalPos && inspectGoalTarget) {
       const alpha = 1 - Math.exp(-7.5 * Math.max(0.001, rawDt));
       camera.position.lerp(inspectGoalPos, alpha);
@@ -1836,6 +2086,52 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
   let plumeSlotIdx = 0;
   let plasmaSlotIdx = 0;
   let coneSlotIdx = 0;
+  let skimWakeIdx = 0;
+
+  ciwsThreatsBuf.length = 0;
+  radarInterceptorsBuf.length = 0;
+  radarThreatsBuf.length = 0;
+  radarInterceptPtsBuf.length = 0;
+
+  let nearestAudioDistSq = Infinity;
+  let nearestAudioPos = null;
+  let nearestAudioVel = null;
+  let nearestAudioThrottle = 0;
+  let nearestAudioAlt = 0;
+  let nearestAudioMach = 0;
+  let nearestAudioReentry = false;
+
+  const considerFlightAudio = (pos, vel, throttle, alt, mach, isReentry) => {
+    if (!pos || !vel) return;
+    if (throttle <= 0.02 && !(isReentry && mach > 3.2)) return;
+    const dx = pos.x - camera.position.x;
+    const dy = pos.y - camera.position.y;
+    const dz = pos.z - camera.position.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < nearestAudioDistSq) {
+      nearestAudioDistSq = d2;
+      nearestAudioPos = pos;
+      nearestAudioVel = vel;
+      nearestAudioThrottle = throttle;
+      nearestAudioAlt = alt;
+      nearestAudioMach = mach;
+      nearestAudioReentry = isReentry;
+    }
+  };
+
+  const pushSkimWake = (pos, vel, isZirconWake) => {
+    if (skimWakeIdx >= MAX_SKIM_WAKES || !pos || !vel) return;
+    if (pos.y >= 48.0 || pos.y < -2.0) return;
+    const spd = Math.hypot(vel.x, vel.y, vel.z);
+    if (spd <= 200.0) return;
+    const altFactor = Math.max(0.0, 1.0 - pos.y / 48.0);
+    const spdFactor = Math.min(1.0, Math.max(0.25, (spd - 180.0) / 560.0));
+    const slot = skimWakesPool[skimWakeIdx++];
+    slot.x = pos.x;
+    slot.z = pos.z;
+    slot.headingRad = Math.atan2(vel.x, vel.z);
+    slot.intensity = Math.min(1.35, altFactor * spdFactor * (isZirconWake ? 1.25 : 0.92));
+  };
 
   let leadCamPos = null;
   let leadCamFwd = null;
@@ -1846,6 +2142,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
   let leadThreatAlive = false;
   let leadOreshnikStageState = null;
   let leadKalibrLaunchDur = 0;
+  let leadMirvActiveCount = 0;
+  let leadMirvSpreadM = 0;
   const airDefSubjects = [];
 
   if (!state.cleared) {
@@ -1874,7 +2172,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       // ----------------------------------------------------------------------
       if (m.airDef) {
         const threatStopTime = m.intercepted ? m.samEndTime : m.threatDur;
-        const threatAlive = state.elapsed < threatStopTime;
+        const threatAlive = !m.ciwsKilled && state.elapsed < threatStopTime;
         const samLaunchedNow = state.elapsed >= m.launchDelay;
         const samAlive = samLaunchedNow && state.elapsed < m.samEndTime;
 
@@ -1906,7 +2204,10 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           _nozzlePos.set(pThreat.x + tFwd.x * tNozZ, pThreat.y + tFwd.y * tNozZ, pThreat.z + tFwd.z * tNozZ);
           const tSlip = updateSlipstream(m.threatSlipstream, vThreat, tFwd, simDt, 0.12);
 
-          if (plumeSlotIdx < 16 && tAero.motorThrottle > 0.02) {
+          if (plumeSlotIdx < MAX_PLUME_SLOTS && tAero.motorThrottle > 0.02) {
+            const tPalette = m.threatType === Type.Zircon
+              ? 'scramjet'
+              : (m.threatType === Type.Kalibr ? 'kalibr_cruise' : 'solid');
             plumePool.updateSlot(plumeSlotIdx++, {
               origin: _nozzlePos,
               forward: tSlip.outAxis,
@@ -1916,7 +2217,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               altitude: pThreat.y,
               mach: tAero.mach,
               throttle: tAero.motorThrottle,
-              palette: 'solid',
+              palette: tPalette,
               bend: tSlip.outBend,
               time: simWallTime + idx * 1.37,
               seed: idx * 3.1 + 1.1,
@@ -1933,33 +2234,73 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               mach: tAero.mach,
               altitude: pThreat.y,
               time: simWallTime,
-              sunDir: SUN_DIR,
-              sunColor: SUN_COLOR_LIN,
-              ambientSky: AMBIENT_SKY_LIN,
+              sunDir: activeSunDir,
+              sunColor: activeSunColorLin,
+              ambientSky: activeAmbientSkyLin,
             });
           }
+          if (m.threatType === Type.Kalibr || m.threatType === Type.Zircon) {
+            pushSkimWake(pThreat, vThreat, m.threatType === Type.Zircon);
+          }
+          considerFlightAudio(
+            pThreat,
+            vThreat,
+            tAero.motorThrottle,
+            pThreat.y,
+            tAero.mach,
+            m.threatType === Type.Oreshnik && tAero.mach > 3.5
+          );
           if (simDt > 0) {
             contrailSystem.pushNode(
               `threat_${idx}`,
               _nozzlePos,
               tFwd,
               pThreat.y,
-              'solid',
+              m.threatType === Type.Zircon || m.threatType === Type.Kalibr ? 'scramjet' : 'solid',
               state.elapsed
             );
           }
+
+          // Feed surviving / active threats to 30 mm CIWS point-defense & AN/MPQ-65 PPI Radar
+          ciwsThreatsBuf.push({
+            id: `ad_threat_${idx}`,
+            missileIdx: idx,
+            pos: pThreat,
+            vel: vThreat,
+            alive: true,
+            interceptedByPatriot: Boolean(m.intercepted),
+            ciwsKilled: false,
+            seed: (state.salvoSeed * 137 + idx * 41 + 9) >>> 0,
+          });
+          radarThreatsBuf.push({
+            x: pThreat.x,
+            z: pThreat.z,
+            vx: vThreat.x,
+            vz: vThreat.z,
+            alive: true,
+            isMirv: m.threatType === Type.Oreshnik,
+          });
         }
 
         // 2) Coastal M903 Patriot / Pantsir-S1 Interceptor
         if (samLaunchedNow && !m.launched) {
           m.launched = true;
+          const launchSeed = (state.salvoSeed * 97 + idx * 29 + 3) >>> 0;
           activeBattery.triggerLaunchFlash(m.cellIndex);
           eventPuffPool.spawnCanisterBackblast(
             m.backblastOrigin,
             m.backblastDir,
             m.padTopY,
-            (state.salvoSeed * 97 + idx * 29 + 3) >>> 0
+            launchSeed
           );
+          audioEngine.triggerLaunch({
+            missileType: state.type,
+            pos: m.canisterOrigin || m.backblastOrigin,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            isCanister: true,
+            seed: launchSeed,
+          });
           if (idx === 0 || state.camMode === 'launch') {
             cameraDirector.notifyAcousticEvent({
               origin: m.canisterOrigin || m.backblastOrigin,
@@ -2002,8 +2343,13 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           _bendVec.copy(sSlip.outBend);
           m.prevVel = { x: vSam.x, y: vSam.y, z: vSam.z };
 
-          const burning = samSample.motorOn !== false;
-          if (plumeSlotIdx < 16 && burning) {
+          const burning = state.type === Type.Pantsir
+            ? (samSample.motorOn !== false && pantsirMotorActive(samAge))
+            : samSample.motorOn !== false;
+          const samThrottle = state.type === Type.Pantsir
+            ? (burning ? 1.0 : 0.0)
+            : (samAge < 2.5 ? 1.1 : 0.72);
+          if (plumeSlotIdx < MAX_PLUME_SLOTS && burning) {
             plumePool.updateSlot(plumeSlotIdx++, {
               origin: _nozzlePos,
               forward: sSlip.outAxis,
@@ -2012,13 +2358,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               scale: sDispScale,
               altitude: pSam.y,
               mach: sAero.mach,
-              throttle: samAge < 2.5 ? 1.1 : 0.72,
+              throttle: samThrottle,
               palette: 'solid',
               bend: _bendVec,
               time: simWallTime + idx * 0.91,
               seed: idx * 5.3 + 2.7,
             });
           }
+
+          considerFlightAudio(pSam, vSam, burning ? samThrottle : 0.18, pSam.y, sAero.mach, false);
 
           if (coneSlotIdx < 12 && sAero.mach >= 0.88 && sAero.mach <= 1.38) {
             _conePos.set(pSam.x, pSam.y, pSam.z);
@@ -2031,13 +2379,13 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               mach: sAero.mach,
               altitude: pSam.y,
               time: simWallTime,
-              sunDir: SUN_DIR,
-              sunColor: SUN_COLOR_LIN,
-              ambientSky: AMBIENT_SKY_LIN,
+              sunDir: activeSunDir,
+              sunColor: activeSunColorLin,
+              ambientSky: activeAmbientSkyLin,
             });
           }
 
-          // Discrete PAC-3 Forebody ACM Lateral Divert Squib Pulses + Residual Smoke Wisps
+          // Discrete PAC-3 Forebody ACM Lateral Divert Squib Pulses + Residual Smoke Wisps + Audio
           if (state.type === Type.Patriot && m.acmPulses && m.acmPulses.length > 0) {
             const acmOff = m.airframe.sockets.acmZ * sDispScale;
             _acmPos.set(pSam.x + sFwd.x * acmOff, pSam.y + sFwd.y * acmOff, pSam.z + sFwd.z * acmOff);
@@ -2045,7 +2393,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               const pulse = m.acmPulses[pi];
               if (state.elapsed >= pulse.tStart && state.elapsed <= pulse.tEnd) {
                 _acmDir.set(pulse.exhaustDir.x, pulse.exhaustDir.y, pulse.exhaustDir.z).normalize();
-                if (plumeSlotIdx < 16) {
+                if (plumeSlotIdx < MAX_PLUME_SLOTS) {
                   plumePool.updateSlot(plumeSlotIdx++, {
                     origin: _acmPos,
                     exhaustDir: _acmDir,
@@ -2060,9 +2408,20 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
                     seed: pi * 2.17 + idx,
                   });
                 }
+                const pulseSeed = (idx * 101 + pi * 31 + state.salvoSeed) >>> 0;
                 if (!pulse._wispSpawned) {
                   pulse._wispSpawned = true;
-                  eventPuffPool.spawnAcmWisp(_acmPos, _acmDir, (idx * 101 + pi * 31 + state.salvoSeed) >>> 0);
+                  eventPuffPool.spawnAcmWisp(_acmPos, _acmDir, pulseSeed);
+                }
+                if (!pulse._audioTriggered) {
+                  pulse._audioTriggered = true;
+                  audioEngine.triggerAcmSquib({
+                    pos: _acmPos,
+                    cameraPos: camera.position,
+                    cameraRight: getCameraRightVec(),
+                    strength: pulse.strength,
+                    seed: pulseSeed,
+                  });
                 }
               }
             }
@@ -2073,6 +2432,22 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             const samFloor = samHoriz < 38.0 ? m.padTopY : 0.35;
             contrailSystem.pushNode(`sam_${idx}`, _nozzlePos, sFwd, pSam.y, 'patriot', state.elapsed, samFloor);
           }
+
+          radarInterceptorsBuf.push({
+            x: pSam.x,
+            z: pSam.z,
+            vx: vSam.x,
+            vz: vSam.z,
+            alive: true,
+          });
+        }
+
+        if (m.samEndPt) {
+          radarInterceptPtsBuf.push({
+            x: m.samEndPt.x,
+            z: m.samEndPt.z,
+            intercepted: Boolean(m.intercepted),
+          });
         }
 
         // 3) Hit-to-Kill Intercept Airburst + Conserved Momentum Debris Cone
@@ -2089,6 +2464,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             });
             debrisSparks.spawnH2KShower(m.samEndPt, m.momentumSum, seed);
             debrisSparks.spawnTumblingChunks(m.samEndPt, m.debrisVelocity, 28, seed);
+            audioEngine.triggerImpact({
+              kind: 'h2k',
+              isH2K: true,
+              pos: m.samEndPt,
+              cameraPos: camera.position,
+              cameraRight: getCameraRightVec(),
+              scale: state.type === Type.Patriot ? 1.15 : 0.95,
+              seed,
+            });
             cameraDirector.notifyAcousticEvent({
               origin: m.samEndPt,
               strength: 1.15,
@@ -2105,6 +2489,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               seed,
             });
             debrisSparks.spawnBlastSparks(m.samEndPt, { x: 0, y: 1, z: 0 }, 'airburst_h2k', 0.65, seed);
+            audioEngine.triggerImpact({
+              kind: 'h2k',
+              isH2K: true,
+              pos: m.samEndPt,
+              cameraPos: camera.position,
+              cameraRight: getCameraRightVec(),
+              scale: 0.65,
+              seed,
+            });
             cameraDirector.notifyAcousticEvent({
               origin: m.samEndPt,
               strength: 0.72,
@@ -2115,8 +2508,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           }
         }
 
-        // Surviving breakthrough Kinzhal dives past overshooting Patriot and strikes coastal defense site!
-        if (!m.intercepted && state.elapsed >= m.threatDur && !m.threatImpacted) {
+        // Surviving breakthrough threat dives past Patriot & CIWS and strikes coastal defense site!
+        if (!m.intercepted && !m.ciwsKilled && state.elapsed >= m.threatDur && !m.threatImpacted) {
           m.threatImpacted = true;
           const endPos = m.breakthroughImpactPos || { x: 0, y: m.padTopY, z: 0 };
           const hitP = { x: endPos.x, y: Math.max(m.padTopY, endPos.y), z: endPos.z };
@@ -2128,6 +2521,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             warhead: WarheadKind.Conventional,
             kind: 'conventional',
             surface: 1,
+            scale: 1.65,
+            seed,
+          });
+          activeBattery.applyBreakthroughDamage(hitP, seed);
+          audioEngine.triggerImpact({
+            kind: WarheadKind.Conventional,
+            pos: hitP,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
             scale: 1.65,
             seed,
           });
@@ -2161,10 +2563,14 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           const phase = !samAlive
             ? (state.elapsed < m.launchDelay
               ? 'Tracking'
-              : m.intercepted
-                ? (m.hitToKill ? 'H2K Kill' : 'Intercepted')
-                : (threatAlive ? 'Missed' : 'Impact'))
-            : 'Intercepting';
+              : m.ciwsKilled
+                ? 'CIWS Kill'
+                : m.intercepted
+                  ? (m.hitToKill ? 'H2K Kill' : 'Intercepted')
+                  : (threatAlive ? 'Missed' : 'Impact'))
+            : (state.type === Type.Pantsir && !pantsirMotorActive(Math.max(0, state.elapsed - m.launchDelay))
+              ? 'CLOS Glide'
+              : 'Intercepting');
           const spd = samAlive ? sSpd : 0;
           const alt = samAlive ? Math.max(0, pSam.y) : (state.elapsed < m.launchDelay ? m.padTopY : Math.max(0, m.samEndPt.y));
           const sos = Math.max(295, 340.3 - 4.1 * Math.min(11, alt / 1000));
@@ -2177,7 +2583,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             mach: spd / sos,
             progress: Math.min(1, state.elapsed / Math.max(0.01, threatStopTime)),
           };
-          leadCamPos = samAlive ? pSam : (threatAlive ? pThreat : m.samEndPt);
+          leadCamPos = samAlive ? pSam : (threatAlive ? pThreat : (m.ciwsKillPos || m.samEndPt));
           leadCamFwd = samAlive ? sFwd : tFwd;
           leadCamMach = lastLeadTelemetry.mach;
           leadThreatPos = threatAlive ? pThreat : null;
@@ -2216,12 +2622,21 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       // Sequential UKSK VLS Launch Event (y >= 8.4 m foredeck confinement!)
       if (!m.launched) {
         m.launched = true;
+        const launchSeed = (state.salvoSeed * 83 + idx * 31 + 5) >>> 0;
         activeFrigate.triggerVlsFlash(m.cellIndex);
         eventPuffPool.spawnVlsDeckSteam(
           m.launchOrigin,
           m.deckY,
-          (state.salvoSeed * 83 + idx * 31 + 5) >>> 0
+          launchSeed
         );
+        audioEngine.triggerLaunch({
+          missileType: state.type,
+          pos: m.launchOrigin,
+          cameraPos: camera.position,
+          cameraRight: getCameraRightVec(),
+          isColdVls: state.type === Type.Kalibr,
+          seed: launchSeed,
+        });
         if (idx === 0 || state.camMode === 'launch') {
           cameraDirector.notifyAcousticEvent({
             origin: m.launchOrigin,
@@ -2233,8 +2648,13 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         }
       }
 
+      const isKalibr = state.type === Type.Kalibr;
+      const isOreshnik = state.type === Type.Oreshnik;
+      const hasMirv = Boolean(isOreshnik && m.mirvPlan);
+      const mirvSplitNow = hasMirv && mAge >= m.mirvPlan.tSplit;
       const active = mAge < effDur;
-      const tNorm = Math.min(effDur / Math.max(0.01, fullDur), mAge / Math.max(0.01, fullDur));
+      const parentActive = hasMirv ? (mAge < m.mirvPlan.tSplit) : active;
+      const tNorm = Math.min(1, Math.max(0, mAge / Math.max(0.01, fullDur)));
       const p = position(state.type, m.launchOrigin, m.missileTarget, tNorm, fullDur, m.variation);
       const tPrev = Math.max(0, tNorm - 0.004);
       const tNext = Math.min(1, tNorm + 0.004);
@@ -2249,8 +2669,6 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       const spd = mag(vel);
 
       // Compute fuselage forward vector (Kalibr vertical cold-eject & smooth noseover pivot!)
-      const isKalibr = state.type === Type.Kalibr;
-      const isOreshnik = state.type === Type.Oreshnik;
       const kalibrLaunchDur = isKalibr ? kalibrLaunchDuration(m.variation) : 0;
       const kalibrEjectDur = isKalibr ? kalibrEjectionDuration(m.variation) : 0;
       const kalibrPivotStartT = isKalibr ? kalibrPivotStart(m.variation) : 0;
@@ -2280,7 +2698,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       m.airframe.group.position.set(p.x, p.y, p.z);
       m.airframe.group.up.copy(_upVec);
       m.airframe.group.lookAt(p.x + fwd.x, p.y + fwd.y, p.z + fwd.z);
-      m.airframe.group.visible = active;
+      m.airframe.group.visible = parentActive;
 
       // Kalibr wing unfolding after pivot & ignition
       if (isKalibr) {
@@ -2288,7 +2706,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         m.airframe.setWingDeploy(wingU);
       }
 
-      // Advance detached Oreshnik Stage-1 ballistic tumble even after upper bus impacts
+      // Advance detached Oreshnik Stage-1 ballistic tumble even after upper bus splits/impacts
       if (isOreshnik && m.stage1Body && m.stage1Visual) {
         if (!m.stage1Body.splashed && simDt > 0) {
           advanceOreshnikStage1Body(m.stage1Body, simDt, sampleWindXZ(m.stage1Body.pos.y), 0);
@@ -2326,7 +2744,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       m.reentryHeat = isKalibr && mAge < kalibrLaunchDur ? 0.0 : aero.reentryHeat;
       m.airframe.setHeat(m.reentryHeat);
 
-      if (active) {
+      if (parentActive) {
         // Oreshnik Stage-1 Detachment Event
         let nozzleLocalZ = m.airframe.sockets.nozzleZ;
         if (isOreshnik) {
@@ -2336,16 +2754,23 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             if (!m.stageSeparated) {
               m.stageSeparated = true;
               m.airframe.setStageSeparated(true);
+              const sepSeed = (state.salvoSeed * 157 + idx * 43 + 9) >>> 0;
               m.stage1Body = createOreshnikStage1Body(
                 p,
                 vel,
                 fwd,
                 mAge,
-                (state.salvoSeed * 157 + idx * 43 + 9) >>> 0
+                sepSeed
               );
               const interZ = (m.airframe.sockets.interstageZ || 4.9) * dispScale;
               const interPos = { x: p.x + fwd.x * interZ, y: p.y + fwd.y * interZ, z: p.z + fwd.z * interZ };
               eventPuffPool.spawnStagingPuff(interPos, vel, (state.salvoSeed * 71 + idx * 19) >>> 0);
+              audioEngine.triggerStageSep({
+                pos: interPos,
+                cameraPos: camera.position,
+                cameraRight: getCameraRightVec(),
+                seed: sepSeed,
+              });
             }
           }
         }
@@ -2387,7 +2812,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         _bendVec.copy(mSlip.outBend);
         m.prevVel = { x: vel.x, y: vel.y, z: vel.z };
 
-        if (plumeSlotIdx < 16 && effThrottle > 0.02) {
+        if (plumeSlotIdx < MAX_PLUME_SLOTS && effThrottle > 0.02) {
           // Kalibr: blazing solid booster through climb/accel, then hot glowing amber-orange turbofan/afterburner!
           // Zircon: solid booster during initial launch boost, then blinding cyan-amber scramjet!
           let palette = 'solid';
@@ -2415,6 +2840,11 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
           });
         }
 
+        // Hypersonic / Cruise Sea-Skim Mach Water-Spray Wake (Kalibr & Zircon y < 48 m, speed > 200 m/s)
+        if ((isKalibr && mAge >= kalibrLaunchDur) || state.type === Type.Zircon) {
+          pushSkimWake(p, vel, state.type === Type.Zircon);
+        }
+
         // Transonic Prandtl-Glauert Mach Vapor Cone (Mach 0.88..1.38)
         if (coneSlotIdx < 12 && aero.mach >= 0.88 && aero.mach <= 1.38 && aero.pressureRatio >= 0.18) {
           const midW = m.airframe.sockets.midZ * dispScale;
@@ -2428,14 +2858,22 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             mach: aero.mach,
             altitude: p.y,
             time: simWallTime + idx * 0.7,
-            sunDir: SUN_DIR,
-            sunColor: SUN_COLOR_LIN,
-            ambientSky: AMBIENT_SKY_LIN,
+            sunDir: activeSunDir,
+            sunColor: activeSunColorLin,
+            ambientSky: activeAmbientSkyLin,
           });
         }
 
         // Detached Bow-Shock Reentry Plasma Sheath & Ablative Sparks (Oreshnik / Hypersonic Dive)
         const oreshnikDiving = !isOreshnik || (vel.y < -160 && mAge > fullDur * 0.56);
+        considerFlightAudio(
+          p,
+          vel,
+          effThrottle,
+          p.y,
+          aero.mach,
+          oreshnikDiving && m.reentryHeat > 0.22 && aero.mach >= 3.5
+        );
         if (plasmaSlotIdx < 8 && oreshnikDiving && m.reentryHeat > 0.08 && aero.mach >= 2.8) {
           plasmaPool.updateSlot(plasmaSlotIdx++, {
             nosePos: _nosePos,
@@ -2523,6 +2961,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
               if (!isLandHit) {
                 impactVfx.spawnWaterSplash(ds.pos, ds.vel, 0.72, dart.seed);
               }
+              maybeApplyBargeDamage(ds.pos, 0.55, dart.seed);
+              audioEngine.triggerImpact({
+                kind: WarheadKind.Cluster,
+                pos: ds.pos,
+                cameraPos: camera.position,
+                cameraRight: getCameraRightVec(),
+                scale: 0.58,
+                seed: dart.seed,
+              });
             } else {
               m.clusterPool.setDartPose(k, ds.pos, ds.vel);
             }
@@ -2530,8 +2977,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         }
       }
 
-      // Main Warhead Terminal Impact (Volumetric Fireball / Nuclear Mushroom + Optical N-Wave + Splash + Sparks)
-      if (!active && !m.exploded) {
+      // Main Warhead Terminal Impact (skipped when Oreshnik 6-RV MIRV pool drives all 6 cascading impacts!)
+      if (!hasMirv && !active && !m.exploded) {
         m.exploded = true;
         const impPt = m.impactPoint || m.missileTarget;
         const impNrm = m.impactNormal || { x: 0, y: 1, z: 0 };
@@ -2583,6 +3030,15 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             scale: blastScale,
             seed,
           });
+          audioEngine.triggerImpact({
+            kind: isClusterCarrier ? WarheadKind.Conventional : state.warhead,
+            tier: state.nuclearTier,
+            pos: impPt,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            scale: blastScale,
+            seed,
+          });
           cameraDirector.notifyAcousticEvent({
             origin: impPt,
             strength: isNuclear ? 1.55 : 1.08,
@@ -2591,6 +3047,11 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
             wallTime: simWallTime,
           });
         }
+        maybeApplyBargeDamage(
+          impPt,
+          isNuclear ? Math.cbrt(state.nuclearTier) * 1.55 : blastScale,
+          seed
+        );
         debrisSparks.spawnBlastSparks(
           impPt,
           impNrm,
@@ -2614,7 +3075,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         }
       }
 
-      if (idx === 0) {
+      if (idx === 0 && !mirvSplitNow) {
         const phase = !active ? (m.hitTerrain ? 'Terrain Hit' : 'Impact') : aero.phase;
         lastLeadTelemetry = {
           phase,
@@ -2636,7 +3097,255 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
         }
       }
     }
+
+    // ------------------------------------------------------------------------
+    // Step Oreshnik 6-Warhead Hypersonic MIRV Pool (cascading 0.75 s volley!)
+    // ------------------------------------------------------------------------
+    if (state.type === Type.Oreshnik && state.warhead !== WarheadKind.Cluster) {
+      const mirvTel = mirvPool.update(simDt, state.elapsed, {
+        wallTime: simWallTime,
+        camera,
+        camMode: state.camMode,
+        range: state.range,
+        viewportW: drawW,
+        viewportH: drawH,
+        dpr: renderer.getPixelRatio(),
+        onMirvDeploy(pSplit, vSplit, salvoIndex, plan) {
+          const depSeed = (state.salvoSeed * 223 + salvoIndex * 37 + 5) >>> 0;
+          eventPuffPool.spawnStagingPuff(pSplit, vSplit, depSeed);
+          audioEngine.triggerMirvDeploy({
+            pos: pSplit,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            count: plan ? plan.count : 6,
+            seed: depSeed,
+          });
+        },
+        onAblativeSpark(spPos, spVel, heat, seed) {
+          debrisSparks.emitAblativeSpark(spPos, spVel, heat, seed);
+        },
+        onTrailNode(trailKey, tPos, tFwdVec, alt, elapsedSec) {
+          if (simDt > 0) {
+            contrailSystem.pushNode(trailKey, tPos, tFwdVec, alt, 'reentry', elapsedSec, 0.35);
+          }
+        },
+        onMirvImpact(rvPos, rvVel, rvIndex, seed) {
+          const landH = state.showIslands && typeof islands.evalIslandHeight === 'function'
+            ? islands.evalIslandHeight(rvPos.x, rvPos.z)
+            : 0;
+          const onLand = rvPos.y > 2.5 || landH > 1.5;
+          const rvSpd = Math.hypot(rvVel.x, rvVel.y, rvVel.z);
+          const rvDir = rvSpd > 1e-4
+            ? { x: rvVel.x / rvSpd, y: rvVel.y / rvSpd, z: rvVel.z / rvSpd }
+            : { x: 0, y: -1, z: 0 };
+          refreshWorldObbs(rvPos);
+
+          const isNucWh = state.warhead === WarheadKind.Nuclear;
+          let spawnNuke = isNucWh && rvIndex < 2;
+          if (spawnNuke) {
+            let activeNukes = 0;
+            for (let ni = recentNuclearBlasts.length - 1; ni >= 0; --ni) {
+              if (state.elapsed - recentNuclearBlasts[ni].t > 8.5) {
+                recentNuclearBlasts.splice(ni, 1);
+                continue;
+              }
+              activeNukes++;
+            }
+            if (activeNukes >= 2) spawnNuke = false;
+            else recentNuclearBlasts.push({ x: rvPos.x, z: rvPos.z, t: state.elapsed });
+          }
+
+          const rvWarhead = spawnNuke
+            ? WarheadKind.Nuclear
+            : (isNucWh ? WarheadKind.Thermobaric : state.warhead);
+          const rvScale = spawnNuke ? 1.15 : 1.08;
+          spawnImpactBlast({
+            pos: rvPos,
+            incomingDir: rvDir,
+            warhead: rvWarhead,
+            tier: state.nuclearTier,
+            surface: onLand ? 1 : 0,
+            scale: rvScale,
+            seed,
+          });
+          debrisSparks.spawnBlastSparks(
+            rvPos,
+            { x: 0, y: 1, z: 0 },
+            rvWarhead,
+            spawnNuke ? Math.cbrt(state.nuclearTier) * 1.35 : rvScale,
+            seed
+          );
+          debrisSparks.spawnTumblingChunks(
+            rvPos,
+            { x: rvDir.x * 130, y: Math.abs(rvDir.y) * 110 + 55, z: rvDir.z * 130 },
+            14,
+            seed
+          );
+          if (!onLand) {
+            impactVfx.spawnWaterSplash(rvPos, rvDir, spawnNuke ? 2.1 : 1.65, seed);
+          }
+          maybeApplyBargeDamage(rvPos, spawnNuke ? Math.cbrt(state.nuclearTier) * 1.35 : 1.05, seed);
+          audioEngine.triggerImpact({
+            kind: rvWarhead,
+            tier: state.nuclearTier,
+            pos: rvPos,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            scale: rvScale,
+            seed,
+          });
+          cameraDirector.notifyAcousticEvent({
+            origin: rvPos,
+            strength: spawnNuke ? 1.45 : 0.95,
+            durationSec: spawnNuke ? 0.42 : 0.26,
+            kind: spawnNuke ? 'nuclear' : 'impact',
+            wallTime: simWallTime,
+          });
+        },
+      });
+
+      if (mirvTel && mirvTel.anyActive && mirvTel.leadActive) {
+        considerFlightAudio(
+          mirvTel.leadActive.pos,
+          mirvTel.leadActive.vel,
+          0.15,
+          mirvTel.leadActive.altitudeM,
+          mirvTel.peakMach,
+          true
+        );
+      }
+
+      const leadM = state.missiles[0];
+      if (leadM && leadM.mirvPlan) {
+        const leadAge = state.elapsed - leadM.launchDelay;
+        if (leadAge >= leadM.mirvPlan.tSplit) {
+          const effDur = leadM.effectiveDur;
+          if (mirvTel && mirvTel.anyActive && mirvTel.centroid && mirvTel.leadActive) {
+            const lv = mirvTel.leadActive.vel;
+            const lvSpd = Math.hypot(lv.x, lv.y, lv.z);
+            if (lvSpd > 1e-4) _mirvCamFwd.set(lv.x / lvSpd, lv.y / lvSpd, lv.z / lvSpd);
+            else _mirvCamFwd.set(0, -1, 0);
+            leadCamPos = mirvTel.centroid;
+            leadCamFwd = _mirvCamFwd;
+            leadCamMach = mirvTel.peakMach;
+            leadMirvActiveCount = mirvTel.activeCount;
+            leadMirvSpreadM = mirvTel.spreadM;
+            lastLeadTelemetry = {
+              phase: 'MIRV Reentry',
+              duration: effDur,
+              elapsed: Math.min(leadAge, effDur),
+              altitudeM: Math.max(0, mirvTel.centroid.y),
+              speedMps: mirvTel.leadActive.speed,
+              mach: mirvTel.peakMach,
+              progress: Math.min(1, leadAge / Math.max(0.01, effDur)),
+            };
+          } else {
+            leadM.exploded = true;
+            const impPt = leadM.impactPoint || leadM.missileTarget;
+            leadCamPos = impPt;
+            leadCamFwd = _mirvCamFwd;
+            lastLeadTelemetry = {
+              phase: 'Impact',
+              duration: effDur,
+              elapsed: effDur,
+              altitudeM: Math.max(0, impPt.y),
+              speedMps: 0,
+              mach: 0,
+              progress: 1,
+            };
+          }
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Step 30 mm Rotary CIWS Point-Defense (< 950 m leakers -> tracers + flak!)
+    // ------------------------------------------------------------------------
+    if (isAirDefense(state.type)) {
+      ciwsSystem.update(simDt, state.elapsed, ciwsThreatsBuf, {
+        salvoSeed: state.salvoSeed,
+        viewportW: drawW,
+        viewportH: drawH,
+        dpr: renderer.getPixelRatio(),
+        windXZ: wind0,
+        onCiwsFire(origin, dir, meta) {
+          audioEngine.triggerCiwsBurst({
+            pos: origin,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            durationSec: 0.42,
+            seed: (state.salvoSeed * 107 + (meta?.roundCounter || 1)) >>> 0,
+          });
+        },
+        onCiwsKill(killPos, threatVel, threat, seed) {
+          const m = threat && Number.isInteger(threat.missileIdx)
+            ? state.missiles[threat.missileIdx]
+            : null;
+          if (m) {
+            m.ciwsKilled = true;
+            m.ciwsKillTime = state.elapsed;
+            m.ciwsKillPos = { x: killPos.x, y: killPos.y, z: killPos.z };
+            if (m.threatAirframe) m.threatAirframe.group.visible = false;
+          }
+          spawnImpactBlast({
+            pos: killPos,
+            kind: 'airburst_h2k',
+            surface: 2,
+            scale: 0.80,
+            seed,
+          });
+          debrisSparks.spawnBlastSparks(killPos, { x: 0, y: 1, z: 0 }, 'airburst_h2k', 0.82, seed);
+          debrisSparks.spawnTumblingChunks(
+            killPos,
+            { x: threatVel.x * 0.30, y: Math.max(24, threatVel.y * 0.22 + 30), z: threatVel.z * 0.30 },
+            18,
+            seed
+          );
+          audioEngine.triggerImpact({
+            kind: 'h2k',
+            isH2K: true,
+            pos: killPos,
+            cameraPos: camera.position,
+            cameraRight: getCameraRightVec(),
+            scale: 0.80,
+            seed,
+          });
+          cameraDirector.notifyAcousticEvent({
+            origin: killPos,
+            strength: 0.85,
+            durationSec: 0.24,
+            kind: 'impact',
+            wallTime: simWallTime,
+          });
+        },
+      });
+    }
   }
+
+  // Push live low-altitude Kalibr / Zircon sea-skim wakes to ocean shader (0 when none active)
+  lastSkimWakesCount = skimWakeIdx;
+  ocean.setSkimWakes(skimWakeIdx > 0 ? skimWakesPool.slice(0, skimWakeIdx) : []);
+
+  // Update procedural spatial flight Doppler bed & North-Atlantic ocean ambience
+  if (nearestAudioPos && nearestAudioVel && !state.cleared) {
+    audioEngine.updateFlightBed({
+      nearestPos: nearestAudioPos,
+      nearestVel: nearestAudioVel,
+      cameraPos: camera.position,
+      cameraRight: getCameraRightVec(),
+      throttle: nearestAudioThrottle,
+      altitudeM: nearestAudioAlt,
+      mach: nearestAudioMach,
+      isReentry: nearestAudioReentry,
+      paused: state.paused,
+    });
+  } else {
+    audioEngine.updateFlightBed({ throttle: 0, paused: true });
+  }
+  audioEngine.updateAmbience({
+    windSpeed: Math.hypot(wind0.x, wind0.z),
+    paused: state.paused,
+  });
 
   // Update cinematic auto-camera director (100% hands-off when userOverride === true!)
   if (updateCamera && state.camMode !== 'inspect' && !cameraDirector.isUserOverride()) {
@@ -2662,6 +3371,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
       airDefSubjects,
       oreshnikStageState: leadOreshnikStageState,
       kalibrLaunchDur: leadKalibrLaunchDur,
+      mirvActiveCount: leadMirvActiveCount,
+      mirvSpreadM: leadMirvSpreadM,
       elapsed: state.elapsed,
       progress: lastLeadTelemetry.progress,
       paused: state.paused,
@@ -2671,10 +3382,24 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     }, Math.max(0.0001, rawDt));
   }
 
-  // Sync unified atmosphere, ocean, basalt cliffs & contrails with live lights, waves & 3D OBBs
+  // Sync unified atmosphere, ocean, basalt cliffs, auto-iris & contrails with live lights, waves & 3D OBBs
   const activePlumeLights = plumePool.getActivePlumeLights();
   const activeFlashLights = impactVfx.getActiveFlashLights();
+  const mirvLights = state.type === Type.Oreshnik ? mirvPool.getActivePlasmaLights() : [];
+  const ciwsLights = isAirDefense(state.type) ? ciwsSystem.getActiveMuzzleLights() : [];
   const strongestFlash = activeFlashLights.length > 0 ? activeFlashLights[0] : null;
+
+  // Optical Auto-Exposure Iris adaptation from peak HDR detonation flash energy
+  let peakFlashEnergy = 0;
+  for (let i = 0; i < activeFlashLights.length; ++i) {
+    const fl = activeFlashLights[i];
+    const distM = Math.max(25, camera.position.distanceTo(fl.pos));
+    const energy = Math.min(1.35, Math.max(0, (fl.intensity / 2400.0) * (340.0 / (distM + 140.0))));
+    if (energy > peakFlashEnergy) peakFlashEnergy = energy;
+  }
+  if (typeof postBloom.updateExposureAdaptation === 'function') {
+    postBloom.updateExposureAdaptation(Math.max(0.001, rawDt), peakFlashEnergy, activeMoodCfg.exposureBias);
+  }
 
   if (strongestFlash && strongestFlash.intensity > 2.0) {
     dynamicBlastLight.position.copy(strongestFlash.pos);
@@ -2685,9 +3410,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     dynamicBlastLight.intensity = 0;
   }
 
-  // Pack ALL active blast flashes + salvo rocket plumes into all 6 ocean reflection slots
-  // (sorted by physical water-surface optical importance so EVERY missile in a 3- or 6-missile
-  // salvo casts its own reflection on the ocean!).
+  // Pack ALL active blast flashes + salvo rocket plumes + MIRV plasma + CIWS muzzle into 6 ocean reflection slots
   const MAX_OCEAN_ACTIVE_LIGHTS = 6;
   let oLightIdx = 0;
   for (let i = 0; i < activeFlashLights.length && oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS; ++i) {
@@ -2696,13 +3419,24 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     oceanPlumeLightsBuf[oLightIdx].col.copy(fl.col);
     oLightIdx++;
   }
-  if (oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS && activePlumeLights.length > 0) {
+  if (oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS) {
     const rankedPlumes = [];
     for (let i = 0; i < activePlumeLights.length; ++i) {
       const pl = activePlumeLights[i];
       if (pl.position.y > 750) continue;
       const altFade = 1.0 / (1.0 + Math.max(0, pl.position.y) * 0.0085);
       rankedPlumes.push({ pl, score: pl.intensity * altFade });
+    }
+    for (let i = 0; i < mirvLights.length; ++i) {
+      const ml = mirvLights[i];
+      if (ml.intensity <= 0.05 || ml.position.y > 900) continue;
+      const altFade = 1.0 / (1.0 + Math.max(0, ml.position.y) * 0.007);
+      rankedPlumes.push({ pl: ml, score: ml.intensity * 1.4 * altFade });
+    }
+    for (let i = 0; i < ciwsLights.length; ++i) {
+      const cl = ciwsLights[i];
+      if (cl.intensity <= 0.05) continue;
+      rankedPlumes.push({ pl: cl, score: cl.intensity * 1.2 });
     }
     rankedPlumes.sort((a, b) => b.score - a.score);
     for (let i = 0; i < rankedPlumes.length && oLightIdx < MAX_OCEAN_ACTIVE_LIGHTS; ++i) {
@@ -2730,8 +3464,8 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     time: simWallTime,
     camPos: camera.position,
     camAlt,
-    sunDir: SUN_DIR,
-    windXZ: sampleWindXZ(0),
+    sunDir: activeSunDir,
+    windXZ: wind0,
     showIslands: state.showIslands,
     showTactical: state.camMode === 'overview' || state.manualAim,
     shipPose: { x: 0, z: -25.76, yaw: 0, active: !airDef },
@@ -2746,7 +3480,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     time: simWallTime,
     camPos: camera.position,
     camAlt,
-    sunDir: SUN_DIR,
+    sunDir: activeSunDir,
     blastLight: strongestFlash,
     impactWaves,
     obsCenterYaw: packedWorldObbs.centerYaw,
@@ -2760,7 +3494,7 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     simDt,
     simWallTime,
     camera,
-    SUN_DIR,
+    activeSunDir,
     sampleWindXZ,
     activePlumeLights,
     sceneRT.depthTexture,
@@ -2770,11 +3504,30 @@ function stepSimulationFrame(dt, { updateCamera = true, rawDt = dt } = {}) {
     simDt,
     simWallTime,
     camera,
-    SUN_DIR,
+    activeSunDir,
     sampleWindXZ,
     sceneRT.depthTexture,
     _viewportVec
   );
+
+  // Render live Retina 2x AN/MPQ-65 PPI Tactical Radar Scope when visible in Air Defense (>= 900px only)
+  if (tacticalRadar && airDef && state.camMode !== 'inspect' && isRadarViewportAllowed() && state.radarVisible) {
+    const ciwsTel = ciwsSystem.getTelemetry();
+    const threatAz = Math.atan2(state.targetX, state.targetZ);
+    tacticalRadar.render({
+      timeSec: simWallTime,
+      maxRangeM: Math.max(4500, (state.range || 3500) + 900),
+      origin: { x: 0, z: 0 },
+      headingRad: threatAz,
+      ciwsRangeM: 950,
+      ciwsActive: Boolean(ciwsTel && ciwsTel.firing),
+      palette: state.opticsMode === 'flir' ? 'amber' : 'phosphor',
+      islands: state.showIslands ? DEFAULT_ISLAND_SPECS : [],
+      interceptors: radarInterceptorsBuf,
+      threats: radarThreatsBuf,
+      interceptPoints: radarInterceptPtsBuf,
+    });
+  }
 }
 
 // ============================================================================
@@ -2882,14 +3635,18 @@ function warmUpAllPipelines() {
   eventPuffPool.warmUp(renderer, camera);
   impactVfx.warmUp(renderer, camera);
   debrisSparks.warmUp(renderer, camera, scene);
+  mirvPool.warmUp(renderer, camera);
+  ciwsSystem.warmUp(renderer, camera);
 
   // Temporarily unhide ALL scene actors (coastal Patriot/Pantsir batteries, target barge,
-  // studio inspect rig, reticles) so Three.js & ANGLE/Metal pre-compile EVERY PSO on boot!
+  // MIRV cones, CIWS mounts, studio inspect rig, reticles) so ANGLE/Metal pre-compiles EVERY PSO on boot!
   const actors = [
     frigateHolder,
     patriotBattery.group,
     pantsirBattery.group,
     targetVessel.group,
+    mirvPool.group,
+    ciwsSystem.group,
     inspectGroup,
     studioDome,
     inspectFloor,
@@ -2972,9 +3729,9 @@ function warmUpAllPipelines() {
   debrisSparks.update(0.016, 0.28, sampleWindXZ);
   contrailSystem.pushNode('warm', wPos, camFwd, 100, 'solid', 0.0);
   contrailSystem.pushNode('warm', wPos.clone().addScaledVector(camFwd, 8), camFwd, 100, 'solid', 0.1);
-  contrailSystem.update(0.016, 0.1, camera, SUN_DIR, sampleWindXZ, [], sceneRT.depthTexture, _viewportVec);
+  contrailSystem.update(0.016, 0.1, camera, activeSunDir, sampleWindXZ, [], sceneRT.depthTexture, _viewportVec);
   eventPuffPool.spawnVlsDeckSteam({ x: 0, y: 8.6, z: 0 }, 8.4, 6);
-  eventPuffPool.update(0.016, 0.1, camera, SUN_DIR, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
+  eventPuffPool.update(0.016, 0.1, camera, activeSunDir, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
 
   renderFivePassFrame();
 
@@ -3139,9 +3896,11 @@ hud = createApogeeHud({
   },
   onTogglePause() {
     state.paused = !state.paused;
+    audioEngine.setPaused(state.paused);
   },
   onStepFrame() {
     state.paused = true;
+    audioEngine.setPaused(true);
     const stepDt = 1 / 60;
     stepSimulationFrame(stepDt, { updateCamera: !cameraDirector.isUserOverride(), rawDt: stepDt });
     controls.update();
@@ -3151,7 +3910,7 @@ hud = createApogeeHud({
     if (state.camMode !== 'inspect') {
       contrailSystem.updateOrientationOnly(camera);
       _viewportVec.set(drawW, drawH);
-      eventPuffPool.update(0, simWallTime, camera, SUN_DIR, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
+      eventPuffPool.update(0, simWallTime, camera, activeSunDir, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
     }
     hud.syncUI();
     hud.updateTelemetry(getTelemetrySnapshot());
@@ -3170,6 +3929,7 @@ hud = createApogeeHud({
     }
     const nextIdx = Math.max(0, Math.min(TIME_SCALE_STEPS.length - 1, bestIdx + dir));
     state.timeScale = TIME_SCALE_STEPS[nextIdx];
+    audioEngine.setTimeScale(state.timeScale);
     hud.syncUI();
     return state.timeScale;
   },
@@ -3200,7 +3960,10 @@ hud = createApogeeHud({
     state.autoLoop = typeof force === 'boolean' ? force : !state.autoLoop;
   },
   onSetTimeScale(v) {
-    if (Number.isFinite(v)) state.timeScale = Math.min(3.0, Math.max(0.1, v));
+    if (Number.isFinite(v)) {
+      state.timeScale = Math.min(3.0, Math.max(0.1, v));
+      audioEngine.setTimeScale(state.timeScale);
+    }
   },
   onParamChange(key, val) {
     if (key === 'range') {
@@ -3223,10 +3986,42 @@ hud = createApogeeHud({
     state.warhead = wh;
     rebuildScenario(false);
   },
+  onSelectThreatMode(mode) {
+    const k = String(mode || 'kinzhal').toLowerCase();
+    state.threatMode = AIR_DEFENSE_THREATS.includes(k) ? k : 'kinzhal';
+    rebuildScenario(false);
+  },
+  onToggleRadar(visible) {
+    if (!isRadarViewportAllowed()) {
+      state.radarVisible = false;
+      return;
+    }
+    const next = typeof visible === 'boolean' ? visible : !state.radarVisible;
+    desktopRadarPref = next;
+    state.radarVisible = next;
+  },
+  onSelectLightingMood(mood) {
+    applyLightingMood(mood, { resetIris: false });
+  },
+  onSelectOpticsMode(mode) {
+    applyOpticsMode(mode);
+  },
+  onToggleAudio() {
+    audioEngine.toggle();
+    audioEngine.setPaused(state.paused);
+    audioEngine.setTimeScale(state.timeScale);
+  },
+  getAudioEnabled: () => audioEngine.isEnabled(),
   onExportObj: exportActiveObj,
   onReset() {
     Object.assign(state, DEFAULT_STATE);
+    desktopRadarPref = true;
+    syncRadarForViewport();
     state.targetNormal = { x: 0, y: 1, z: 0 };
+    applyLightingMood(DEFAULT_STATE.lightingMood, { resetIris: true });
+    applyOpticsMode(DEFAULT_STATE.opticsMode);
+    audioEngine.setTimeScale(state.timeScale);
+    audioEngine.setPaused(state.paused);
     _flyVel.set(0, 0, 0);
     cameraDirector.engage({ snap: true, resetBeats: true, nextMode: state.camMode });
     rebuildScenario(true);
@@ -3236,10 +4031,22 @@ hud = createApogeeHud({
   getCrossLinkStatus,
 });
 
+audioEngine.onChange(() => {
+  if (hud && typeof hud.syncAudioButton === 'function') {
+    hud.syncAudioButton();
+  }
+});
+
 // ============================================================================
 // 13. Responsive Resize & Tab-Switch Visibility Protection
 // ============================================================================
 function handleResize() {
+  const prevRadarVis = state.radarVisible;
+  const nextRadarVis = syncRadarForViewport();
+  if (hud && nextRadarVis !== prevRadarVis) {
+    hud.syncUI();
+  }
+
   const w = Math.max(1, container.clientWidth);
   const h = Math.max(1, container.clientHeight);
   camera.aspect = w / h;
@@ -3340,7 +4147,7 @@ function animate(now) {
   if (state.paused && state.camMode !== 'inspect') {
     contrailSystem.updateOrientationOnly(camera);
     _viewportVec.set(drawW, drawH);
-    eventPuffPool.update(0, simWallTime, camera, SUN_DIR, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
+    eventPuffPool.update(0, simWallTime, camera, activeSunDir, sampleWindXZ, sceneRT.depthTexture, _viewportVec);
   }
 
   renderFivePassFrame();
@@ -3369,10 +4176,11 @@ function resolveTypeInput(val) {
   return val;
 }
 
-window.__apogeeDebug = {
+const apogeeDebugApi = {
   Type,
   WarheadKind,
   TYPE_META,
+  AIR_DEFENSE_THREATS,
   state,
   camera,
   controls,
@@ -3387,6 +4195,16 @@ window.__apogeeDebug = {
     if (patch.type !== undefined) { state.type = resolveTypeInput(patch.type); needReframe = true; }
     if (patch.warhead !== undefined) state.warhead = patch.warhead;
     if (patch.nuclearTier !== undefined) state.nuclearTier = patch.nuclearTier;
+    if (patch.threatMode !== undefined) {
+      const k = String(patch.threatMode || 'kinzhal').toLowerCase();
+      state.threatMode = AIR_DEFENSE_THREATS.includes(k) ? k : 'kinzhal';
+    }
+    if (patch.radarVisible !== undefined) {
+      desktopRadarPref = Boolean(patch.radarVisible);
+      syncRadarForViewport();
+    }
+    if (patch.lightingMood !== undefined) applyLightingMood(patch.lightingMood, { resetIris: true });
+    if (patch.opticsMode !== undefined) applyOpticsMode(patch.opticsMode);
     if (patch.salvoCount !== undefined) state.salvoCount = patch.salvoCount;
     if (patch.range !== undefined) {
       state.range = patch.range;
@@ -3446,6 +4264,56 @@ window.__apogeeDebug = {
     hud.syncUI();
     renderFivePassFrame();
   },
+  setLightingMood(mood) {
+    const key = applyLightingMood(mood, { resetIris: true });
+    stepSimulationFrame(0, { updateCamera: false, rawDt: 0 });
+    hud.syncUI();
+    renderFivePassFrame();
+    return key;
+  },
+  setOpticsMode(mode) {
+    const normalized = applyOpticsMode(mode);
+    hud.syncUI();
+    renderFivePassFrame();
+    return normalized;
+  },
+  setThreatMode(mode) {
+    const k = String(mode || 'kinzhal').toLowerCase();
+    state.threatMode = AIR_DEFENSE_THREATS.includes(k) ? k : 'kinzhal';
+    rebuildScenario(false);
+    hud.syncUI();
+    renderFivePassFrame();
+    return state.threatMode;
+  },
+  setRadarVisible(visible) {
+    desktopRadarPref = Boolean(visible);
+    syncRadarForViewport();
+    if (state.radarVisible) {
+      stepSimulationFrame(0, { updateCamera: false, rawDt: 0 });
+    }
+    hud.syncUI();
+    return state.radarVisible;
+  },
+  getRadarVisible() {
+    return isRadarViewportAllowed() && state.radarVisible !== false;
+  },
+  getRadarStats() {
+    return {
+      visible: isRadarViewportAllowed() && state.radarVisible !== false,
+      viewportAllowed: isRadarViewportAllowed(),
+      renderCount: tacticalRadar ? tacticalRadar.getRenderCount() : 0,
+    };
+  },
+  toggleAudio() {
+    audioEngine.toggle();
+    hud.syncAudioButton();
+    return audioEngine.isEnabled();
+  },
+  setAudioEnabled(enabled) {
+    audioEngine.setEnabled(Boolean(enabled));
+    hud.syncAudioButton();
+    return audioEngine.isEnabled();
+  },
   clearScene() {
     state.cleared = true;
     state.elapsed = 0;
@@ -3461,6 +4329,8 @@ window.__apogeeDebug = {
     const kind = opts.kind ?? opts.warhead ?? state.warhead;
     const tier = opts.tier ?? state.nuclearTier;
     const surface = opts.surface ?? (pos.y > 16 ? 2 : pos.y > 2.5 ? 1 : 0);
+    const scale = opts.scale ?? 1.0;
+    const seed = opts.seed ?? 77;
     refreshWorldObbs(pos);
     spawnImpactBlast({
       pos,
@@ -3469,12 +4339,22 @@ window.__apogeeDebug = {
       kind: typeof kind === 'string' ? kind : undefined,
       tier,
       surface,
-      scale: opts.scale ?? 1.0,
-      seed: opts.seed ?? 77,
+      scale,
+      seed,
     });
-    debrisSparks.spawnBlastSparks(pos, normal, kind, opts.scale ?? 1.0, opts.seed ?? 77);
+    maybeApplyBargeDamage(pos, scale, seed);
+    audioEngine.triggerImpact({
+      kind,
+      tier,
+      pos,
+      cameraPos: camera.position,
+      cameraRight: getCameraRightVec(),
+      scale,
+      seed,
+    });
+    debrisSparks.spawnBlastSparks(pos, normal, kind, scale, seed);
     if (surface === 0 && opts.splash !== false) {
-      impactVfx.spawnWaterSplash(pos, opts.incomingDir || { x: 0.42, y: -0.82, z: 0.39 }, opts.splashScale ?? 1.6, opts.seed ?? 77);
+      impactVfx.spawnWaterSplash(pos, opts.incomingDir || { x: 0.42, y: -0.82, z: 0.39 }, opts.splashScale ?? 1.6, seed);
     }
     const totalAdv = Math.max(0, Number.isFinite(opts.advanceSec) ? opts.advanceSec : 0.016);
     if (totalAdv <= 0.05) {
@@ -3553,6 +4433,15 @@ window.__apogeeDebug = {
   getSimTelemetry: getTelemetrySnapshot,
   getContrailStats: () => contrailSystem.getTrailStats(),
   getPlumeStats: () => plumePool.getActiveSlots(),
+  getMirvTelemetry: () => mirvPool.getMirvTelemetry(),
+  getCiwsTelemetry: () => ciwsSystem.getTelemetry(),
+  getTargetDamage: () => targetVessel.getDamageState(),
+  getBatteryDamage: () => getActiveBattery().getDamageState(),
+  getAudioState: () => audioEngine.getDiagnostics(),
+  getExposureAdapt: () => (typeof postBloom.getExposureAdapt === 'function' ? postBloom.getExposureAdapt() : 1.0),
+  getOpticsMode: () => state.opticsMode,
+  getLightingMood: () => state.lightingMood,
+  getSkimWakes: () => skimWakesPool.slice(0, lastSkimWakesCount).map((w) => ({ ...w })),
   getSlipstreamStats: () => state.missiles.map((m, idx) => ({
     idx,
     airDef: m.airDef,
@@ -3566,6 +4455,10 @@ window.__apogeeDebug = {
       type: state.type,
       warhead: state.warhead,
       nuclearTier: state.nuclearTier,
+      threatMode: state.threatMode,
+      radarVisible: state.radarVisible,
+      lightingMood: state.lightingMood,
+      opticsMode: state.opticsMode,
       salvoCount: state.salvoCount,
       camMode: state.camMode,
       elapsed: state.elapsed,
@@ -3581,6 +4474,8 @@ window.__apogeeDebug = {
         exploded: m.exploded,
         intercepted: m.intercepted,
         hitToKill: m.hitToKill,
+        ciwsKilled: Boolean(m.ciwsKilled),
+        threatKey: m.threatKey || null,
         missDistance: m.missDistance,
         maneuverProfile: m.maneuverProfile || null,
         maxEvasionDisplacementM: m.maxEvasionDisplacementM || 0,
@@ -3589,6 +4484,7 @@ window.__apogeeDebug = {
         samEndTime: m.samEndTime || 0,
         threatDur: m.threatDur || 0,
         stageSeparated: m.stageSeparated,
+        hasMirvPlan: Boolean(m.mirvPlan),
         reentryHeat: m.reentryHeat,
         acmPulseCount: m.acmPulses ? m.acmPulses.length : 0,
         peakThreatLateralG: m.peakThreatLateralG || 0,
@@ -3606,15 +4502,21 @@ window.__apogeeDebug = {
     }
     return evaluateObstacleDiffractionJS(px, py, pz, ox, oy, oz, frontW, currentWorldObbs);
   },
+  getBridgeStatus: getCrossLinkStatus,
   getCrossLinkStatus,
   whenFrigateReady() {
     return frigateReadyPromise;
   },
 };
 
+window.__apogeeDebug = apogeeDebugApi;
+window.__apogee = apogeeDebugApi;
+
 // ============================================================================
-// 16. Boot Sequence: Build Scenario -> Zero-Stall GPU Warm-Up -> Launch rAF
+// 16. Boot Sequence: Apply Mood/Optics -> Build Scenario -> Zero-Stall Warm-Up -> rAF
 // ============================================================================
+applyLightingMood(state.lightingMood, { resetIris: true });
+applyOpticsMode(state.opticsMode);
 rebuildScenario(true);
 warmUpAllPipelines();
 lastNow = performance.now();

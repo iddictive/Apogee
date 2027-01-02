@@ -9,8 +9,9 @@
   </picture>
   <p>Header-only C++20 missile flight curves, procedural 3D airframes, threat evasion, and SAM interception.</p>
   <p>
-    <a href="https://iddictive.github.io/Apogee/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>
+    <a href="https://iddictive.github.io/Apogee/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#license">License</a>
   </p>
+  <p><sub>License: <a href="LICENSE">PolyForm Noncommercial 1.0.0</a> + <a href="COMMERCIAL_LICENSE.md">Commercial</a></sub></p>
 </div>
 
 <p align="center">
@@ -25,8 +26,8 @@
 
 Drop `include/apogee/` into any C++20 engine for deterministic, zero-NaN multi-phase missile trajectories and SAM interception with zero external dependencies.
 
-- **Seven flight identities:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, Newtonian 2-stage ballistic `Oreshnik` dives with stage separation and reentry plasma, `Kinzhal` aeroballistic arcs, `Shtorm` barrages, and `Patriot`/`Pantsir` SAMs.
-- **Curving SAM dogfights & high-G evasion:** Fixed-step 130G Patriot PAC-3 APN/ZEM guidance with forebody ACM divert squibs (`≤ 4.5 m` hit-to-kill), quadratic swept CPA batch resolution, and threat-reactive `22–29G` S-turn/corkscrew evasion with water-clearance guards and realistic breakthroughs.
+- **Seven flight identities & 6-MIRV bus split:** Newtonian `Kalibr` VLS cold launch, `Zircon` scramjets, Newtonian 2-stage ballistic `Oreshnik` dives with stage separation, post-apogee 6-MIRV reentry dispersal (`buildOreshnikMirvSalvo`), and reentry plasma, `Kinzhal` aeroballistic arcs, `Shtorm` barrages, and `Patriot`/`Pantsir` CLOS SAMs.
+- **Curving SAM dogfights, 30mm CIWS & high-G evasion:** Fixed-step 130G Patriot PAC-3 APN/ZEM guidance with forebody ACM divert squibs (`≤ 4.5 m` hit-to-kill), exact quartic 30mm CIWS ballistic lead (`solveCiwsBallisticLead`), Mixed multi-threat raids, quadratic swept CPA batch resolution, and threat-reactive `22–29G` S-turn/corkscrew evasion with water-clearance guards and realistic breakthroughs.
 - **Zero-NaN arrival & procedural 3D airframes:** Every `position()` curve is NaN/Inf-guarded and reaches its target across weave or salvo spread; `apogee::geometry()` emits 12-sided vertex-shaded meshes (`132–156` tris, `+Z` forward) with zero `.obj` or texture files.
 - **Apple Metal GPU VFX & live test suite:** 80-byte GPU sprites with altitude-dependent plume expansion, Foundation + Metal renderer wrapper (`missile_vfx_render.hpp`, zero AppKit), and live offscreen GPU verification (`apogee_metal_tests`).
 - **Optional Shockwave C++20 bridge:** Opt-in `-DAPOGEE_WITH_SHOCKWAVE=ON` (`<apogee/shockwave_bridge.hpp>`) hands terminal impacts and PAC-3 airbursts directly into Shockwave blast, 3D OBB diffraction, ocean wave, and crater solvers with zero circular dependency.
@@ -37,7 +38,7 @@ Pair with **[Shockwave](https://github.com/iddictive/Shockwave)** for volumetric
 
 ### Live 3D Sandbox
 
-Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at 60 FPS Retina 2× powered by the live cross-repo **[Shockwave](https://github.com/iddictive/Shockwave)** blast, 3D OBB diffraction, and volumetric plume engine. Launch VLS salvos from a Project 22350 Admiral Gorshkov frigate or coastal M903 Patriot battery across a Nyquist-bandlimited anti-moiré ocean and Faroese stratified basalt cliffs, watch physical far-field HDR exhaust flames, uncut 768-node billowing contrails, and Corsairs-style curving Patriot dogfights with realistic breakthroughs, steer with the cinematic auto-camera director or EN/RU physical-keycode WASD free-flight + hotkeys, use the Apple-Camera mobile darkroom UI, switch across 5 cameras (`Overview`, `Follow`, `Launch`, `Intercept`, `Model 3D`), and copy standalone or combined C++20 snippets from `{} C++`.
+Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at 60 FPS Retina 2× powered by the live cross-repo **[Shockwave](https://github.com/iddictive/Shockwave)** blast, 3D OBB diffraction, and volumetric plume engine. Launch VLS salvos from a Project 22350 Admiral Gorshkov frigate or coastal M903 Patriot & Pantsir battery across a Nyquist-bandlimited anti-moiré ocean and Faroese stratified basalt cliffs against a destructible sea target barge — featuring `Oreshnik` 6-MIRV reentry volleys, 30mm Phalanx/AK-630 CIWS tracers, Mixed multi-threat raids with a live PPI radar scope, sea-skimming Mach water wakes, physical far-field HDR exhaust flames, uncut 768-node contrails with organic smoke dissolution, Corsairs-style curving Patriot & Pantsir dogfights, spatial Doppler WebAudio acoustics, FLIR / Schlieren / iris optical sensor modes, Day / Dusk / Night presets, a cinematic auto-camera director or EN/RU physical-keycode WASD free-flight + hotkeys, an Apple-Camera mobile darkroom UI, 5 cameras (`Overview`, `Follow`, `Launch`, `Intercept`, `Model 3D`), and standalone or combined C++20 snippets in `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Apogee/"><img src="docs/assets/preview-trajectory.png" alt="Kalibr VLS cold launch salvo with physical HDR exhaust flames and uncut billowing contrails from an Admiral Gorshkov frigate over Nyquist ocean and Faroese basalt cliffs" width="49%"></a>
@@ -149,6 +150,7 @@ All speeds and altitudes are tuned for readable game-scale combat:
 | Header | Responsibility |
 | --- | --- |
 | `include/apogee/profiles.hpp` | Zero-NaN flight curves, `Kalibr` VLS cold launch, `Oreshnik` 2-stage separation timing, and procedural `132–156`-triangle 3D airframe emitter |
+| `include/apogee/mirv.hpp` | Post-apogee `Oreshnik` 6-MIRV dispersal trajectories (`buildOreshnikMirvSalvo`) and exact 3D quartic 30mm CIWS ballistic lead solver (`solveCiwsBallisticLead`) |
 | `include/apogee/patriot_guidance.hpp` | Fixed-step 3D APN/ZEM Patriot PAC-3 guidance (`N' = 4.0`, 130G `kMaxLateralG`, `kHitToKillRadius = 4.5 m`, discrete terminal ACM squibs, swept CPA, and `configuredSpeed`/`configuredAcceleration` parity) |
 | `include/apogee/patriot_visual.hpp` | Procedural 5.2 m PAC-3 MSE hit-to-kill silhouette (`100` tris, `bodyRadius = 0.42`, `outerRadius = 0.91`, `tailZ = -5.2`, four clipped swept tail fins) |
 | `include/apogee/evasion.hpp` | Deterministic 12-candidate threat-observation lateral evasion (`22G+` threat jinks, per-threat reaction delay, water-clearance guard) |
@@ -165,7 +167,12 @@ All speeds and altitudes are tuned for readable game-scale combat:
 
 ### License
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Include attribution in your credits or third-party notices when shipping this library or its procedural models:
+**License: [PolyForm Noncommercial 1.0.0](LICENSE) + [Commercial](COMMERCIAL_LICENSE.md)** (see [NOTICE](NOTICE)).
+
+- **Non-Commercial Use (Free):** Personal projects, academic/scientific research, evaluation, and non-commercial open-source use under [PolyForm Noncommercial License 1.0.0](LICENSE).
+- **Commercial Use (Paid License Required):** Commercial games, paid simulators, SaaS/web products, client work, studio tools, and enterprise deployments require a paid commercial license — see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md) or contact **Mikhail Drozdov (`iddictive`)** at [md@iddictive.us](mailto:md@iddictive.us) / [t.me/iddictive](https://t.me/iddictive).
+
+Include attribution in your credits or third-party notices when shipping this library or its procedural models:
 
 ```text
 Missile flight & trajectory module by iddictive

@@ -9,18 +9,91 @@
 // crisp < 1.5 deg sun disc (never a bloom beachball).
 
 import * as THREE from 'three';
-import { clamp } from './missile_math.js?v=27';
+import { clamp } from './missile_math.js?v=28';
 export {
   createPatriotBatterySite,
   createNavalTargetVessel,
+  createTargetVessel,
   enhanceFrigateGLB,
   createFallbackFrigate,
-} from './airframe_models.js?v=26';
+} from './airframe_models.js?v=28';
 
 // ============================================================================
-// Shared World Constants, Default Islands & Altitude-Sheared Wind SSOT
+// Shared World Constants, Day/Dusk/Night Lighting Moods, Islands & Wind SSOT
 // ============================================================================
 export const SUN_DIR = new THREE.Vector3(0.46, 0.145, -0.875).normalize();
+
+export const LIGHTING_MOODS = Object.freeze({
+  day: Object.freeze({
+    name: 'day',
+    sunDir: SUN_DIR.clone(),
+    sunColorLin: new THREE.Color(1.05, 0.92, 0.78),
+    ambientSkyLin: new THREE.Color(0.20, 0.27, 0.38),
+    keyIntensity: 2.48,
+    keyColorHex: 0xffe2c0,
+    hemiSky: 0x78a4d2,
+    hemiGround: 0x0f1a28,
+    hemiIntensity: 0.64,
+    rimColorHex: 0x72c2ff,
+    rimIntensity: 1.72,
+    underFillHex: 0x1f3b58,
+    underFillIntensity: 0.28,
+    nightFactor: 0.0,
+    duskFactor: 0.0,
+    exposureBias: 1.0,
+  }),
+  dusk: Object.freeze({
+    name: 'dusk',
+    sunDir: new THREE.Vector3(0.47, 0.1132, -0.875).normalize(), // ~6.5 deg golden horizon sun
+    sunColorLin: new THREE.Color(1.42, 0.66, 0.24),
+    ambientSkyLin: new THREE.Color(0.22, 0.15, 0.22),
+    keyIntensity: 2.85,
+    keyColorHex: 0xff9844,
+    hemiSky: 0xd98052,
+    hemiGround: 0x151220,
+    hemiIntensity: 0.58,
+    rimColorHex: 0xffae66,
+    rimIntensity: 1.68,
+    underFillHex: 0x261a2c,
+    underFillIntensity: 0.26,
+    nightFactor: 0.0,
+    duskFactor: 1.0,
+    exposureBias: 1.02,
+  }),
+  night: Object.freeze({
+    name: 'night',
+    sunDir: new THREE.Vector3(0.42, 0.268, -0.867).normalize(), // ~15.5 deg moonlit ocean angle
+    sunColorLin: new THREE.Color(0.24, 0.34, 0.56),
+    ambientSkyLin: new THREE.Color(0.032, 0.054, 0.105),
+    keyIntensity: 0.72,
+    keyColorHex: 0x8eb8f0,
+    hemiSky: 0x223862,
+    hemiGround: 0x050a14,
+    hemiIntensity: 0.34,
+    rimColorHex: 0x4876ba,
+    rimIntensity: 0.72,
+    underFillHex: 0x091324,
+    underFillIntensity: 0.18,
+    nightFactor: 1.0,
+    duskFactor: 0.0,
+    exposureBias: 1.12,
+  }),
+});
+
+export function resolveLightingMood(mood) {
+  if (typeof mood === 'string') {
+    const k = mood.toLowerCase();
+    if (k === 'dusk' || k === 'night' || k === 'day') {
+      return { key: k, cfg: LIGHTING_MOODS[k] };
+    }
+  }
+  if (mood && typeof mood === 'object') {
+    if (typeof mood.name === 'string') return resolveLightingMood(mood.name);
+    if (mood.nightFactor >= 0.5) return { key: 'night', cfg: LIGHTING_MOODS.night };
+    if (mood.duskFactor >= 0.5) return { key: 'dusk', cfg: LIGHTING_MOODS.dusk };
+  }
+  return { key: 'day', cfg: LIGHTING_MOODS.day };
+}
 
 export const DEFAULT_ISLAND_SPECS = Object.freeze([
   { x: 300,  z: 1600, rx: 215, height: 325, rz: 185, seed: 101 }, // East basalt headland
@@ -36,6 +109,7 @@ export const MAX_WORLD_OBBS = 6;
 export const MAX_ISLANDS = 8;
 export const MAX_IMPACT_WAVES = 4;
 export const MAX_PLUME_LIGHTS = 6;
+export const MAX_SKIM_WAKES = 6;
 
 const BASE_WIND_X = 9.2;  // m/s coastal crosswind
 const BASE_WIND_Z = -5.4; // m/s
@@ -232,8 +306,8 @@ float getHorizonDip(float camAlt) {
   return -(h / ATMO_OCEAN_FAR) - 0.0045 * smoothstep(1400.0, 9500.0, h);
 }
 
-// Analytic Rayleigh + Mie + Ozone twilight-to-space atmospheric scattering (no sun disk / no stars)
-vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir) {
+// Analytic Rayleigh + Mie + Ozone Day/Dusk/Night-to-space atmospheric scattering (no sun/moon disk)
+vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir, float duskFactor, float nightFactor) {
   vec3 dir = normalize(rawDir);
   float h = max(camAlt, 0.0);
   float dip = getHorizonDip(h);
@@ -248,20 +322,34 @@ vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir) {
   float upEl = max(el, 0.0);
   float airMass = 1.0 / (upEl + 0.055 + 0.045 * rhoM);
   float optR = min(airMass * rhoR * 0.24, 5.5);
-  float optM = min(airMass * rhoM * 0.16, 4.5);
 
-  // Physical twilight Rayleigh + Ozone spectral balance (linear HDR, calibrated for AgX)
-  vec3 betaR = vec3(0.18, 0.42, 1.00);
+  // Physical Rayleigh + Ozone spectral balance (linear HDR, calibrated for AgX)
   vec3 ozoneAbs = exp(-vec3(0.32, 0.68, 0.08) * optR * 0.55);
 
-  // Sea-level rich marine-twilight -> stratospheric deep sapphire -> mesospheric obsidian-indigo
-  vec3 seaHorizon = vec3(0.145, 0.210, 0.295);
-  vec3 seaMid     = vec3(0.062, 0.112, 0.205);
-  vec3 seaZenith  = vec3(0.016, 0.032, 0.078);
+  // Day (default verified), Golden Dusk, and Moonlit Night sea-level sky gradients
+  vec3 dayHorizon   = vec3(0.145, 0.210, 0.295);
+  vec3 dayMid       = vec3(0.062, 0.112, 0.205);
+  vec3 dayZenith    = vec3(0.016, 0.032, 0.078);
+
+  vec3 duskHorizon  = vec3(0.360, 0.165, 0.095);
+  vec3 duskMid      = vec3(0.105, 0.084, 0.158);
+  vec3 duskZenith   = vec3(0.016, 0.020, 0.058);
+
+  vec3 nightHorizon = vec3(0.014, 0.026, 0.056);
+  vec3 nightMid     = vec3(0.0055, 0.0115, 0.027);
+  vec3 nightZenith  = vec3(0.0016, 0.0032, 0.0082);
+
+  vec3 seaHorizon = mix(mix(dayHorizon, duskHorizon, duskFactor), nightHorizon, nightFactor);
+  vec3 seaMid     = mix(mix(dayMid, duskMid, duskFactor), nightMid, nightFactor);
+  vec3 seaZenith  = mix(mix(dayZenith, duskZenith, duskFactor), nightZenith, nightFactor);
 
   vec3 spaceZenith = vec3(0.0014, 0.0026, 0.0068);
   vec3 spaceMid    = vec3(0.0055, 0.0135, 0.0360);
-  vec3 limbSapphire = vec3(0.115, 0.295, 0.640);
+  vec3 limbSapphire = mix(
+    mix(vec3(0.115, 0.295, 0.640), vec3(0.380, 0.210, 0.240), duskFactor * 0.65),
+    vec3(0.038, 0.088, 0.195),
+    nightFactor
+  );
 
   vec3 zenithCol = mix(seaZenith, spaceZenith, spaceMix);
   vec3 midCol    = mix(seaMid, spaceMid, spaceMix);
@@ -272,12 +360,17 @@ vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir) {
   vec3 col = mix(horizCol, midCol, midT);
   col = mix(col, zenithCol, zenT);
 
-  // Physical Rayleigh in-scattering tint + curved sapphire Earth limb glow at stratospheric apogee
+  // Physical Rayleigh in-scattering tint + curved Earth limb glow at stratospheric apogee
   float limbBand = exp(-pow(abs(el) / mix(0.095, 0.042, spaceMix), 2.0));
-  vec3 limbCol = mix(vec3(0.10, 0.16, 0.24), limbSapphire, spaceMix) * ozoneAbs;
+  vec3 seaLimbBase = mix(
+    mix(vec3(0.10, 0.16, 0.24), vec3(0.34, 0.14, 0.075), duskFactor),
+    vec3(0.016, 0.032, 0.068),
+    nightFactor
+  );
+  vec3 limbCol = mix(seaLimbBase, limbSapphire, spaceMix) * ozoneAbs;
   col += limbCol * limbBand * (0.28 + 0.56 * spaceMix) * (1.0 - exp(-optR * 1.4));
 
-  // Low-sun twilight Mie & forward-scattering band along horizon azimuth (strictly < 1.0 linear — no beachball!)
+  // Solar/Lunar Mie & forward-scattering band along horizon azimuth (controlled amplitude — no beachball!)
   float sunDot = clamp(dot(dir, sunDir), -1.0, 1.0);
   vec2 dXZ = dir.xz;
   vec2 sXZ = sunDir.xz;
@@ -288,56 +381,96 @@ vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir) {
   float aboveLimb = smoothstep(-0.045, 0.035, el);
   float horizonWarmBand = exp(-abs(el) * mix(9.5, 16.0, spaceMix));
 
-  // Subtle warm amber-rose twilight belt near solar azimuth
-  col += vec3(0.36, 0.145, 0.062) * pow(max(azDot, 0.0), 3.0) * horizonWarmBand * aboveLimb * (0.48 * rhoR + 0.22);
+  // Warm amber-rose twilight belt (amplified in golden Dusk, suppressed cleanly at Night!)
+  vec3 beltCol = mix(vec3(0.36, 0.145, 0.062), vec3(0.84, 0.275, 0.072), duskFactor);
+  float beltPow = mix(3.0, 2.2, duskFactor);
+  col += beltCol * pow(max(azDot, 0.0), beltPow) * horizonWarmBand * aboveLimb * (0.48 * rhoR + 0.22) * (1.0 - nightFactor);
 
-  // Tight physical Henyey-Greenstein Mie forward aureole (g = 0.76, controlled linear amplitude < 0.45)
+  // Cool subtle moonlit horizon mist glow strictly at Night
+  if (nightFactor > 0.001) {
+    col += vec3(0.024, 0.046, 0.088) * pow(max(azDot, 0.0), 2.4) * horizonWarmBand * aboveLimb * (0.55 * rhoR + 0.20) * nightFactor;
+  }
+
+  // Tight physical Henyey-Greenstein Mie forward aureole (g = 0.76, controlled linear amplitude)
   float g = 0.76;
   float g2 = g * g;
   float hgDenom = max(1.0 + g2 - 2.0 * g * sunDot, 0.015);
   float hgPhase = (1.0 - g2) / (4.0 * 3.14159265 * pow(max(hgDenom, 0.015), 1.5));
   float mieFade = (0.35 + 0.65 * rhoM) * aboveLimb;
-  col += vec3(0.32, 0.165, 0.075) * min(hgPhase * 0.11, 0.44) * mieFade;
+  vec3 mieTint = mix(
+    mix(vec3(0.32, 0.165, 0.075), vec3(0.70, 0.275, 0.082), duskFactor),
+    vec3(0.048, 0.078, 0.135),
+    nightFactor
+  );
+  col += mieTint * min(hgPhase * 0.11, mix(0.44, 0.56, duskFactor)) * mieFade;
 
-  // Tight golden corona around solar disk (never exceeds 0.62 linear -> zero bloom beachball!)
-  float tightAureole = pow(max(sunDot, 0.0), 110.0) * aboveLimb * (0.40 + 0.25 * rhoR);
-  col += vec3(0.68, 0.38, 0.18) * tightAureole;
+  // Tight corona around solar/lunar disk (strictly bounded -> zero bloom beachball!)
+  float tightAureole = pow(max(sunDot, 0.0), mix(110.0, 95.0, duskFactor)) * aboveLimb * (0.40 + 0.25 * rhoR);
+  vec3 coronaTint = mix(
+    mix(vec3(0.68, 0.38, 0.18), vec3(1.18, 0.48, 0.14), duskFactor),
+    vec3(0.14, 0.21, 0.34),
+    nightFactor
+  );
+  col += coronaTint * tightAureole;
 
   // Below horizon dip: gentle transition toward deep atmospheric haze so sea/sky lock identically
   if (el < 0.0) {
-    vec3 subLimb = mix(horizCol * 0.88, vec3(0.032, 0.062, 0.125), smoothstep(0.0, -0.35, el));
+    vec3 subDeep = mix(
+      mix(vec3(0.032, 0.062, 0.125), vec3(0.046, 0.036, 0.062), duskFactor),
+      vec3(0.004, 0.009, 0.022),
+      nightFactor
+    );
+    vec3 subLimb = mix(horizCol * 0.88, subDeep, smoothstep(0.0, -0.35, el));
     col = mix(col, subLimb, smoothstep(0.0, -0.055, el));
   }
 
   return max(col, vec3(0.0));
 }
 
-// Adds crisp physical < 1.5 deg solar disk on top of evalAtmosphere (for Sky & Ocean reflections)
-vec3 evalAtmosphereWithSun(vec3 rawDir, float camAlt, vec3 sunDir) {
+// Backward-compatible 3-arg Day overload
+vec3 evalAtmosphere(vec3 rawDir, float camAlt, vec3 sunDir) {
+  return evalAtmosphere(rawDir, camAlt, sunDir, 0.0, 0.0);
+}
+
+// Adds crisp physical < 1.5 deg solar (or cool silver lunar) disk on top of evalAtmosphere
+vec3 evalAtmosphereWithSun(vec3 rawDir, float camAlt, vec3 sunDir, float duskFactor, float nightFactor) {
   vec3 dir = normalize(rawDir);
-  vec3 col = evalAtmosphere(dir, camAlt, sunDir);
+  vec3 col = evalAtmosphere(dir, camAlt, sunDir, duskFactor, nightFactor);
   float dip = getHorizonDip(max(camAlt, 0.0));
   float aboveLimb = smoothstep(-0.008, 0.014, dir.y - dip);
   float sunDot = dot(dir, sunDir);
   // 0.53 deg angular radius -> cos(0.00925) = 0.999957; crisp AA edge ~1.12 deg total (< 1.5 deg!)
   float sunDisc = smoothstep(0.999944, 0.999982, sunDot) * aboveLimb;
   float limbDark = smoothstep(0.999944, 0.999995, sunDot);
-  vec3 discCol = mix(vec3(2.1, 1.05, 0.42), vec3(3.6, 2.85, 2.05), limbDark);
+  vec3 dayDisc   = mix(vec3(2.1, 1.05, 0.42), vec3(3.6, 2.85, 2.05), limbDark);
+  vec3 duskDisc  = mix(vec3(3.1, 0.95, 0.20), vec3(4.6, 2.55, 1.05), limbDark);
+  vec3 moonDisc  = mix(vec3(0.75, 0.88, 1.10), vec3(1.55, 1.72, 2.02), limbDark);
+  vec3 discCol = mix(mix(dayDisc, duskDisc, duskFactor), moonDisc, nightFactor);
   col += discCol * sunDisc;
   return col;
 }
 
+// Backward-compatible 3-arg Day overload
+vec3 evalAtmosphereWithSun(vec3 rawDir, float camAlt, vec3 sunDir) {
+  return evalAtmosphereWithSun(rawDir, camAlt, sunDir, 0.0, 0.0);
+}
+
 // Shared Beer-Lambert aerial perspective locking ocean, cliffs, and contrails onto evalAtmosphere()
-vec3 evalAerialPerspective(vec3 surfaceCol, vec3 viewDir, float dist, float camAlt, vec3 sunDir) {
+vec3 evalAerialPerspective(vec3 surfaceCol, vec3 viewDir, float dist, float camAlt, vec3 sunDir, float duskFactor, float nightFactor) {
   float h = max(camAlt, 0.0);
   float rho = exp(-h / 7200.0);
-  float sigma = mix(0.000038, 0.000105, rho);
+  float sigma = mix(0.000038, 0.000105, rho) * mix(1.0, 0.82, nightFactor);
   float optDepth = dist * sigma;
   float transmittance = exp(-optDepth);
   float farLock = smoothstep(18000.0, 62000.0, dist);
   float blend = clamp(max(1.0 - transmittance, farLock), 0.0, 1.0);
-  vec3 skyCol = evalAtmosphere(viewDir, camAlt, sunDir);
+  vec3 skyCol = evalAtmosphere(viewDir, camAlt, sunDir, duskFactor, nightFactor);
   return mix(surfaceCol, skyCol, blend);
+}
+
+// Backward-compatible 5-arg Day overload
+vec3 evalAerialPerspective(vec3 surfaceCol, vec3 viewDir, float dist, float camAlt, vec3 sunDir) {
+  return evalAerialPerspective(surfaceCol, viewDir, dist, camAlt, sunDir, 0.0, 0.0);
 }
 `;
 
@@ -882,7 +1015,9 @@ export function evaluateObstacleDiffractionJS(px, py, pz, ox, oy, oz, frontWidth
 // Altitude-Reactive Sky-to-Space Dome System (GLSL3)
 // ============================================================================
 export function createAtmosphereSystem(opts = {}) {
-  const sunDir = (opts.sunDir ? opts.sunDir.clone() : SUN_DIR.clone()).normalize();
+  let activeMood = resolveLightingMood(opts.mood || 'day').key;
+  const initCfg = LIGHTING_MOODS[activeMood];
+  const sunDir = (opts.sunDir ? opts.sunDir.clone() : initCfg.sunDir.clone()).normalize();
   const uniforms = {
     uTime: { value: 0 },
     uCamAlt: { value: 120.0 },
@@ -892,6 +1027,8 @@ export function createAtmosphereSystem(opts = {}) {
     uBlastCol: { value: new THREE.Vector3(0, 0, 0) },
     uBlastIntensity: { value: 0.0 },
     uCamPos: { value: new THREE.Vector3(0, 120, 0) },
+    uDuskFactor: { value: initCfg.duskFactor },
+    uNightFactor: { value: initCfg.nightFactor },
   };
 
   const geo = new THREE.SphereGeometry(92000, 64, 36);
@@ -922,6 +1059,8 @@ export function createAtmosphereSystem(opts = {}) {
       uniform vec3 uBlastCol;
       uniform float uBlastIntensity;
       uniform vec3 uCamPos;
+      uniform float uDuskFactor;
+      uniform float uNightFactor;
 
       ${ATMOSPHERE_COMMON_GLSL}
 
@@ -990,7 +1129,7 @@ export function createAtmosphereSystem(opts = {}) {
         float dip = getHorizonDip(h);
         float el = d.y - dip;
 
-        vec3 col = evalAtmosphereWithSun(d, h, uSunDir);
+        vec3 col = evalAtmosphereWithSun(d, h, uSunDir, uDuskFactor, uNightFactor);
         float sunDot = max(dot(d, uSunDir), 0.0);
 
         // Layered storm cirrus/stratus cloud deck at physical altitude y = 3,200 m
@@ -1006,16 +1145,22 @@ export function createAtmosphereSystem(opts = {}) {
           vec2 drift = uWindXZ * (uTime * 0.00042);
           float c1 = cloudFbm(cloudPos + drift);
           float c2 = cloudFbm(cloudPos * 2.35 - drift * 1.35 + vec2(4.1, -2.7));
-          float density = smoothstep(0.38, 0.84, c1 * 0.70 + c2 * 0.38);
+          float density = smoothstep(mix(0.38, 0.50, uNightFactor), 0.84, c1 * 0.70 + c2 * 0.38);
 
           float distFade = exp(-tHit * 0.000024);
           float elevFade = deltaAlt > 0.0
             ? smoothstep(0.015, 0.16, d.y) * (1.0 - smoothstep(0.78, 1.0, d.y) * 0.25)
             : smoothstep(-0.025, -0.09, d.y) * smoothstep(-0.26, -0.08, el);
 
-          vec3 baseAtmo = evalAtmosphere(vec3(d.x, max(dip + 0.04, 0.02), d.z), min(h, 1500.0), uSunDir);
-          vec3 cloudShadow = baseAtmo * vec3(0.30, 0.35, 0.44);
-          vec3 cloudSunlit = mix(baseAtmo * 1.65, vec3(0.56, 0.25, 0.12), pow(max(sunDot, 0.0), 2.4) * 0.78);
+          vec3 baseAtmo = evalAtmosphere(vec3(d.x, max(dip + 0.04, 0.02), d.z), min(h, 1500.0), uSunDir, uDuskFactor, uNightFactor);
+          vec3 cloudShadow = baseAtmo * mix(vec3(0.30, 0.35, 0.44), vec3(0.24, 0.18, 0.34), uDuskFactor);
+          vec3 warmLit = mix(vec3(0.56, 0.25, 0.12), vec3(1.22, 0.44, 0.14), uDuskFactor);
+          vec3 nightLit = vec3(0.036, 0.058, 0.098);
+          vec3 cloudSunlit = mix(
+            mix(baseAtmo * 1.65, warmLit, pow(max(sunDot, 0.0), mix(2.4, 1.7, uDuskFactor)) * mix(0.78, 0.92, uDuskFactor)),
+            mix(baseAtmo * 1.4, nightLit, pow(max(sunDot, 0.0), 2.2) * 0.85),
+            uNightFactor
+          );
           float litFactor = smoothstep(0.28, 0.82, c2) * (0.30 + 0.70 * pow(max(sunDot, 0.0), 1.6));
           vec3 cloudCol = mix(cloudShadow, cloudSunlit, clamp(litFactor * 0.88, 0.0, 1.0));
 
@@ -1023,30 +1168,36 @@ export function createAtmosphereSystem(opts = {}) {
           if (uBlastIntensity > 0.01 && deltaAlt > 0.0) {
             vec3 bDir = normalize(uBlastPos - uCamPos);
             float bAlign = pow(max(dot(d, bDir), 0.0), 6.0);
-            float cRaw = uBlastIntensity * 0.000035 * bAlign;
+            float cRaw = uBlastIntensity * 0.000035 * bAlign * (1.0 + uNightFactor * 0.85);
             float cComp = cRaw / (1.0 + cRaw * 1.15);
             float bPeak = max(uBlastCol.r, max(uBlastCol.g, max(uBlastCol.b, 1.0)));
             cloudCol += (uBlastCol / bPeak) * vec3(1.15, 0.58, 0.22) * cComp;
           }
 
-          float blend = density * distFade * elevFade * (deltaAlt > 0.0 ? 0.78 : 0.46);
+          float moodCloudGain = mix(1.0, 0.52, uNightFactor);
+          float blend = density * distFade * elevFade * (deltaAlt > 0.0 ? 0.78 : 0.46) * moodCloudGain;
           cloudDensityMask = blend;
           col = mix(col, cloudCol, blend);
         }
 
-        // Emergent deep-mesosphere starfield & subtle tilted Milky Way band (strictly 0 at sea level < 2.2 km!)
-        float starAltVis = smoothstep(2200.0, 5800.0, h);
-        float starElVis = smoothstep(0.06, 0.30, el);
-        float sunSuppress = 1.0 - smoothstep(0.84, 0.97, sunDot);
-        float starVis = starAltVis * starElVis * sunSuppress * (1.0 - cloudDensityMask * 0.94);
+        // Emergent starfield & subtle tilted Milky Way band:
+        // Strictly 0 across tropospheric altitudes during Day/Dusk (wakes > 14 km stratosphere);
+        // wakes cleanly at sea level in Night!
+        float starAltVis = max(smoothstep(14000.0, 26000.0, h), uNightFactor * 0.98);
+        float starElVis = smoothstep(mix(0.06, 0.020, uNightFactor), mix(0.30, 0.14, uNightFactor), el);
+        float sunSuppress = 1.0 - smoothstep(mix(0.84, 0.996, uNightFactor), mix(0.97, 0.9998, uNightFactor), sunDot);
+        float starVis = starAltVis * starElVis * sunSuppress * (1.0 - cloudDensityMask * 0.86);
 
         if (starVis > 0.008) {
-          vec3 stars = evalStarfield(d, 160.0, 0.978, 420000.0) * 1.25
-                     + evalStarfield(d, 290.0, 0.984, 1150000.0) * 0.72;
-          // Faint diagonal galactic plane dust haze visible only in high stratosphere/near-space
+          float sharpA = mix(420000.0, 920000.0, uNightFactor);
+          float sharpB = mix(1150000.0, 2250000.0, uNightFactor);
+          vec3 stars = evalStarfield(d, 160.0, 0.980, sharpA) * 1.25
+                     + evalStarfield(d, 290.0, 0.984, sharpB) * 0.78;
+          // Faint diagonal galactic plane dust haze visible in high stratosphere/near-space AND moonlit Night
           float galactic = exp(-pow((d.x * 0.52 + d.y * 0.68 - d.z * 0.51) * 3.8, 2.0));
           float mwNoise = cloudFbm(d.xz * 4.5 + vec2(d.y * 3.2, 1.4));
-          vec3 milkyWay = vec3(0.016, 0.022, 0.042) * galactic * smoothstep(0.32, 0.78, mwNoise) * smoothstep(3200.0, 7800.0, h);
+          float mwGate = max(smoothstep(16000.0, 30000.0, h), uNightFactor * 0.55);
+          vec3 milkyWay = vec3(0.016, 0.022, 0.042) * galactic * smoothstep(0.32, 0.78, mwNoise) * mwGate;
           col += (stars + milkyWay) * starVis;
         }
 
@@ -1060,10 +1211,23 @@ export function createAtmosphereSystem(opts = {}) {
   skyDome.frustumCulled = false;
   skyDome.renderOrder = -20;
 
+  const setLightingMood = (mood) => {
+    const { key, cfg } = resolveLightingMood(mood);
+    activeMood = key;
+    sunDir.copy(cfg.sunDir).normalize();
+    uniforms.uSunDir.value.copy(sunDir);
+    uniforms.uDuskFactor.value = cfg.duskFactor;
+    uniforms.uNightFactor.value = cfg.nightFactor;
+  };
+
   return {
     skyDome,
     sunDir,
     uniforms,
+    setLightingMood,
+    getLightingMood() {
+      return activeMood;
+    },
     update(camera, camAlt, time, blastLight = null) {
       const alt = Number.isFinite(camAlt) ? Math.max(0, camAlt) : Math.max(0, camera.position.y);
       skyDome.position.copy(camera.position);
@@ -1154,15 +1318,20 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
   });
 
   const impactWaves = Array.from({ length: MAX_IMPACT_WAVES }, () => new THREE.Vector4(0, 0, -1, 0));
+  const skimWakes = Array.from({ length: MAX_SKIM_WAKES }, () => new THREE.Vector4(0, 0, 0, 0));
   const plumePos = Array.from({ length: MAX_PLUME_LIGHTS }, () => new THREE.Vector3(0, -9999, 0));
   const plumeCol = Array.from({ length: MAX_PLUME_LIGHTS }, () => new THREE.Vector3(0, 0, 0));
   const obsPacked = packObbsToUniforms(getWorldObstacleObbs('strike', { islandSpecs }), MAX_WORLD_OBBS);
+
+  let activeMood = 'day';
 
   const uniforms = {
     uTime: { value: 0 },
     uCamPos: { value: new THREE.Vector3(0, 120, 0) },
     uCamAlt: { value: 120.0 },
     uSunDir: { value: SUN_DIR.clone() },
+    uDuskFactor: { value: 0.0 },
+    uNightFactor: { value: 0.0 },
     uWindXZ: { value: new THREE.Vector2(BASE_WIND_X, BASE_WIND_Z) },
     uShipPose: { value: new THREE.Vector4(0, 0, -25.76, 0) },    // x, z, yaw, active(1/0)
     uTargetPose: { value: new THREE.Vector4(0, 3500, 0, 1) },    // x, z, yaw, active(1/0)
@@ -1171,6 +1340,7 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
     uIslandA: { value: islandDataA },
     uIslandB: { value: islandDataB },
     uImpactWaves: { value: impactWaves },
+    uSkimWake: { value: skimWakes },
     uPlumePos: { value: plumePos },
     uPlumeCol: { value: plumeCol },
     uObsCenterYaw: { value: obsPacked.centerYaw },
@@ -1188,6 +1358,7 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       uniform vec3 uCamPos;
       uniform vec2 uWindXZ;
       uniform vec4 uImpactWaves[${MAX_IMPACT_WAVES}];
+      uniform vec4 uSkimWake[${MAX_SKIM_WAKES}];
       uniform vec4 uObsCenterYaw[${MAX_WORLD_OBBS}];
       uniform vec4 uObsHalfExt[${MAX_WORLD_OBBS}];
       uniform int uObsCount;
@@ -1325,6 +1496,48 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
           }
         }
 
+        // Hypersonic sea-skimming aerodynamic pressure trough + Mach V-spray crest ridges (Nyquist-bandlimited!)
+        float skimNyq = smoothstep(0.45, 0.14, vFoot / 18.0);
+        if (skimNyq > 0.002) {
+          for (int i = 0; i < ${MAX_SKIM_WAKES}; ++i) {
+            vec4 sw = uSkimWake[i];
+            if (sw.w > 0.005) {
+              vec2 rel = p - sw.xy;
+              float sH = sin(sw.z);
+              float cH = cos(sw.z);
+              vec2 fwd = vec2(sH, cH);
+              vec2 rgt = vec2(cH, -sH);
+              float along = dot(rel, fwd);
+              float behind = -along;
+              float across = dot(rel, rgt);
+              if (behind > -18.0 && behind < 360.0 && abs(across) < 110.0) {
+                float inten = clamp(sw.w, 0.0, 1.5);
+                // Direct aerodynamic low-pressure trough directly underneath & immediately aft of missile
+                float troughA = exp(-pow((behind - 4.0) / 24.0, 2.0)) * smoothstep(-16.0, 2.0, behind);
+                float troughW = 7.5 + max(behind, 0.0) * 0.065;
+                float troughX = exp(-(across * across) / (troughW * troughW));
+                float troughY = -1.18 * inten * troughA * troughX * skimNyq;
+                float dTroughDac = troughY * (-2.0 * across / (troughW * troughW));
+
+                // Flanking upturned Mach bow-wave spray crests along supersonic V-wedge (~12.1 deg half-angle)
+                float trailEnv = smoothstep(-4.0, 12.0, behind) * exp(-max(behind, 0.0) * 0.0085);
+                float spread = 4.2 + max(behind, 0.0) * 0.215;
+                float crestW = 5.5 + max(behind, 0.0) * 0.052;
+                float armDiff = abs(across) - spread;
+                float crestEnv = exp(-(armDiff * armDiff) / (crestW * crestW));
+                float crestY = 0.72 * inten * trailEnv * crestEnv * skimNyq;
+                float sgnAc = across >= 0.0 ? 1.0 : -1.0;
+                float dCrestDac = crestY * (-2.0 * armDiff / (crestW * crestW)) * sgnAc;
+
+                disp.y += troughY + crestY;
+                float dYdac = dTroughDac + dCrestDac;
+                dX.y += dYdac * rgt.x;
+                dZ.y += dYdac * rgt.y;
+              }
+            }
+          }
+        }
+
         vec3 wp = wp0.xyz + disp;
         vWorldPos = wp;
         vWorldXZ = wp0.xz;
@@ -1355,6 +1568,8 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       uniform vec3 uCamPos;
       uniform float uCamAlt;
       uniform vec3 uSunDir;
+      uniform float uDuskFactor;
+      uniform float uNightFactor;
       uniform vec2 uWindXZ;
       uniform vec4 uShipPose;
       uniform vec4 uTargetPose;
@@ -1363,6 +1578,7 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
       uniform vec4 uIslandA[${MAX_ISLANDS}];
       uniform vec4 uIslandB[${MAX_ISLANDS}];
       uniform vec4 uImpactWaves[${MAX_IMPACT_WAVES}];
+      uniform vec4 uSkimWake[${MAX_SKIM_WAKES}];
       uniform vec3 uPlumePos[${MAX_PLUME_LIGHTS}];
       uniform vec3 uPlumeCol[${MAX_PLUME_LIGHTS}];
       uniform vec4 uObsCenterYaw[${MAX_WORLD_OBBS}];
@@ -1537,6 +1753,60 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         return clamp(hullCollar * 0.65 + wake, 0.0, 1.0);
       }
 
+      // Nyquist-bandlimited hypersonic sea-skimming Mach water-spray rooster-tail & V-wake
+      float evalSkimMachWake(vec2 p, float timeSec, float footprint, float lacyFoam, out vec2 wakeSlope) {
+        wakeSlope = vec2(0.0);
+        float maxFoam = 0.0;
+        float wRip = smoothstep(0.45, 0.14, 0.115 * footprint);
+        float wFine = smoothstep(0.45, 0.14, 0.24 * footprint);
+        for (int i = 0; i < ${MAX_SKIM_WAKES}; ++i) {
+          vec4 sw = uSkimWake[i];
+          if (sw.w <= 0.005) continue;
+          vec2 rel = p - sw.xy;
+          float sH = sin(sw.z);
+          float cH = cos(sw.z);
+          vec2 fwd = vec2(sH, cH);
+          vec2 rgt = vec2(cH, -sH);
+          float along = dot(rel, fwd);
+          float behind = -along;
+          float across = dot(rel, rgt);
+          if (behind < -12.0 || behind > 460.0 || abs(across) > 135.0) continue;
+
+          float inten = clamp(sw.w, 0.0, 1.5);
+          float leadIn = smoothstep(-8.0, 7.0, behind);
+          float trailDecay = exp(-max(behind, 0.0) * 0.0068);
+          float env = leadIn * trailDecay * inten;
+
+          // Sharp supersonic Mach V-spray arms (~12.1 deg half-angle, Nyquist width floor >= footprint * 0.9)
+          float spread = 2.6 + max(behind, 0.0) * 0.215;
+          float armW = max(2.1 + max(behind, 0.0) * 0.044, footprint * 0.90);
+          float armDist = abs(across) - spread;
+          float armMask = exp(-(armDist * armDist) / (armW * armW));
+
+          // Central supersonic aerodynamic pressure trough + frothy whitewater rooster-tail plume
+          float centerW = max(3.6 + max(behind, 0.0) * 0.050, footprint * 0.95);
+          float centerMask = exp(-(across * across) / (centerW * centerW)) * exp(-max(behind, 0.0) * 0.0045);
+
+          // High-speed Mach shock-spray streaming ripples (strictly bandlimited -> ZERO moire!)
+          float chevronWave = 0.62 + 0.38 * wRip * sin(behind * 0.42 - timeSec * 14.0 - abs(across) * 0.28);
+          float sprayStreak = 0.56 + 0.44 * wFine * (seaGradNoiseD(vec2(across * 0.26, behind * 0.055 - timeSec * 4.5)).x * 0.5 + 0.5);
+
+          float armSpray = armMask * chevronWave * sprayStreak * (0.58 + 0.42 * lacyFoam) * 0.92;
+          float roosterTail = centerMask * sprayStreak * (0.52 + 0.48 * lacyFoam) * 0.88;
+          // Bright shock-impingement crown right beneath missile belly (behind ~ 0..24 m)
+          float downwashCore = exp(-pow((behind - 5.0) / 14.0, 2.0)) * exp(-(across * across) / max(18.0, footprint * footprint)) * 0.75;
+
+          float slotFoam = clamp((armSpray + roosterTail + downwashCore) * env, 0.0, 1.0);
+          maxFoam = max(maxFoam, slotFoam);
+
+          // Crisp normal tilt on Mach V-spray walls so sun/moon/plume specular glints catch the wake!
+          float sgnAc = across >= 0.0 ? 1.0 : -1.0;
+          float wallTilt = (-armDist / max(armW, 1.0)) * armMask * env * sgnAc * 0.26 * (0.35 + 0.65 * wRip);
+          wakeSlope += rgt * wallTilt;
+        }
+        return maxFoam;
+      }
+
       float seaFresnel(float cosine) {
         float g = 1.0 - clamp(cosine, 0.0, 1.0);
         float g2 = g * g;
@@ -1570,6 +1840,20 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         float wMacro = 1.0;
         vec3 N = evalOceanMicroNormal(p, normalize(vMacroN), uTime, windDir, footprint, chopMask, filteredVar, wMacro);
 
+        // Strictly Nyquist-bandlimited cellular foam (zero high-freq white speckles in Overview!)
+        float wFoam1 = smoothstep(0.45, 0.14, 0.14 * footprint);
+        float wFoam2 = smoothstep(0.45, 0.14, 0.39 * footprint);
+        float foamN1 = wFoam1 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.085 + windDir * (uTime * 0.35)).x * 0.5 + 0.5, wFoam1) : 0.5;
+        float foamN2 = wFoam2 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.24 - windDir * (uTime * 0.52) + vec2(9.1, -4.3)).x * 0.5 + 0.5, wFoam2) : 0.5;
+        float lacyFoam = smoothstep(0.36, 0.78, foamN1 * 0.62 + foamN2 * 0.38);
+
+        // Hypersonic sea-skim Mach wake spray & wake-wall normal slope
+        vec2 skimSlope = vec2(0.0);
+        float skimFoam = evalSkimMachWake(p, uTime, footprint, lacyFoam, skimSlope);
+        if (dot(skimSlope, skimSlope) > 1e-6) {
+          N = normalize(vec3(N.x - skimSlope.x, N.y, N.z - skimSlope.y));
+        }
+
         float NdotV = max(dot(N, V), 0.004);
         float fresnel = seaFresnel(NdotV);
 
@@ -1580,30 +1864,31 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         // Smooth atmospheric sky reflection (NO unfiltered delta sun disc in R -> eliminates 1px sparkle moire!)
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.012 + sunRough * 0.045);
-        vec3 reflCol = evalAtmosphere(normalize(R), uCamAlt, uSunDir);
+        vec3 reflCol = evalAtmosphere(normalize(R), uCamAlt, uSunDir, uDuskFactor, uNightFactor);
 
-        // Deep North-Atlantic blue-slate abyss + subtle subsurface wave crest scatter
+        // Deep North-Atlantic blue-slate abyss + mood-calibrated subsurface scatter (Day / Dusk / Night)
         float sss = pow(max(dot(V, normalize(-uSunDir + N * 0.42)), 0.0), 3.2) * (0.28 + 0.72 * vSteepness * wMacro);
-        vec3 deepCol = vec3(0.0055, 0.0155, 0.0310);
-        vec3 subCol  = vec3(0.0145, 0.0480, 0.0640);
+        vec3 dayDeep   = vec3(0.0055, 0.0155, 0.0310);
+        vec3 daySub    = vec3(0.0145, 0.0480, 0.0640);
+        vec3 duskDeep  = vec3(0.0050, 0.0105, 0.0245);
+        vec3 duskSub   = vec3(0.0220, 0.0320, 0.0460);
+        vec3 nightDeep = vec3(0.0018, 0.0052, 0.0135);
+        vec3 nightSub  = vec3(0.0045, 0.0145, 0.0285);
+        vec3 deepCol = mix(mix(dayDeep, duskDeep, uDuskFactor), nightDeep, uNightFactor);
+        vec3 subCol  = mix(mix(daySub, duskSub, uDuskFactor), nightSub, uNightFactor);
         vec3 waterBody = mix(deepCol, subCol, clamp(sss * 0.48 + chopMask * 0.14, 0.0, 0.65));
 
         vec3 col = mix(waterBody, reflCol, clamp(fresnel * 1.04, 0.02, 0.90));
 
-        // Energy-conserving Toksvig-filtered GGX golden-silver sun-glitter path
+        // Energy-conserving Toksvig-filtered GGX sun/dusk/moonlight glitter path
         vec3 H = normalize(V + uSunDir);
         float ndh = max(dot(N, H), 0.0);
         float ndl = max(dot(N, uSunDir), 0.0);
         float sunCore = ggxNDF(ndh, sunRough) * fresnel * (0.28 + 0.72 * ndl) * 0.145;
         float sunSheen = ggxNDF(ndh, min(sunRough * 1.85 + 0.12, 0.76)) * fresnel * (0.25 + 0.75 * ndl) * 0.042;
-        col += vec3(1.92, 1.24, 0.70) * min(sunCore, 2.5) + vec3(1.32, 0.88, 0.52) * min(sunSheen, 0.55);
-
-        // Strictly Nyquist-bandlimited cellular foam (zero high-freq white speckles in Overview!)
-        float wFoam1 = smoothstep(0.45, 0.14, 0.14 * footprint);
-        float wFoam2 = smoothstep(0.45, 0.14, 0.39 * footprint);
-        float foamN1 = wFoam1 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.085 + windDir * (uTime * 0.35)).x * 0.5 + 0.5, wFoam1) : 0.5;
-        float foamN2 = wFoam2 > 0.002 ? mix(0.5, seaGradNoiseD(p * 0.24 - windDir * (uTime * 0.52) + vec2(9.1, -4.3)).x * 0.5 + 0.5, wFoam2) : 0.5;
-        float lacyFoam = smoothstep(0.36, 0.78, foamN1 * 0.62 + foamN2 * 0.38);
+        vec3 glintCoreCol  = mix(mix(vec3(1.92, 1.24, 0.70), vec3(3.15, 1.22, 0.34), uDuskFactor), vec3(0.66, 0.84, 1.22), uNightFactor);
+        vec3 glintSheenCol = mix(mix(vec3(1.32, 0.88, 0.52), vec3(2.05, 0.84, 0.28), uDuskFactor), vec3(0.34, 0.48, 0.74), uNightFactor);
+        col += glintCoreCol * min(sunCore, 2.5) + glintSheenCol * min(sunSheen, 0.55);
 
         float distFoamFade = (1.0 - smoothstep(1100.0, 4800.0, dist)) * smoothstep(14.0, 2.5, footprint);
         float crestFoam = smoothstep(0.30, 0.70, vSteepness * wMacro + (1.0 - N.y) * 1.7) * lacyFoam * 0.32 * distFoamFade;
@@ -1631,8 +1916,17 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
         float bargeWake = evalShipWakeAndFoam(p, uTargetPose, 11.6, 32.0, uTime, footprint);
         float wakeFoam = max(shipWake, bargeWake * 0.62) * (0.48 + 0.52 * lacyFoam);
 
-        float totalFoam = clamp(crestFoam + shoreFoam + wakeFoam + vBlastFoam * lacyFoam * 0.72, 0.0, 0.90);
-        vec3 foamAlbedo = mix(vec3(0.11, 0.17, 0.23), vec3(0.38, 0.48, 0.58), clamp(ndl * 1.4 + 0.24, 0.0, 1.0));
+        float totalFoam = clamp(crestFoam + shoreFoam + wakeFoam + skimFoam + vBlastFoam * lacyFoam * 0.72, 0.0, 0.94);
+        vec3 foamDarkDay   = vec3(0.11, 0.17, 0.23);
+        vec3 foamLitDay    = vec3(0.38, 0.48, 0.58);
+        vec3 foamDarkDusk  = vec3(0.13, 0.11, 0.15);
+        vec3 foamLitDusk   = vec3(0.56, 0.34, 0.24);
+        vec3 foamDarkNight = vec3(0.026, 0.044, 0.072);
+        vec3 foamLitNight  = vec3(0.145, 0.205, 0.295);
+        vec3 foamDark = mix(mix(foamDarkDay, foamDarkDusk, uDuskFactor), foamDarkNight, uNightFactor);
+        vec3 foamLit  = mix(mix(foamLitDay, foamLitDusk, uDuskFactor), foamLitNight, uNightFactor);
+        // Sea-skim rooster-tail aerated whitewater sparkles brighter under direct light/moonlight
+        vec3 foamAlbedo = mix(foamDark, foamLit, clamp(ndl * 1.4 + 0.24 + skimFoam * 0.35, 0.0, 1.0));
         col = mix(col, foamAlbedo, totalFoam);
 
         // Up to 6 dynamic HDR rocket plume & blast flash GGX reflections WITH 3D OBB shadows!
@@ -1679,8 +1973,8 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
           col += vec3(0.18, 0.44, 0.64) * (ringMaj * 0.11 + ringMin * 0.045 + axisMask * 0.035) * fadeTac;
         }
 
-        // Exact atmospheric horizon lock — blends seamlessly into evalAtmosphere(viewDir, uCamAlt, uSunDir)
-        col = evalAerialPerspective(col, viewDir, dist, uCamAlt, uSunDir);
+        // Exact atmospheric horizon lock — blends seamlessly into evalAtmosphere(viewDir, uCamAlt, uSunDir, uDuskFactor, uNightFactor)
+        col = evalAerialPerspective(col, viewDir, dist, uCamAlt, uSunDir, uDuskFactor, uNightFactor);
         fragColor = vec4(col, 1.0);
       }
     `,
@@ -1691,14 +1985,47 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
   mesh.frustumCulled = false;
   mesh.renderOrder = -5;
 
+  const setLightingMood = (mood) => {
+    const { key, cfg } = resolveLightingMood(mood);
+    activeMood = key;
+    uniforms.uSunDir.value.copy(cfg.sunDir).normalize();
+    uniforms.uDuskFactor.value = cfg.duskFactor;
+    uniforms.uNightFactor.value = cfg.nightFactor;
+  };
+
+  const setSkimWakes = (wakes) => {
+    for (let i = 0; i < MAX_SKIM_WAKES; ++i) {
+      const w = Array.isArray(wakes) ? wakes[i] : null;
+      if (w && w.isVector4) {
+        skimWakes[i].copy(w);
+      } else if (w && Number.isFinite(w.x) && Number.isFinite(w.z) && Number.isFinite(w.intensity) && w.intensity > 0.001) {
+        let heading = 0.0;
+        if (Number.isFinite(w.headingRad)) heading = w.headingRad;
+        else if (Number.isFinite(w.heading)) heading = w.heading;
+        else if (Number.isFinite(w.vx) && Number.isFinite(w.vz)) heading = Math.atan2(w.vx, w.vz);
+        skimWakes[i].set(w.x, w.z, heading, clamp(w.intensity, 0.0, 1.5));
+      } else {
+        skimWakes[i].set(0, 0, 0, 0);
+      }
+    }
+  };
+
   return {
     mesh,
     material: mat,
     uniforms,
+    setLightingMood,
+    getLightingMood() {
+      return activeMood;
+    },
+    setSkimWakes,
     update(params = {}) {
       const time = Number.isFinite(params.time) ? params.time : uniforms.uTime.value;
       uniforms.uTime.value = time;
 
+      if (params.lightingMood !== undefined) {
+        setLightingMood(params.lightingMood);
+      }
       if (params.camPos) {
         uniforms.uCamPos.value.copy(params.camPos);
         // Center polar disc smoothly under camera (4 m grid snap prevents sub-pixel vertex crawl)
@@ -1750,6 +2077,9 @@ export function createOceanSystem(_noise3D = null, islandSpecs = DEFAULT_ISLAND_
             impactWaves[i].set(0, 0, -1, 0);
           }
         }
+      }
+      if (params.skimWakes !== undefined) {
+        setSkimWakes(params.skimWakes);
       }
       if (Array.isArray(params.plumeLights)) {
         for (let i = 0; i < MAX_PLUME_LIGHTS; ++i) {
@@ -1948,12 +2278,15 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
 
   const impactWaves = Array.from({ length: MAX_IMPACT_WAVES }, () => new THREE.Vector4(0, 0, -1, 0));
   const obsPacked = packObbsToUniforms(getWorldObstacleObbs('strike', { islandSpecs }), MAX_WORLD_OBBS);
+  let activeMood = 'day';
 
   const sharedUniforms = {
     uTime: { value: 0 },
     uCamPos: { value: new THREE.Vector3(0, 120, 0) },
     uCamAlt: { value: 120.0 },
     uSunDir: { value: SUN_DIR.clone() },
+    uDuskFactor: { value: 0.0 },
+    uNightFactor: { value: 0.0 },
     uBlastPos: { value: new THREE.Vector3(0, -9999, 0) },
     uBlastCol: { value: new THREE.Vector3(0, 0, 0) },
     uBlastIntensity: { value: 0.0 },
@@ -1991,6 +2324,8 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
       uniform vec3 uCamPos;
       uniform float uCamAlt;
       uniform vec3 uSunDir;
+      uniform float uDuskFactor;
+      uniform float uNightFactor;
       uniform vec3 uBlastPos;
       uniform vec3 uBlastCol;
       uniform float uBlastIntensity;
@@ -2193,23 +2528,27 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
                        * smoothstep(0.40, 0.80, rockNoise(vWorldPos.xz * 0.22 + vec2(uTime * 0.25, -uTime * 0.18)));
         albedo = mix(albedo, vec3(0.16, 0.22, 0.29), shoreLap * 0.38);
 
-        // High-contrast North-Atlantic twilight lighting + deep fracture cavity AO
+        // High-contrast Day / Golden Dusk / Moonlit Night lighting + deep fracture cavity AO
         float ndl = max(dot(N, uSunDir), 0.0);
-        // Subtle self-shadowing from macro cliff geometry facing away from sun
+        // Subtle self-shadowing from macro cliff geometry facing away from sun/moon
         float macroShadow = smoothstep(-0.18, 0.22, dot(baseN, uSunDir));
         float keyShade = ndl * (0.28 + 0.72 * macroShadow);
-        vec3 sunLight = vec3(1.18, 0.90, 0.68) * keyShade;
-        vec3 skyAmb = mix(vec3(0.016, 0.030, 0.054), vec3(0.132, 0.198, 0.312), N.y * 0.5 + 0.5) * cavityAO;
+        vec3 sunTint = mix(mix(vec3(1.18, 0.90, 0.68), vec3(1.78, 0.80, 0.34), uDuskFactor), vec3(0.32, 0.46, 0.74), uNightFactor);
+        vec3 sunLight = sunTint * keyShade;
+        vec3 ambLow  = mix(mix(vec3(0.016, 0.030, 0.054), vec3(0.018, 0.016, 0.034), uDuskFactor), vec3(0.005, 0.010, 0.022), uNightFactor);
+        vec3 ambHigh = mix(mix(vec3(0.132, 0.198, 0.312), vec3(0.155, 0.105, 0.145), uDuskFactor), vec3(0.036, 0.058, 0.108), uNightFactor);
+        vec3 skyAmb = mix(ambLow, ambHigh, N.y * 0.5 + 0.5) * cavityAO;
         vec3 col = albedo * (sunLight * (0.38 + 0.62 * cavityAO) + skyAmb * 1.28);
 
-        // Physically grounded GGX rock/wet-basalt specular (matte dry slate -> cool glossy wet tidal obsidian!)
+        // Physically grounded GGX rock/wet-basalt specular (matte dry slate -> glossy wet tidal obsidian!)
         vec3 H = normalize(V + uSunDir);
         float ndh = max(dot(N, H), 0.0);
         float rockRough = mix(0.86, 0.22, wetZone);
         float fresnel = 0.035 + 0.965 * pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 5.0);
         float specD = rockGgx(ndh, rockRough);
-        col += vec3(0.96, 0.90, 0.84) * min(specD * keyShade * (0.012 + 0.14 * wetZone), 0.95) * (0.4 + 0.6 * cavityAO);
-        col += evalAtmosphere(reflect(-V, N), uCamAlt, uSunDir) * fresnel * (0.055 + 0.42 * wetZone) * cavityAO;
+        vec3 specCol = mix(mix(vec3(0.96, 0.90, 0.84), vec3(1.42, 0.76, 0.38), uDuskFactor), vec3(0.38, 0.52, 0.80), uNightFactor);
+        col += specCol * min(specD * keyShade * (0.012 + 0.14 * wetZone), 0.95) * (0.4 + 0.6 * cavityAO);
+        col += evalAtmosphere(reflect(-V, N), uCamAlt, uSunDir, uDuskFactor, uNightFactor) * fresnel * (0.055 + 0.42 * wetZone) * cavityAO;
 
         // Dynamic detonation flash illumination (physically compressed warm orange-amber glint; zero whiteout, zero self-OBB cut!)
         if (uBlastIntensity > 0.01) {
@@ -2228,7 +2567,7 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
         }
 
         // Exact shared aerial perspective lock
-        col = evalAerialPerspective(col, viewDir, dist, uCamAlt, uSunDir);
+        col = evalAerialPerspective(col, viewDir, dist, uCamAlt, uSunDir, uDuskFactor, uNightFactor);
         fragColor = vec4(col, 1.0);
       }
     `,
@@ -2283,6 +2622,8 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
       uniform vec3 uCamPos;
       uniform float uCamAlt;
       uniform vec3 uSunDir;
+      uniform float uDuskFactor;
+      uniform float uNightFactor;
 
       ${ATMOSPHERE_COMMON_GLSL}
 
@@ -2325,8 +2666,10 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
         float distFade = 1.0 - smoothstep(1800.0, 6200.0, dist);
         float alpha = clamp(innerFade * outerFade * lacy * wash * (0.40 + 0.52 * vSurgeBoost) * distFade, 0.0, 0.76);
 
-        vec3 surfCol = mix(vec3(0.22, 0.31, 0.42), vec3(0.48, 0.58, 0.68), clamp(vSurgeBoost * 0.75 + 0.22, 0.0, 1.0));
-        surfCol = evalAerialPerspective(surfCol, viewDir, dist, uCamAlt, uSunDir);
+        vec3 surfDark = mix(mix(vec3(0.22, 0.31, 0.42), vec3(0.32, 0.22, 0.20), uDuskFactor), vec3(0.055, 0.088, 0.145), uNightFactor);
+        vec3 surfBright = mix(mix(vec3(0.48, 0.58, 0.68), vec3(0.72, 0.44, 0.28), uDuskFactor), vec3(0.165, 0.235, 0.335), uNightFactor);
+        vec3 surfCol = mix(surfDark, surfBright, clamp(vSurgeBoost * 0.75 + 0.22, 0.0, 1.0));
+        surfCol = evalAerialPerspective(surfCol, viewDir, dist, uCamAlt, uSunDir, uDuskFactor, uNightFactor);
         fragColor = vec4(surfCol, alpha);
       }
     `,
@@ -2362,19 +2705,32 @@ export function createSculptedIslands(islandSpecs = DEFAULT_ISLAND_SPECS) {
     });
   }
 
+  const setLightingMood = (mood) => {
+    const { key, cfg } = resolveLightingMood(mood);
+    activeMood = key;
+    sharedUniforms.uSunDir.value.copy(cfg.sunDir).normalize();
+    sharedUniforms.uDuskFactor.value = cfg.duskFactor;
+    sharedUniforms.uNightFactor.value = cfg.nightFactor;
+  };
+
   return {
     group,
     meshes,
     surfMeshes,
     cliffObbs,
+    setLightingMood,
+    getLightingMood() {
+      return activeMood;
+    },
     evalIslandHeight(x, z) {
       return evalIslandElevationJS(x, z, islandSpecs).height;
     },
     update(paramsOrSunDir, camAltArg, blastLightArg) {
-      // Support both structured update({ time, camPos, camAlt, sunDir, blastLight, impactWaves, obsCenterYaw, obsHalfExt, obsCount })
+      // Support both structured update({ time, camPos, camAlt, sunDir, blastLight, impactWaves, obsCenterYaw, obsHalfExt, obsCount, lightingMood })
       // and legacy positional update(sunDir, camAlt, blastLight)
       if (paramsOrSunDir && typeof paramsOrSunDir === 'object' && !paramsOrSunDir.isVector3) {
         const p = paramsOrSunDir;
+        if (p.lightingMood !== undefined) setLightingMood(p.lightingMood);
         if (Number.isFinite(p.time)) sharedUniforms.uTime.value = p.time;
         if (p.camPos) sharedUniforms.uCamPos.value.copy(p.camPos);
         if (Number.isFinite(p.camAlt)) sharedUniforms.uCamAlt.value = Math.max(0, p.camAlt);

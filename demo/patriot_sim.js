@@ -20,7 +20,7 @@ import {
   oreshnikStageSeparationAge,
   salvoLaunchOffset,
   settingScale,
-} from './missile_math.js?v=27';
+} from './missile_math.js?v=28';
 
 // --- PAC-3 Visual Geometry Spec (1:1 include/apogee/patriot_visual.hpp: 100 tris) ---
 
@@ -216,6 +216,10 @@ export function interceptorProfile(patriot) {
 
 export function patriotMotorActive(age) {
   return Number.isFinite(age) && (age < 2.5 || (age >= 4.0 && age < 5.0));
+}
+
+export function pantsirMotorActive(age) {
+  return Number.isFinite(age) && age >= 0 && age < 2.2;
 }
 
 export function interceptorAimSpread(detectionRange, flight, planningSpeed, targetSpeed = 0) {
@@ -584,7 +588,23 @@ export function initializePatriot(state, observed) {
   s.forceMiss = Boolean(s.forceMiss);
 
   const initHeading = isFiniteVec3(s.launchDirection) ? s.launchDirection : sub(obs, launch);
-  const launchDir = patriotLaunchFanDirection(s.serial, laneOwner, initHeading);
+  let launchDir;
+  if (isPatriot) {
+    launchDir = patriotLaunchFanDirection(s.serial, laneOwner, initHeading);
+  } else {
+    // Pantsir-S1 radio-command CLOS: launch straight along initial lead vector (< 2 deg dispersion)
+    const baseDir = safeNorm3(initHeading, v3(0, 1, 0));
+    let side = cross(baseDir, v3(0, 1, 0));
+    if (dot(side, side) < 0.001) side = cross(baseDir, v3(1, 0, 0));
+    side = safeNorm3(side, v3(1, 0, 0));
+    const up = safeNorm3(cross(baseDir, side), v3(0, 1, 0));
+    const jitterSide = (shotVariation(s.serial, laneOwner, 0x9b51f327) - 0.5) * 0.028;
+    const jitterUp = (shotVariation(s.serial, laneOwner, 0x61d24c9a) - 0.5) * 0.024;
+    launchDir = safeNorm3(
+      add(add(baseDir, mul(side, jitterSide)), mul(up, jitterUp)),
+      baseDir
+    );
+  }
   const launchVel = isFiniteVec3(s.launchVelocity) ? s.launchVelocity : v3(0, 0, 0);
   s.velocity = add(launchVel, mul(launchDir, interceptorProfile(isPatriot).initialSpeed * s.speedScale));
   return s;
@@ -707,7 +727,9 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
 
     if (tracking) {
       const laneOwner = ((i.targetOwner >>> 0) ^ (i.targetShot >>> 0)) >>> 0;
-      const approachOff = patriotApproachOffset(i.serial, laneOwner, i.position, observed, safeFloor);
+      const approachOff = isPatriot
+        ? patriotApproachOffset(i.serial, laneOwner, i.position, observed, safeFloor)
+        : v3(0, 0, 0);
       const aimObserved = add(observed, approachOff);
       const r = sub(aimObserved, i.position);
       const distance = mag(r);
@@ -715,10 +737,14 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
       const vr = sub(targetVelocity, i.velocity);
       const closing = -dot(rHat, vr);
 
-      const curBaseAcc = i.age < 2.5 ? prof.boostAcceleration : (i.age >= 4.0 && i.age < 5.0 ? prof.sustainAcceleration : 0);
+      const curBaseAcc = isPatriot
+        ? (i.age < 2.5 ? prof.boostAcceleration : (i.age >= 4.0 && i.age < 5.0 ? prof.sustainAcceleration : 0))
+        : (pantsirMotorActive(i.age) ? prof.boostAcceleration : 0);
       const curAcc = curBaseAcc * i.accelerationScale;
       const maxSpd = prof.maxSpeed * i.speedScale;
-      const burnRem = i.age < 2.5 ? Math.max(0, 2.5 - i.age) : (i.age >= 4.0 && i.age < 5.0 ? Math.max(0, 5.0 - i.age) : 0);
+      const burnRem = isPatriot
+        ? (i.age < 2.5 ? Math.max(0, 2.5 - i.age) : (i.age >= 4.0 && i.age < 5.0 ? Math.max(0, 5.0 - i.age) : 0))
+        : (pantsirMotorActive(i.age) ? Math.max(0, 2.2 - i.age) : 0);
       const zeroEffortDist = (tau) => {
         if (tau <= 0) return 0;
         const tb = Math.min(tau, burnRem);
@@ -731,15 +757,27 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
       tGo = clamp(distance / Math.max(280, closing > 180 ? closing : speed + mag(targetVelocity) * 0.6), 0.012, 4.0);
       const termU = clamp((1.15 - tGo) / 0.60, 0, 1);
       const conf = termU * termU * (3 - 2 * termU);
-      for (let it = 0; it < 3; ++it) {
+      const targetSpdMag = mag(targetVelocity);
+      const tGoIters = targetSpdMag > 1650 ? 4 : 3;
+      for (let it = 0; it < tGoIters; ++it) {
         const accelHorizon = Math.min(tGo, 0.38);
         const pPred = add(
           add(aimObserved, mul(targetVelocity, tGo)),
           mul(i.seekerAcceleration, 0.44 * conf * accelHorizon * accelHorizon)
         );
-        const dPred = mag(sub(pPred, i.position));
-        const vAvg = Math.max(240, zeroEffortDist(tGo) / Math.max(0.012, tGo));
-        tGo = clamp(dPred / vAvg, 0.012, 4.0);
+        const rPred = sub(pPred, i.position);
+        const dPred = mag(rPred);
+        const sZeIt = zeroEffortDist(tGo);
+        const vAvg = Math.max(240, sZeIt / Math.max(0.012, tGo));
+        if (targetSpdMag > 1650) {
+          // Damped Newton root for f(t) = ||pPred(t) - pos|| - sZe(t) = 0 (unconditionally stable for Mach 5-7+ targets!)
+          const rPredHat = dPred > 1e-4 ? mul(rPred, 1 / dPred) : rHat;
+          const closingPred = Math.max(0, -dot(rPredHat, targetVelocity));
+          const stepT = (dPred - sZeIt) / Math.max(260, vAvg + closingPred);
+          tGo = clamp(tGo + stepT, 0.012, 4.0);
+        } else {
+          tGo = clamp(dPred / vAvg, 0.012, 4.0);
+        }
       }
 
       const termU2 = clamp((1.15 - tGo) / 0.60, 0, 1);
@@ -855,9 +893,11 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
       }
     }
 
-    // Axial Dual-Pulse Solid Rocket Motor / Post-Burnout Aerodynamic Coast
+    // Axial Solid Rocket Motor (Patriot dual-pulse 0-2.5s + 4-5s; Pantsir single 2.2s boost) / Aerodynamic Coast
     const curSpd = mag(i.velocity);
-    if (!patriotMotorActive(i.age) && i.age >= 5.0) {
+    const motorOn = isPatriot ? patriotMotorActive(i.age) : pantsirMotorActive(i.age);
+    const coastAge = isPatriot ? 5.0 : 2.2;
+    if (!motorOn && i.age >= coastAge) {
       const decay = Math.exp(-PATRIOT_CONSTANTS.postBurnDragRate * step);
       i.velocity = add(mul(i.velocity, decay), v3(0, -PATRIOT_CONSTANTS.gravity * step, 0));
       const postSq = dot(i.velocity, i.velocity);
@@ -865,7 +905,9 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
         i.velocity = mul(i.velocity, PATRIOT_CONSTANTS.minCoastSpeed / Math.sqrt(postSq));
       }
     } else {
-      const baseAcc = i.age < 2.5 ? prof.boostAcceleration : (i.age >= 4.0 && i.age < 5.0 ? prof.sustainAcceleration : 0);
+      const baseAcc = isPatriot
+        ? (i.age < 2.5 ? prof.boostAcceleration : (i.age >= 4.0 && i.age < 5.0 ? prof.sustainAcceleration : 0))
+        : (motorOn ? prof.boostAcceleration : 0);
       const acc = baseAcc * i.accelerationScale;
       const maxSpd = prof.maxSpeed * i.speedScale;
       const nextSpd = curSpd > maxSpd
@@ -886,6 +928,11 @@ export function advancePatriot(i, elapsed, hasTarget, targetAge, targetPosFn, ta
 
     i.visualPreviousPosition = { ...i.position };
     i.position = add(i.position, mul(i.velocity, step));
+    // Aerodynamic sea-surface safety floor (prevents low-altitude sea-skimmer intercepts from clipping underwater)
+    if (i.position.y < safeFloor + 5.5) {
+      i.position.y = safeFloor + 5.5;
+      if (i.velocity.y < 0) i.velocity.y = Math.abs(i.velocity.y) * 0.25;
+    }
     i.age = Math.min(i.duration, i.age + step);
     i.simulationDebt = remaining;
 
@@ -951,6 +998,272 @@ function computeConservedMomentum(threatType, threatDur, tHit, threatVel, samTyp
   };
 }
 
+// --- Multi-Threat & Mixed Saturation Raid Support ---
+
+export const AIR_DEFENSE_THREATS = Object.freeze([
+  'kinzhal',
+  'mixed',
+  'kalibr',
+  'zircon',
+  'oreshnik',
+]);
+
+// Canonical volcanic island footprints (1:1 with world_atmosphere_shaders.js DEFAULT_ISLAND_SPECS)
+export const AIR_DEFENSE_ISLANDS = Object.freeze([
+  Object.freeze({ x: 300,  z: 1600, rx: 215, height: 325, rz: 185 }),
+  Object.freeze({ x: -860, z: 1490, rx: 245, height: 285, rz: 205 }),
+  Object.freeze({ x: 430,  z: 2560, rx: 265, height: 295, rz: 215 }),
+  Object.freeze({ x: -620, z: 3180, rx: 235, height: 255, rz: 195 }),
+  Object.freeze({ x: -410, z: 4380, rx: 415, height: 435, rz: 295 }),
+  Object.freeze({ x: 820,  z: 4780, rx: 350, height: 345, rz: 260 }),
+  Object.freeze({ x: -940, z: 2380, rx: 205, height: 215, rz: 180 }),
+]);
+
+/**
+ * Deterministic Mixed Saturation Raid selector: mixes low-altitude Kalibr sea-skimmers
+ * and high-altitude Mach-5 Kinzhal aeroballistic divers simultaneously across any salvo.
+ */
+export function resolveMixedRaidThreatType(salvoIdx = 0, seed = 1) {
+  const idx = Math.max(0, Math.trunc(Number.isFinite(salvoIdx) ? salvoIdx : 0));
+  const flip = (((seed >>> 0) ^ 0x5bd1e995) & 1);
+  return ((idx + flip) & 1) === 0 ? Type.Kalibr : Type.Kinzhal;
+}
+
+export function threatTypeToKey(threatType) {
+  switch (threatType) {
+    case Type.Kalibr:   return 'kalibr';
+    case Type.Zircon:   return 'zircon';
+    case Type.Oreshnik: return 'oreshnik';
+    case Type.Kinzhal:
+    default:            return 'kinzhal';
+  }
+}
+
+/**
+ * Normalizes either a string key from AIR_DEFENSE_THREATS or a numeric Type enum
+ * into a concrete Air-Defense threat descriptor.
+ */
+export function resolveAirDefenseThreatType(threatSpec = Type.Kinzhal, salvoIdx = 0, seed = 1) {
+  if (typeof threatSpec === 'string') {
+    const key = threatSpec.trim().toLowerCase();
+    if (key === 'mixed' || key === 'saturation' || key === 'mixed_raid') {
+      const resolved = resolveMixedRaidThreatType(salvoIdx, seed);
+      return {
+        threatType: resolved,
+        threatKey: threatTypeToKey(resolved),
+        requestedKey: 'mixed',
+        isMixedRaid: true,
+      };
+    }
+    if (key === 'kalibr') {
+      return { threatType: Type.Kalibr, threatKey: 'kalibr', requestedKey: 'kalibr', isMixedRaid: false };
+    }
+    if (key === 'zircon') {
+      return { threatType: Type.Zircon, threatKey: 'zircon', requestedKey: 'zircon', isMixedRaid: false };
+    }
+    if (key === 'oreshnik' || key === 'mirv') {
+      return { threatType: Type.Oreshnik, threatKey: 'oreshnik', requestedKey: 'oreshnik', isMixedRaid: false };
+    }
+    return { threatType: Type.Kinzhal, threatKey: 'kinzhal', requestedKey: 'kinzhal', isMixedRaid: false };
+  }
+  const numType = Number.isFinite(threatSpec) ? threatSpec : Type.Kinzhal;
+  const resolved = (
+    numType === Type.Kalibr ||
+    numType === Type.Zircon ||
+    numType === Type.Oreshnik ||
+    numType === Type.Kinzhal
+  ) ? numType : Type.Kinzhal;
+  const key = threatTypeToKey(resolved);
+  return { threatType: resolved, threatKey: key, requestedKey: key, isMixedRaid: false };
+}
+
+export function getAirDefenseThreatProfile(threatSpec = Type.Kinzhal, salvoIdx = 0, seed = 1) {
+  const { threatType, threatKey } = resolveAirDefenseThreatType(threatSpec, salvoIdx, seed);
+  if (threatType === Type.Kalibr) {
+    return {
+      threatType,
+      threatKey,
+      label: 'Kalibr Sea-Skimmer',
+      cruiseAltM: 26,
+      minFloorM: 11,
+      isSeaSkimmer: true,
+      isBallisticReentry: false,
+      defaultStartAltM: 32,
+    };
+  }
+  if (threatType === Type.Zircon) {
+    return {
+      threatType,
+      threatKey,
+      label: 'Zircon Mach-7 Skimmer',
+      cruiseAltM: 22,
+      minFloorM: 14,
+      isSeaSkimmer: true,
+      isBallisticReentry: false,
+      defaultStartAltM: 28,
+    };
+  }
+  if (threatType === Type.Oreshnik) {
+    return {
+      threatType,
+      threatKey,
+      label: 'Oreshnik Ballistic RV',
+      cruiseAltM: 2400,
+      minFloorM: 18,
+      isSeaSkimmer: false,
+      isBallisticReentry: true,
+      defaultStartAltM: 2750,
+    };
+  }
+  return {
+    threatType: Type.Kinzhal,
+    threatKey: 'kinzhal',
+    label: 'Kinzhal Hypersonic Jinker',
+    cruiseAltM: 520,
+    minFloorM: 14,
+    isSeaSkimmer: false,
+    isBallisticReentry: false,
+    defaultStartAltM: 260,
+  };
+}
+
+function smooth01(x) {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Builds a C-infinity lateral weave path for low-altitude Kalibr / Zircon sea-skimmers
+ * so they actively weave clear of every volcanic island with >= 85 m coastal clearance.
+ */
+function buildSeaSkimmerWeaveEvaluator(startPos, endPos, threatType, islands, serial, salvoSeed, salvoIndex) {
+  const dx = endPos.x - startPos.x;
+  const dz = endPos.z - startPos.z;
+  const chordLen = Math.max(100, Math.hypot(dx, dz));
+  const fx = dx / chordLen;
+  const fz = dz / chordLen;
+  const rx = -fz;
+  const rz = fx;
+  const isKalibr = threatType === Type.Kalibr;
+  const list = Array.isArray(islands) ? islands : AIR_DEFENSE_ISLANDS;
+
+  // Deterministic base terrain-masking S-weave for Kalibr (subtler for blazing Mach-7 Zircon)
+  const phase = shotVariation(serial, salvoSeed, 0x3b71e29d) * Math.PI * 2;
+  const sign = (salvoIndex & 1) === 0 ? 1 : -1;
+  const baseWeaveAmp = isKalibr
+    ? Math.min(135, chordLen * 0.036) * sign
+    : Math.min(28, chordLen * 0.008) * sign;
+
+  const bumps = [];
+  const marginM = isKalibr ? 145 : 175;
+
+  // Two-pass island clearance solver so weaving around island A stays clear of island B
+  const evalRawOffset = (u) => {
+    const taper = smooth01(u / 0.08) * smooth01((1 - u) / 0.10);
+    let lat = baseWeaveAmp * Math.sin(u * Math.PI * (isKalibr ? 2.0 : 1.0) + phase) * taper;
+    for (let k = 0; k < bumps.length; ++k) {
+      const b = bumps[k];
+      const d = (u - b.uCenter) / b.sigma;
+      lat += b.amp * Math.exp(-0.5 * d * d) * taper;
+    }
+    return lat;
+  };
+
+  for (let pass = 0; pass < 2; ++pass) {
+    for (let i = 0; i < list.length; ++i) {
+      const isl = list[i];
+      if (!isl || !Number.isFinite(isl.x) || !Number.isFinite(isl.z)) continue;
+      const ix = isl.x - startPos.x;
+      const iz = isl.z - startPos.z;
+      const along = ix * fx + iz * fz;
+      const uIsl = along / chordLen;
+      if (uIsl <= 0.03 || uIsl >= 0.96) continue;
+      const islLat = ix * rx + iz * rz;
+      const curLat = evalRawOffset(uIsl);
+      const relLat = curLat - islLat;
+      const rCross = Math.hypot((isl.rx || 200) * rx, (isl.rz || 190) * rz);
+      const rAlong = Math.hypot((isl.rx || 200) * fx, (isl.rz || 190) * fz);
+      const safeDist = rCross + marginM;
+      if (Math.abs(relLat) < safeDist) {
+        const pushSide = Math.abs(relLat) > 8
+          ? Math.sign(relLat)
+          : (islLat >= 0 ? -1 : 1);
+        const pushAmp = pushSide * (safeDist - Math.abs(relLat) + 42);
+        const sigma = clamp((rAlong + (isKalibr ? 340 : 520)) / chordLen, isKalibr ? 0.10 : 0.17, 0.32);
+        bumps.push({ uCenter: uIsl, sigma, amp: pushAmp });
+      }
+    }
+  }
+
+  const cruiseAlt = isKalibr
+    ? 22 + 10 * shotVariation(serial, salvoSeed, 0x62a1d4f1)
+    : 19 + 6 * shotVariation(serial, salvoSeed, 0x62a1d4f1);
+  const startAlt = Math.min(startPos.y, isKalibr ? 68 : 42);
+
+  const evalPos = (uRaw) => {
+    const u = clamp(uRaw, 0, 1);
+    const lat = evalRawOffset(u);
+    const px = startPos.x + dx * u + rx * lat;
+    const pz = startPos.z + dz * u + rz * lat;
+    // Smooth entry descent onto sea-skimming deck, subtle wave-follow ripple, terminal rise onto coastal pad
+    const descendT = smooth01(u / 0.14);
+    const terminalT = smooth01((u - 0.88) / 0.12);
+    const waveHover = (isKalibr ? 2.8 : 1.4) * Math.sin(u * Math.PI * 5.0 + phase) * (1 - terminalT);
+    const deckY = startAlt + (cruiseAlt - startAlt) * descendT + waveHover;
+    const py = deckY + (endPos.y - deckY) * terminalT;
+    return v3(px, Math.max(isKalibr ? 12 : 14, py) * (1 - terminalT) + endPos.y * terminalT, pz);
+  };
+
+  // Arc-length table (24 panels) so curved island-weaving maintains true physical cruise Mach
+  const N = 24;
+  const cumLen = new Float64Array(N + 1);
+  let prevP = evalPos(0);
+  for (let k = 1; k <= N; ++k) {
+    const curP = evalPos(k / N);
+    cumLen[k] = cumLen[k - 1] + mag(sub(curP, prevP));
+    prevP = curP;
+  }
+  const totalLen = Math.max(1, cumLen[N]);
+
+  const evalArcUniform = (sRaw) => {
+    const targetLen = clamp(sRaw, 0, 1) * totalLen;
+    let lo = 0;
+    let hi = N;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cumLen[mid] <= targetLen) lo = mid; else hi = mid;
+    }
+    const seg = Math.max(1e-6, cumLen[hi] - cumLen[lo]);
+    const frac = (targetLen - cumLen[lo]) / seg;
+    return evalPos((lo + frac) / N);
+  };
+  evalArcUniform.totalLength = totalLen;
+  return evalArcUniform;
+}
+
+/**
+ * Computes minimum horizontal clearance (meters) from a threat path to the volcanic islands.
+ */
+function computeMinIslandClearance(path, islands) {
+  const list = Array.isArray(islands) ? islands : AIR_DEFENSE_ISLANDS;
+  if (!path || !path.length || !list.length) return Infinity;
+  let minClear = Infinity;
+  for (let i = 0; i < path.length; ++i) {
+    const p = path[i].pos;
+    if (!p || p.y > 420) continue;
+    for (let j = 0; j < list.length; ++j) {
+      const isl = list[j];
+      if (!isl) continue;
+      const dx = p.x - isl.x;
+      const dz = p.z - isl.z;
+      const rEff = Math.max(isl.rx || 200, isl.rz || 190);
+      const clear = Math.hypot(dx, dz) - rEff;
+      if (clear < minClear) minClear = clear;
+    }
+  }
+  return minClear;
+}
+
 export function simulatePatriotIntercept(
   defensePos,
   threatStart,
@@ -973,30 +1286,141 @@ export function simulatePatriotIntercept(
   const salvoIndex = opts.salvoIndex ?? 0;
   const salvoSeed = (opts.salvoSeed ?? 1) >>> 0;
 
+  const resolvedSpec = resolveAirDefenseThreatType(
+    opts.threatMode ?? threatType,
+    salvoIndex,
+    salvoSeed
+  );
+  const activeThreatType = resolvedSpec.threatType;
+  const isKalibrThreat = activeThreatType === Type.Kalibr;
+  const isZirconThreat = activeThreatType === Type.Zircon;
+  const isOreshnikThreat = activeThreatType === Type.Oreshnik;
+  const isSeaSkimmer = isKalibrThreat || isZirconThreat;
+  const islands = opts.islands ?? AIR_DEFENSE_ISLANDS;
+
   // Coastal concrete M903 Patriot / Pantsir battery launch site (NOT Russian frigate!)
   const batteryOrigin = isFiniteVec3(defensePos)
     ? v3(defensePos.x, Math.max(COASTAL_BATTERY_SITE.patriot.padTopY, defensePos.y), defensePos.z)
     : { ...(samType === Type.Pantsir ? COASTAL_BATTERY_SITE.pantsir.padOrigin : COASTAL_BATTERY_SITE.patriot.padOrigin) };
   const safeThreatStart = isFiniteVec3(threatStart) ? { ...threatStart } : v3(0, 280, 3850);
-  const batteryPose = computeBatteryLaunchPose(batteryOrigin, safeThreatStart, cellIndex, samType);
+  const horizRange = Math.max(250, Math.hypot(safeThreatStart.x - batteryOrigin.x, safeThreatStart.z - batteryOrigin.z));
+  const threatCfgSpd = settingScale(threatVar?.configuredSpeed ?? 1);
+
+  // Compute threat-authentic nominal flight duration and trajectory evaluator
+  let safeThreatDur;
+  let nominalPos;
+  let effectiveThreatStart = safeThreatStart;
+
+  if (isKalibrThreat) {
+    // Low-altitude sea-skimming cruise missile weaving smoothly around volcanic islands
+    const kalibrSpeedMps = clamp(620 * Math.max(0.75, threatCfgSpd), 440, 920);
+    const naturalDur = clamp(horizRange / kalibrSpeedMps, 2.2, 11.5);
+    safeThreatDur = (Number.isFinite(threatDur) && threatDur > 0.1 && threatDur <= naturalDur * 1.45)
+      ? threatDur
+      : naturalDur;
+    const kalibrStart = v3(safeThreatStart.x, Math.min(safeThreatStart.y, 44), safeThreatStart.z);
+    effectiveThreatStart = kalibrStart;
+    const weaveEval = buildSeaSkimmerWeaveEvaluator(
+      kalibrStart,
+      batteryOrigin,
+      Type.Kalibr,
+      islands,
+      serial,
+      salvoSeed,
+      salvoIndex
+    );
+    nominalPos = (age) => {
+      const u = clamp(age / Math.max(0.01, safeThreatDur), 0, 1);
+      // Slight late Mach 1.8 terminal sprint acceleration
+      const uSpr = u + 0.06 * u * (u - 1);
+      return weaveEval(uSpr);
+    };
+  } else if (isZirconThreat) {
+    // Blazing Mach 6.2-7.2 wave-skimmer curving clear of basalt islands
+    let zStartX = safeThreatStart.x;
+    let zStartZ = safeThreatStart.z;
+    // Keep sea-skimmer spawn offshore if a salvo spread slot lands inside a volcanic island
+    for (let k = 0; k < islands.length; ++k) {
+      const isl = islands[k];
+      if (!isl) continue;
+      const dxi = zStartX - isl.x;
+      const dzi = zStartZ - isl.z;
+      const rSafe = Math.max(isl.rx || 200, isl.rz || 190) + 95;
+      const di = Math.hypot(dxi, dzi);
+      if (di < rSafe) {
+        const inv = di > 1e-3 ? 1 / di : 1;
+        zStartX = isl.x + (di > 1e-3 ? dxi * inv : 1) * rSafe;
+        zStartZ = isl.z + (di > 1e-3 ? dzi * inv : 0) * rSafe;
+      }
+    }
+    const zirconStart = v3(zStartX, Math.min(safeThreatStart.y, 32), zStartZ);
+    effectiveThreatStart = zirconStart;
+    const weaveEval = buildSeaSkimmerWeaveEvaluator(
+      zirconStart,
+      batteryOrigin,
+      Type.Zircon,
+      islands,
+      serial,
+      salvoSeed,
+      salvoIndex
+    );
+    const zirconSpeedMps = clamp(2280 * Math.max(0.95, threatCfgSpd), 2140, 2550);
+    const naturalDur = clamp(weaveEval.totalLength / zirconSpeedMps, 1.65, 6.0);
+    safeThreatDur = (Number.isFinite(threatDur) && threatDur > 0.1 && threatDur <= naturalDur * 1.6)
+      ? threatDur
+      : naturalDur;
+    nominalPos = (age) => weaveEval(clamp(age / Math.max(0.01, safeThreatDur), 0, 1));
+  } else if (isOreshnikThreat) {
+    // High-altitude steep ballistic reentry RV plunging from thin upper atmosphere (Mach 4.8-7.0)
+    const entryY = Math.max(
+      safeThreatStart.y,
+      clamp(1950 + horizRange * 0.36, 2000, 3450)
+    );
+    const rvStart = v3(safeThreatStart.x, entryY, safeThreatStart.z);
+    effectiveThreatStart = rvStart;
+    const slantDist = mag(sub(batteryOrigin, rvStart));
+    const rvAvgSpeed = clamp(1820 * Math.max(0.90, threatCfgSpd), 1640, 2450);
+    const naturalDur = clamp(slantDist / rvAvgSpeed, 2.2, 6.0);
+    safeThreatDur = (Number.isFinite(threatDur) && threatDur > 0.1 && threatDur <= naturalDur * 1.55)
+      ? threatDur
+      : naturalDur;
+    // Pure C1 Newtonian steep ballistic plunge entering already hypersonic -> blazing Mach 6+ terminal dive
+    const vx0 = (batteryOrigin.x - rvStart.x) / safeThreatDur;
+    const vz0 = (batteryOrigin.z - rvStart.z) / safeThreatDur;
+    const vy0 = -((entryY - batteryOrigin.y) / safeThreatDur) * 0.42;
+    const gBall = (2 * (entryY - batteryOrigin.y + vy0 * safeThreatDur)) / (safeThreatDur * safeThreatDur);
+    nominalPos = (age) => {
+      const t = clamp(age, 0, safeThreatDur);
+      return v3(
+        rvStart.x + vx0 * t,
+        rvStart.y + vy0 * t - 0.5 * gBall * t * t,
+        rvStart.z + vz0 * t
+      );
+    };
+  } else {
+    // Default Type.Kinzhal: 100% preserved legacy behavior
+    safeThreatDur = Number.isFinite(threatDur) && threatDur > 0.1
+      ? threatDur
+      : duration(activeThreatType, safeThreatStart, batteryOrigin, threatVar);
+    nominalPos = (age) =>
+      position(activeThreatType, safeThreatStart, batteryOrigin, clamp(age / Math.max(0.01, safeThreatDur), 0, 1), safeThreatDur, threatVar);
+  }
+
+  const batteryPose = computeBatteryLaunchPose(batteryOrigin, effectiveThreatStart, cellIndex, samType);
   const launchPos = isFiniteVec3(opts.exactLaunchOrigin) ? { ...opts.exactLaunchOrigin } : batteryPose.canisterOrigin;
 
-  const safeThreatDur = Number.isFinite(threatDur) && threatDur > 0.1
-    ? threatDur
-    : duration(threatType, safeThreatStart, batteryOrigin, threatVar);
-
-  const rippleStep = samType === Type.Pantsir ? 0.34 : 0.42;
+  const rippleStep = isZirconThreat
+    ? (samType === Type.Pantsir ? 0.09 : 0.11)
+    : (isOreshnikThreat ? 0.24 : (samType === Type.Pantsir ? 0.34 : 0.42));
+  const defaultBaseDelay = isZirconThreat ? 0.06 : (isOreshnikThreat ? 0.16 : 0.25);
   const launchDelay = Number.isFinite(opts.launchDelay)
     ? Math.max(0.05, opts.launchDelay)
-    : (0.25 + Math.max(0, salvoIndex) * rippleStep);
+    : Math.min(safeThreatDur * 0.42, defaultBaseDelay + Math.max(0, salvoIndex) * rippleStep);
 
   const contactRadius = samType === Type.Pantsir
     ? PATRIOT_CONSTANTS.pantsirProximityRadius
     : PATRIOT_CONSTANTS.h2kContactRadius;
 
-  // Nominal un-evaded threat sampler
-  const nominalPos = (age) =>
-    position(threatType, safeThreatStart, batteryOrigin, clamp(age / Math.max(0.01, safeThreatDur), 0, 1), safeThreatDur, threatVar);
   const nominalVel = (age) => {
     const h = 0.012;
     const a0 = Math.max(0, age - h);
@@ -1004,7 +1428,7 @@ export function simulatePatriotIntercept(
     return a1 - a0 > 1e-4 ? mul(sub(nominalPos(a1), nominalPos(a0)), 1 / (a1 - a0)) : v3(0, 0, 0);
   };
 
-  // Pre-launch threat history + Corsairs-style high-G evasion (22-29 G S-turns, corkscrews, late dive-whips!)
+  // Pre-launch threat history + Corsairs-style high-G evasion (calibrated per threat class!)
   const dt = 0.025;
   const evasionState = createEvasionState();
   const profileRoll = shotVariation(serial, salvoSeed, 0x8f31c205);
@@ -1012,12 +1436,19 @@ export function simulatePatriotIntercept(
     ? ((opts.maneuverArchetype % 3) + 3) % 3
     : ((salvoIndex + salvoSeed) % 3);
   const MANEUVER_NAMES = ['S-Turn', 'Corkscrew', 'LateBreak'];
-  const maneuverProfile = MANEUVER_NAMES[archetypeIdx];
-  const defaultEvasionG = archetypeIdx === 2
+  const maneuverProfile = isKalibrThreat
+    ? 'SeaSkim-Weave'
+    : isZirconThreat
+      ? 'WaveSkim-Break'
+      : isOreshnikThreat
+        ? 'MaRV-Plunge'
+        : MANEUVER_NAMES[archetypeIdx];
+  const threatGScale = isKalibrThreat ? 0.58 : (isZirconThreat ? 0.48 : (isOreshnikThreat ? 0.42 : 1.0));
+  const defaultEvasionG = (archetypeIdx === 2
     ? (26.2 + 2.4 * profileRoll)
     : archetypeIdx === 1
       ? (22.5 + 2.2 * profileRoll)
-      : (22.0 + 2.0 * profileRoll);
+      : (22.0 + 2.0 * profileRoll)) * threatGScale;
   const evasionAccelMps2 = (opts.evasionG ?? defaultEvasionG) * PATRIOT_CONSTANTS.gravity;
   const evasionDetectRadius = opts.evasionRadius ?? PATRIOT_CONSTANTS.evasionDetectRadius; // 1,200 m!
   const whipTriggerDist = 780 + 240 * shotVariation(serial, salvoSeed, 0x44a1);
@@ -1090,13 +1521,26 @@ export function simulatePatriotIntercept(
   const velFn = (age) => sampleThreatPathVel(age);
 
   const initObs = posFn(launchDelay);
+  // Aim Patriot canister launch direction steeply upward for ballistic Oreshnik RVs;
+  // Pantsir-S1 slews turret directly onto initial CLOS lead vector;
+  // keep canonical 38 deg M903 canister elevation for Patriot against all other threats.
+  const isPatriotSam = samType !== Type.Pantsir;
+  let initLaunchDir;
+  if (!isPatriotSam) {
+    const rawLead = safeNorm3(sub(initObs, launchPos), batteryPose.canisterDir);
+    initLaunchDir = safeNorm3(v3(rawLead.x, Math.max(0.08, rawLead.y), rawLead.z), batteryPose.canisterDir);
+  } else {
+    initLaunchDir = isOreshnikThreat
+      ? safeNorm3(add(batteryPose.canisterDir, v3(0, 0.58, 0)), batteryPose.canisterDir)
+      : batteryPose.canisterDir;
+  }
   const sam = initializePatriot({
     serial,
     samType,
     targetOwner: 2,
     targetShot: 11 + salvoIndex,
     launch: launchPos,
-    launchDirection: batteryPose.canisterDir,
+    launchDirection: initLaunchDir,
     launchVelocity: v3(0, 0, 0),
     target: initObs,
     configuredSpeed: samVar.configuredSpeed ?? 1,
@@ -1193,7 +1637,10 @@ export function simulatePatriotIntercept(
             manDir = safeNorm3(add(mul(baseOrtho, -0.86), mul(ortho2, -0.51)), mul(baseOrtho, -1));
           }
         }
-        if (prevThreat.pos.y < 80 && manDir.y < 0) {
+        if (isSeaSkimmer) {
+          // Sea-skimmers keep lateral wave-hugging jinks horizontal rather than climbing into radar clutter
+          manDir = safeNorm3(v3(manDir.x, clamp(manDir.y * 0.16, -0.10, 0.18), manDir.z), baseOrtho);
+        } else if (prevThreat.pos.y < 80 && manDir.y < 0) {
           manDir = safeNorm3(v3(manDir.x, Math.abs(manDir.y) * 0.62 + 0.38, manDir.z), v3(0, 1, 0));
         }
 
@@ -1202,12 +1649,15 @@ export function simulatePatriotIntercept(
           : safeNorm3(add(mul(evCmdDir, 0.42), mul(manDir, 0.58)), manDir);
         const appliedAccel = evasionAccelMps2 * gScale;
         evVel = add(evVel, mul(evCmdDir, appliedAccel * dt));
-        const maxEvVel = 560;
+        const maxEvVel = isSeaSkimmer ? 260 : 560;
         if (mag(evVel) > maxEvVel) evVel = mul(safeNorm3(evVel), maxEvVel);
         stepLateralG = appliedAccel / PATRIOT_CONSTANTS.gravity;
         peakThreatLateralG = Math.max(peakThreatLateralG, stepLateralG);
       }
       evOffset = add(evOffset, mul(evVel, dt));
+      if (isSeaSkimmer) {
+        evOffset.y = clamp(evOffset.y, -8, 18);
+      }
     } else if (enableEvasion) {
       // Survived past Patriot! Curve gracefully out of the break-turn and plunge straight onto coastal target!
       const remT = Math.max(0.08, safeThreatDur - tSec);
@@ -1217,9 +1667,10 @@ export function simulatePatriotIntercept(
     }
 
     // Keep evaded threat cleanly above ocean until terminal impact
+    const minThreatFloor = isKalibrThreat ? 11 : 14;
     const candidateY = nomPosNow.y + evOffset.y;
-    if (candidateY < 14 && safeThreatDur - tSec > 0.12) {
-      evOffset.y = 14 - nomPosNow.y;
+    if (candidateY < minThreatFloor && safeThreatDur - tSec > 0.12) {
+      evOffset.y = minThreatFloor - nomPosNow.y;
       if (evVel.y < 0) evVel.y = 0;
     }
 
@@ -1257,7 +1708,7 @@ export function simulatePatriotIntercept(
         t: tHit,
         pos: { ...contact.pointA },
         vel: { ...sam.velocity },
-        motorOn: patriotMotorActive(sam.age),
+        motorOn: isPatriotSam ? patriotMotorActive(sam.age) : pantsirMotorActive(sam.age),
         diverting: sam.diverting,
         divertExhaust: sam.diverting ? { ...sam.divertExhaust } : v3(0, 0, 0),
         lateralG: sam.commandedLateralG,
@@ -1277,7 +1728,7 @@ export function simulatePatriotIntercept(
       t: tSec,
       pos: { ...sam.position },
       vel: { ...sam.velocity },
-      motorOn: patriotMotorActive(sam.age),
+      motorOn: isPatriotSam ? patriotMotorActive(sam.age) : pantsirMotorActive(sam.age),
       diverting: sam.diverting,
       divertExhaust: sam.diverting ? { ...sam.divertExhaust } : v3(0, 0, 0),
       lateralG: sam.commandedLateralG,
@@ -1331,7 +1782,7 @@ export function simulatePatriotIntercept(
     }));
 
   const momentum = computeConservedMomentum(
-    threatType,
+    activeThreatType,
     safeThreatDur,
     samEndTime,
     hitThreatVel,
@@ -1340,8 +1791,27 @@ export function simulatePatriotIntercept(
     hitSamVel
   );
 
+  let peakThreatSpeedMps = 0;
+  let peakThreatMach = 0;
+  for (let k = 0; k < threatPath.length; ++k) {
+    const tp = threatPath[k];
+    const spd = mag(tp.vel);
+    if (spd > peakThreatSpeedMps) peakThreatSpeedMps = spd;
+    const sos = Math.max(295, 340.3 - 4.1 * Math.min(11, Math.max(0, tp.pos.y) / 1000));
+    const mVal = spd / sos;
+    if (mVal > peakThreatMach) peakThreatMach = mVal;
+  }
+  const minIslandClearanceM = computeMinIslandClearance(threatPath, islands);
+
   return {
-    threatType,
+    threatType: activeThreatType,
+    threatKey: resolvedSpec.threatKey,
+    requestedThreatKey: resolvedSpec.requestedKey,
+    isMixedRaid: resolvedSpec.isMixedRaid,
+    isSeaSkimmer,
+    isBallisticReentry: isOreshnikThreat,
+    ciwsEligible: !intercepted,
+    threatStart: effectiveThreatStart,
     threatDur: safeThreatDur,
     samType,
     intercepted,
@@ -1356,7 +1826,7 @@ export function simulatePatriotIntercept(
     batteryAzimuth: batteryPose.azimuth,
     padTopY: batteryPose.padTopY,
     canisterOrigin: launchPos,
-    canisterDir: batteryPose.canisterDir,
+    canisterDir: initLaunchDir,
     backblastOrigin: batteryPose.backblastOrigin,
     backblastDir: batteryPose.backblastDir,
     samPath,
@@ -1364,8 +1834,11 @@ export function simulatePatriotIntercept(
     acmPulses,
     divertSteps: sam.divertSteps,
     peakThreatLateralG,
+    peakThreatSpeedMps,
+    peakThreatMach,
     peakSamLateralG: sam.peakLateralG || 0,
     maxEvasionDisplacementM,
+    minIslandClearanceM,
     maneuverProfile,
     breakthroughImpactPos,
     threatEvaded: threatEvadingSteps > 0,

@@ -381,18 +381,42 @@ void main() {
   float attachFade = smoothstep(0.0, max(vHalfWidth * 4.8, 11.0), tipCurve)
     * smoothstep(0.0, 2.4, vDistAft);
   float startFade = smoothstep(0.0, 2.2, vArcLen);
-  float ageFade = (1.0 - smoothstep(0.35, 1.0, vAgeNorm)) * mix(1.0, 0.58, smoothstep(0.18, 0.92, vAgeNorm));
-  float erodeThresh = mix(0.14, 0.58, smoothstep(0.28, 0.98, vAgeNorm));
-  float wispyBreakup = smoothstep(erodeThresh, erodeThresh + 0.44, billow + 0.20 * zTube * (1.0 - vAgeNorm * 0.7));
-  // Soft puff pinching breaks trails into distinct curling billowing cumulus puffs instead of a uniform hose.
-  float puffString = mix(0.68 + 0.32 * macroPuff, 0.36 + 0.74 * macroPuff, smoothstep(0.10, 0.68, vAgeNorm));
+
+  // Edge-inward turbulent detachment & multi-scale dissolution (ZERO un-erodable 0.22 floor, ZERO tail pop!):
+  // Sections pinch off into detached wind-drifted cumulus cloudlets and thin optically before maxLife expiry.
+  float ageDiss = smoothstep(0.20, 0.98, vAgeNorm);
+  float ageDissPow = ageDiss > 1e-5 ? pow(ageDiss, 1.12) : 0.0;
+  float absS = clamp(abs(s), 0.0, 1.0);
+  float radialErodeBias = (absS > 1e-5 ? pow(absS, 1.25) : 0.0) * mix(0.14, 0.34, ageDiss);
+  float macroCurl = smoothstep(0.18, 0.84, mix(nMid.g, nWide.g, 0.62) * 0.58 + macroPuff * 0.42);
+  float pinchBias = (0.50 - macroCurl) * mix(0.08, 0.32, smoothstep(0.18, 0.88, vAgeNorm));
+  float erodeThresh = mix(0.06, 0.95, ageDissPow) + radialErodeBias + pinchBias;
+  float wispSignal = smoothstep(0.14, 0.86, billow * 0.64 + macroPuff * 0.24 + detailTurb * 0.12);
+  float erodeSoft = mix(0.36, 0.22, ageDiss);
+  float wispyBreakup = smoothstep(erodeThresh, erodeThresh + erodeSoft, wispSignal + 0.16 * zTube * (1.0 - ageDiss));
+
+  // Blend cohesive core smoothly to 0.0 during late dissipation so trails break completely into drifting wisps!
+  float baseSolid = mix(0.24, 0.0, smoothstep(0.25, 0.78, vAgeNorm));
+  float puffPinchFloor = mix(0.68, 0.0, smoothstep(0.22, 0.80, vAgeNorm));
+  float puffString = puffPinchFloor + (1.0 - puffPinchFloor) * smoothstep(
+    mix(0.08, 0.42, ageDiss),
+    mix(0.76, 0.94, ageDiss),
+    macroCurl
+  );
+
+  // Optical thinning via atmospheric diffusion + smooth natural tail reaching alpha=0.0 before maxLife.
+  float ageNormClamped = clamp(vAgeNorm, 0.0, 1.0);
+  float opticalThin = 1.0 / (1.0 + 2.4 * (ageNormClamped > 1e-5 ? pow(ageNormClamped, 1.30) : 0.0));
+  float ageRemain = max(1.0 - smoothstep(0.28, 0.985, vAgeNorm), 0.0);
+  float ageFade = ageRemain > 1e-5 ? pow(ageRemain, 1.35) : 0.0;
+
   float softDepth = sampleSoftDepthFade(
     uSceneDepthTex, uHasDepth, uViewport, uCamNear, uCamFar, vViewZ, max(vHalfWidth * 1.35, 1.8)
   );
 
-  float opticalDens = vDensity * attachFade * startFade * ageFade * bodyMask * quadGuard
-    * (0.22 + 0.92 * wispyBreakup) * puffString * floorMask * softDepth;
-  float finalAlpha = (1.0 - exp(-max(opticalDens, 0.0) * 1.92)) * (1.0 - smoothstep(0.92, 1.0, vAgeNorm));
+  float opticalDens = vDensity * attachFade * startFade * ageFade * opticalThin * bodyMask * quadGuard
+    * (baseSolid + (1.0 - baseSolid) * wispyBreakup * 1.18) * puffString * floorMask * softDepth;
+  float finalAlpha = 1.0 - exp(-max(opticalDens, 0.0) * 1.98);
 
   if (finalAlpha < 0.00008) discard;
   fragColor = vec4(finalRgb, finalAlpha);
@@ -827,8 +851,8 @@ export function createContrailSystem(noise3D, maxTrails = 14) {
         const maxLife = Math.max(0.5, slot.maxLife[ringIdx]);
         const ageNorm = Math.min(1.0, age / maxLife);
         const r0 = slot.baseRadius[ringIdx];
-        const maxR = Math.min(16.5, Math.max(r0 * 11.0, 11.5));
-        let smokeR = Math.min(maxR, r0 * (1.0 + 4.35 * Math.pow(age, 0.56) + 0.16 * age));
+        const maxR = Math.min(20.0, Math.max(r0 * 13.0, 14.0));
+        let smokeR = Math.min(maxR, r0 * (1.0 + 4.35 * Math.pow(age, 0.56) + 0.22 * age));
 
         // Subtle anti-aliasing floor ONLY at Overview distance (> 240 m) so thin young trails
         // stay continuous and never break into sub-pixel dotted dashes.
@@ -1174,6 +1198,7 @@ in vec3 aVelDir;
 
 out vec2 vLocalUv;
 out vec3 vWorldPos;
+out vec3 vVelDir;
 out float vAgeNorm;
 out float vOpacity;
 out float vEmberHeat;
@@ -1192,6 +1217,7 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vLocalUv = vec2(0.0);
     vWorldPos = vec3(0.0);
+    vVelDir = vec3(0.0, 1.0, 0.0);
     vAgeNorm = 1.0;
     vOpacity = 0.0;
     vEmberHeat = 0.0;
@@ -1208,7 +1234,7 @@ void main() {
   vec2 q = position.xy;
   vec2 qr = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
 
-  // Subtle horizontal/flow stretching for deck-rolling steam & directional ACM/backblast wisps.
+  // Subtle horizontal/flow stretching for deck-rolling steam, directional backblast, & aging wind-sheared wisps.
   vec3 offset = (uCamRight * qr.x + uCamUp * qr.y) * rad;
   if (aFloorStyle.z > 0.01) {
     offset += aVelDir * (dot(q, vec2(0.0, 1.0)) * rad * aFloorStyle.z);
@@ -1218,6 +1244,7 @@ void main() {
   vec4 vp = viewMatrix * vec4(worldPos, 1.0);
   vLocalUv = q;
   vWorldPos = worldPos;
+  vVelDir = aVelDir;
   vAgeNorm = aAgeParams.x;
   vOpacity = aAgeParams.y;
   vEmberHeat = aAgeParams.z;
@@ -1236,6 +1263,7 @@ precision highp sampler3D;
 
 in vec2 vLocalUv;
 in vec3 vWorldPos;
+in vec3 vVelDir;
 in float vAgeNorm;
 in float vOpacity;
 in float vEmberHeat;
@@ -1282,14 +1310,27 @@ void main() {
 
   vec3 viewDir = safeNormalize(uCamPos - vWorldPos, vec3(0.0, 0.0, 1.0));
   vec3 sphN = safeNormalize(uCamRight * vLocalUv.x + uCamUp * vLocalUv.y + viewDir * zSph, viewDir);
+  vec3 shearDir = safeNormalize(vVelDir, vec3(0.0, 1.0, 0.0));
 
-  // Multi-octave 3D periodic cauliflower billow noise anchored in world coordinates.
+  // Per-puff seeded phase offset so neighboring puffs NEVER dissolve in lockstep!
+  float phaseA = fract(vSeed * 0.3173);
+  float phaseB = fract(vSeed * 0.6197);
+  float dissOnset = 0.12 + phaseA * 0.10;
+  float dissEnd = 0.935 + phaseB * 0.045;
+  float dissU = smoothstep(dissOnset, dissEnd, vAgeNorm);
+  float advAge = smoothstep(0.15, 1.0, vAgeNorm);
+
+  // Multi-octave 3D FBM + Worley cauliflower noise with curl-stretched wind/buoyancy advection.
   float pScale = 0.17 / max(pow(max(vRadius, 0.5), 0.42), 0.65);
-  vec3 pNoise = vWorldPos * pScale + vec3(vSeed * 0.13, -uTime * 0.16, vSeed * 0.23);
+  vec3 pNoise = vWorldPos * pScale
+    - shearDir * (advAge * 0.52)
+    + vec3(vSeed * 0.13, -uTime * 0.16 - advAge * 0.24, vSeed * 0.23);
   vec4 n0 = texture(uNoiseTex, pNoise);
-  vec4 n1 = texture(uNoiseTex, pNoise * 2.25 + (n0.rgb - 0.5) * 0.48);
-  vec4 n2 = texture(uNoiseTex, pNoise * 4.60 + (n1.rgb - 0.5) * 0.34);
+  vec3 curlWarp1 = (n0.rgb - 0.5) * mix(0.46, 0.84, advAge);
+  vec4 n1 = texture(uNoiseTex, pNoise * 2.25 + curlWarp1);
+  vec4 n2 = texture(uNoiseTex, pNoise * 4.65 + (n1.rgb - 0.5) * mix(0.34, 0.60, advAge));
   float billow = n0.g * 0.46 + n1.b * 0.34 + n2.a * 0.20;
+  float wispNoise = clamp(n0.g * 0.42 + n1.r * 0.33 + n2.b * 0.25, 0.0, 1.0);
 
   vec3 shadeN = safeNormalize(sphN + (n0.rgb * 2.0 - 1.0) * 0.45 + (n1.rgb * 2.0 - 1.0) * 0.22, sphN);
   vec3 sunDir = safeNormalize(uSunDir, vec3(0.46, 0.22, -0.86));
@@ -1322,15 +1363,34 @@ void main() {
     emberGlow = fireCol * vEmberHeat * coreMask;
   }
 
-  float radialSoft = pow(max(1.0 - smoothstep(0.14, 0.96, r + (0.54 - billow) * 0.42), 0.0), 1.35);
+  // Edge-inward 3D FBM+Worley dissolution threshold (0.08 -> 0.96, ZERO flat floor!)
+  // Biased stronger at outer radii so outer shell shreds into wind-drawn filaments first.
+  float rPow = r > 1e-5 ? pow(r, 1.25) : 0.0;
+  float radialBias = rPow * mix(0.24, 0.44, dissU);
+  float dissPow = dissU > 1e-5 ? pow(dissU, 0.92) : 0.0;
+  float erodeThresh = mix(0.08, 0.96, dissPow) + radialBias;
+  float erodeBand = mix(0.28, 0.15, dissU);
+  float erodeMask = smoothstep(erodeThresh, erodeThresh + erodeBand, wispNoise + (1.0 - dissU) * 0.14 * zSph);
+
+  // Soft turbulent silhouette boundary + volume-conservation optical thinning (1 / (1 + k * expansion)).
+  float radialBase = max(1.0 - smoothstep(0.14, 0.98, r + (0.54 - billow) * mix(0.42, 0.58, advAge)), 0.0);
+  float radialSoft = radialBase > 1e-5 ? pow(radialBase, 1.30) : 0.0;
   float ageIn = smoothstep(0.0, 0.06, vAgeNorm);
-  float ageOut = pow(max(1.0 - vAgeNorm, 0.0), 1.70);
+  float expansion = vAgeNorm > 1e-5 ? pow(clamp(vAgeNorm, 0.0, 1.0), 0.72) : 0.0;
+  float volConserve = 1.0 / (1.0 + 2.35 * expansion * (1.0 + 0.90 * dissU));
+
+  // Smooth gossamer tail guarantees alpha = 0.000 naturally before vAgeNorm = 0.995 (zero timer pop!).
+  float tailRemain = max(1.0 - smoothstep(0.76, 0.985, vAgeNorm), 0.0);
+  float tailFade = tailRemain > 1e-5 ? pow(tailRemain, 1.45) : 0.0;
   float softDepth = sampleSoftDepthFade(
     uSceneDepthTex, uHasDepth, uViewport, uCamNear, uCamFar, vViewZ, max(vRadius * 0.95, 0.9)
   );
 
-  float dens = radialSoft * (0.52 + 0.68 * billow) * ageIn * ageOut * vOpacity * floorMask * softDepth;
-  float finalAlpha = 1.0 - exp(-max(dens, 0.0) * 1.95);
+  // Cohesive early core blends cleanly to 0.0 floor so late puffs exist purely as wispy filaments.
+  float earlyCore = mix(0.42, 0.0, smoothstep(0.14, 0.58, vAgeNorm));
+  float filamentDens = earlyCore + (1.0 - earlyCore) * (0.45 + 0.85 * billow);
+  float dens = radialSoft * erodeMask * filamentDens * ageIn * volConserve * tailFade * vOpacity * floorMask * softDepth;
+  float finalAlpha = 1.0 - exp(-max(dens, 0.0) * 2.05);
   if (finalAlpha < 0.00008) discard;
 
   fragColor = vec4(smokeRgb + emberGlow, finalAlpha);
@@ -1339,7 +1399,7 @@ void main() {
 
 export function createEventPuffPool(noise3D, maxPuffs = 64) {
   const n3d = noise3D || getFallbackNoise3D();
-  const capacity = Math.max(16, Math.floor(maxPuffs));
+  const capacity = Math.max(128, Math.floor(maxPuffs));
 
   const baseQuad = new THREE.PlaneGeometry(2, 2);
   const geo = new THREE.InstancedBufferGeometry();
@@ -1476,20 +1536,20 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       p.vy = 1.1 + rng() * 1.9;
       p.vz = Math.sin(ang) * spd;
       p.age = 0;
-      p.life = 2.4 + rng() * 1.3;
+      p.life = (4.8 + rng() * 1.2) * (0.65 + rng() * 0.70);
       p.r0 = 1.15 + rng() * 0.55;
-      p.rGrowth = 2.4 + rng() * 1.1;
+      p.rGrowth = 3.4 + rng() * 1.6;
       p.opacity = 0.78 + rng() * 0.16;
-      p.drag = 1.75;
-      p.buoyancy = 1.35;
+      p.drag = 1.55;
+      p.buoyancy = 1.25;
       p.emberInit = 0.0; // Cold launch: pure pressurized white steam, ZERO fire!
       p.emberDecay = 1.0;
       p.floorY = floor;
       p.deflectPad = true;
       p.kind = 0;
-      p.stretch = 0.18;
+      p.stretch = 0.24;
       p.rot = rng() * Math.PI * 2.0;
-      p.rotSpeed = (rng() - 0.5) * 1.2;
+      p.rotSpeed = (rng() - 0.5) * 1.1;
       p.seed = rng() * 100.0;
     }
 
@@ -1507,20 +1567,20 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       p.vy = 10.5 + rng() * 7.5;
       p.vz = Math.sin(ang) * (1.5 + rng() * 2.2);
       p.age = 0;
-      p.life = 1.9 + rng() * 0.9;
+      p.life = (4.5 + rng() * 1.1) * (0.65 + rng() * 0.70);
       p.r0 = 0.85 + rng() * 0.35;
-      p.rGrowth = 2.1 + rng() * 0.8;
+      p.rGrowth = 3.1 + rng() * 1.3;
       p.opacity = 0.84;
-      p.drag = 1.95;
-      p.buoyancy = 2.1;
+      p.drag = 1.75;
+      p.buoyancy = 1.85;
       p.emberInit = 0.0;
       p.emberDecay = 1.0;
       p.floorY = floor;
       p.deflectPad = false;
       p.kind = 0;
-      p.stretch = 0.28;
+      p.stretch = 0.32;
       p.rot = rng() * Math.PI * 2.0;
-      p.rotSpeed = (rng() - 0.5) * 1.6;
+      p.rotSpeed = (rng() - 0.5) * 1.4;
       p.seed = rng() * 100.0;
     }
   }
@@ -1580,20 +1640,20 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       p.vy = (sy / sl) * spd;
       p.vz = (sz / sl) * spd;
       p.age = 0;
-      p.life = 2.6 + rng() * 1.4;
+      p.life = (4.4 + rng() * 1.1) * (0.65 + rng() * 0.70);
       p.r0 = 0.95 + rng() * 0.55;
-      p.rGrowth = 3.2 + rng() * 1.5;
+      p.rGrowth = 4.4 + rng() * 2.1;
       p.opacity = 0.84;
-      p.drag = 2.15;
-      p.buoyancy = 2.4;
+      p.drag = 1.95;
+      p.buoyancy = 2.0;
       p.emberInit = i < 6 ? (0.85 + rng() * 0.25) : 0.35;
       p.emberDecay = 5.2; // Flash cools cleanly in ~0.26 s into dense rocket smoke.
       p.floorY = floor;
       p.deflectPad = true;
       p.kind = 1;
-      p.stretch = 0.34;
+      p.stretch = 0.36;
       p.rot = rng() * Math.PI * 2.0;
-      p.rotSpeed = (rng() - 0.5) * 2.2;
+      p.rotSpeed = (rng() - 0.5) * 1.8;
       p.seed = rng() * 100.0;
     }
   }
@@ -1647,20 +1707,20 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       p.vy = vy0 * 0.28 + dirY * radSpd;
       p.vz = vz0 * 0.28 + dirZ * radSpd;
       p.age = 0;
-      p.life = 2.2 + rng() * 1.2;
+      p.life = (5.2 + rng() * 1.2) * (0.65 + rng() * 0.70);
       p.r0 = 1.6 + rng() * 0.8;
-      p.rGrowth = 4.6 + rng() * 1.8;
+      p.rGrowth = 6.2 + rng() * 2.4;
       p.opacity = 0.72;
-      p.drag = 1.65;
-      p.buoyancy = 0.4;
+      p.drag = 1.45;
+      p.buoyancy = 0.45;
       p.emberInit = 0.92;
       p.emberDecay = 6.5;
       p.floorY = -1e5;
       p.deflectPad = false;
       p.kind = 2;
-      p.stretch = 0.14;
+      p.stretch = 0.22;
       p.rot = rng() * Math.PI * 2.0;
-      p.rotSpeed = (rng() - 0.5) * 1.5;
+      p.rotSpeed = (rng() - 0.5) * 1.3;
       p.seed = rng() * 100.0;
     }
   }
@@ -1695,20 +1755,20 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       p.vy = dy * spd + (rng() - 0.5) * 2.2;
       p.vz = dz * spd + (rng() - 0.5) * 2.2;
       p.age = 0;
-      p.life = 1.10 + rng() * 0.35;
+      p.life = (3.3 + rng() * 0.8) * (0.65 + rng() * 0.70);
       p.r0 = 0.42 + i * 0.14;
-      p.rGrowth = 1.55 + rng() * 0.55;
+      p.rGrowth = 2.35 + rng() * 0.85;
       p.opacity = 0.72 - i * 0.10;
-      p.drag = 4.2;
-      p.buoyancy = 0.6;
+      p.drag = 3.6;
+      p.buoyancy = 0.55;
       p.emberInit = i === 0 ? 0.42 : 0.0;
       p.emberDecay = 12.0;
       p.floorY = -1e5;
       p.deflectPad = false;
       p.kind = 3;
-      p.stretch = 0.42;
+      p.stretch = 0.44;
       p.rot = rng() * Math.PI * 2.0;
-      p.rotSpeed = (rng() - 0.5) * 2.4;
+      p.rotSpeed = (rng() - 0.5) * 2.0;
       p.seed = rng() * 100.0;
     }
   }
@@ -1759,20 +1819,26 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
         p.vz *= dragMul;
 
         readWindXZ(windFn, Math.max(0, p.y), tmpWind);
-        const windBlend = 1.0 - Math.exp(-1.2 * safeDt);
-        p.vx += (tmpWind[0] * 0.65 - p.vx) * windBlend * 0.45;
-        p.vz += (tmpWind[1] * 0.65 - p.vz) * windBlend * 0.45;
-        p.vy += p.buoyancy * safeDt;
+        const windBlend = 1.0 - Math.exp(-1.15 * safeDt);
+        const ageNormStep = Math.min(1.0, p.age / Math.max(0.01, p.life));
+        // Deterministic per-puff turbulent eddy drift so neighboring puffs separate organically while aging.
+        const turbAmp = (0.35 + 1.45 * ageNormStep) * Math.exp(-ageNormStep * 0.6);
+        const eddyX = Math.sin(p.seed * 1.7 + now * 0.85) * turbAmp;
+        const eddyZ = Math.cos(p.seed * 2.3 - now * 0.72) * turbAmp;
+        const eddyY = Math.sin(p.seed * 1.1 + now * 0.64) * turbAmp * 0.32;
+
+        p.vx += (tmpWind[0] * 0.72 + eddyX - p.vx) * windBlend * 0.48;
+        p.vz += (tmpWind[1] * 0.72 + eddyZ - p.vz) * windBlend * 0.48;
+        p.vy += (p.buoyancy * Math.exp(-p.age * 0.18) + eddyY) * safeDt;
 
         p.x += p.vx * safeDt;
         p.y += p.vy * safeDt;
         p.z += p.vz * safeDt;
-        p.rot += p.rotSpeed * safeDt;
+        p.rot += p.rotSpeed * Math.exp(-p.age * 0.25) * safeDt;
 
         // Exact spatial floor deflection (VLS foredeck y >= 8.4 m & M903 concrete apron y >= padY).
         if (p.floorY > -9000.0) {
-          const ageNormCur = Math.min(1.0, p.age / Math.max(0.01, p.life));
-          const radCur = p.r0 + p.rGrowth * Math.pow(ageNormCur, 0.65);
+          const radCur = p.r0 + p.rGrowth * Math.pow(ageNormStep, 0.72);
           const minCenterY = p.floorY + radCur * 0.24;
           if (p.y < minCenterY) {
             p.y = minCenterY;
@@ -1799,13 +1865,22 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
       }
 
       const ageNorm = Math.min(1.0, p.age / Math.max(0.01, p.life));
-      const radius = p.r0 + p.rGrowth * Math.pow(ageNorm, 0.65);
+      const radius = p.r0 + p.rGrowth * Math.pow(ageNorm, 0.72);
       const ember = p.emberInit * Math.exp(-p.age * p.emberDecay);
 
+      // Blend shear direction from initial momentum into wind + buoyancy curl-stretch during late dissolution.
+      readWindXZ(windFn, Math.max(0, p.y), tmpWind);
+      const lateShear = Math.max(0, Math.min(1, (ageNorm - 0.15) / 0.85));
+      const sxDir = p.vx * (1.0 - 0.55 * lateShear) + tmpWind[0] * 0.65 * lateShear;
+      const syDir = p.vy * (1.0 - 0.55 * lateShear) + Math.max(0.3, p.buoyancy * 0.6) * lateShear;
+      const szDir = p.vz * (1.0 - 0.55 * lateShear) + tmpWind[1] * 0.65 * lateShear;
+      const sLen = Math.hypot(sxDir, syDir, szDir);
+      const vdx = sLen > 1e-4 ? sxDir / sLen : 0;
+      const vdy = sLen > 1e-4 ? syDir / sLen : 1;
+      const vdz = sLen > 1e-4 ? szDir / sLen : 0;
+
       const vLen = Math.hypot(p.vx, p.vy, p.vz);
-      const vdx = vLen > 1e-4 ? p.vx / vLen : 0;
-      const vdy = vLen > 1e-4 ? p.vy / vLen : 1;
-      const vdz = vLen > 1e-4 ? p.vz / vLen : 0;
+      const dynamicStretch = p.stretch * Math.min(1.0, vLen * 0.08) + (0.14 + 0.34 * lateShear) * (0.65 + 0.35 * p.stretch);
 
       const i4 = liveCount * 4;
       const i3 = liveCount * 3;
@@ -1821,7 +1896,7 @@ export function createEventPuffPool(noise3D, maxPuffs = 64) {
 
       floorStyleArr[i4] = p.floorY;
       floorStyleArr[i4 + 1] = p.kind;
-      floorStyleArr[i4 + 2] = p.stretch * Math.min(1.0, vLen * 0.08);
+      floorStyleArr[i4 + 2] = Math.min(0.62, dynamicStretch);
       floorStyleArr[i4 + 3] = p.rot;
 
       velDirArr[i3] = vdx;

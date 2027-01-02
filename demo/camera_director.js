@@ -1,4 +1,4 @@
-// Apogee Cinematic Auto-Camera Director (?v=26)
+// Apogee Cinematic Auto-Camera Director (?v=28)
 // Pure, 100% deterministic (zero Math.random()) military-telephoto & Top-Gun multi-beat director.
 // Drives Follow, Launch, Intercept, and living Overview framing with critically-damped springs,
 // predictive velocity lead, causal speed-of-sound shockwave recoil (dist / 343 m/s),
@@ -13,7 +13,7 @@ import {
   tailTip,
   clamp,
   hash01,
-} from './missile_math.js?v=27';
+} from './missile_math.js?v=28';
 
 const SPEED_OF_SOUND_MPS = 343.0;
 const MIN_BEAT_HOLD_SEC = 1.5;
@@ -973,6 +973,14 @@ export function createCameraDirector(camera, controls, opts = {}) {
       sideMult += 2.6;
       upMult += 1.4;
       desiredFov = Math.max(desiredFov, 46.5);
+    }
+
+    if (ctx.mirvActiveCount > 1) {
+      const mirvSpreadU = clamp((ctx.mirvSpreadM || 180) / 260, 0.45, 1.35);
+      backMult += 1.45 * mirvSpreadU;
+      sideMult += 2.75 * mirvSpreadU;
+      upMult += 1.25 * mirvSpreadU;
+      desiredFov = Math.max(desiredFov, 46.5 + 3.0 * mirvSpreadU);
     }
 
     // Desired offset relative to missile position

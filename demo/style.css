@@ -392,6 +392,14 @@
     display: none;
   }
 
+  #audio-toggle-btn[data-sound-on="false"] .icon-sound-on {
+    display: none;
+  }
+
+  #audio-toggle-btn[data-sound-on="true"] .icon-sound-off {
+    display: none;
+  }
+
   /* Compact inline simulation speed pill with host-level focus lift */
   .speed-pill {
     display: inline-flex;
@@ -583,8 +591,9 @@
     transition: background-color 150ms ease;
   }
 
-  /* Recessed L-1 Warhead Picker Well — calm secondary active fill (preserves <= 2 primary salience budget!) */
-  .warhead-pills {
+  /* Recessed L-1 Picker Wells (Warhead / Threat / Lighting / Optics) */
+  .warhead-pills,
+  .seg-well {
     display: flex;
     align-items: center;
     gap: 2px;
@@ -593,8 +602,10 @@
     background-color: var(--surface-well);
   }
 
-  .wh-btn {
+  .wh-btn,
+  .pill-btn {
     flex: 1 1 0;
+    min-width: 0;
     min-height: 28px;
     padding: 4px 5px;
     border-radius: 7px;
@@ -607,7 +618,14 @@
     transition: background-color 150ms ease, color 150ms ease;
   }
 
-  .wh-btn.active {
+  .threat-pills .pill-btn {
+    font-size: 12px;
+    letter-spacing: -0.025em;
+    padding: 4px 2px;
+  }
+
+  .wh-btn.active,
+  .pill-btn.active {
     background-color: var(--surface-active);
     color: var(--ink-1);
   }
@@ -743,48 +761,131 @@
   .floating-telemetry {
     position: relative;
     flex-shrink: 0;
+    width: 416px;
+    max-width: calc(100vw - 260px);
     border-radius: var(--radius-outer);
-    padding: 14px 16px;
+    padding: 11px 14px 12px;
     pointer-events: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  .telem-row {
+  .telem-header {
     display: flex;
-    align-items: flex-end;
-    gap: 18px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 8px;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
   }
 
-  .telem-item {
+  .telem-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .telem-phase-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: #38bdf8;
+    flex-shrink: 0;
+  }
+
+  .telem-phase-text {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .telem-time {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-1);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .telem-time-total {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .telem-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .telem-col {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 5px;
+    min-width: 0;
   }
 
-  .telem-phase-col {
-    min-width: 96px;
+  .telem-col-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
   }
 
-  .telem-speed-col {
-    min-width: 108px;
+  .telem-col-primary {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
 
-  .telem-label {
+  .telem-col-label {
     font-size: 12px;
     font-weight: 500;
     color: var(--ink-3);
+    line-height: 1.2;
   }
 
-  .telem-val {
+  .telem-col-val {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     font-size: 12.5px;
     font-weight: 500;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
     color: var(--ink-1);
     white-space: nowrap;
+  }
+
+  .telem-mach {
+    margin-left: 4px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ink-2);
+  }
+
+  .telem-col-peak {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ink-3);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .telem-col canvas {
+    display: block;
+    width: 100%;
+    height: 44px;
   }
 
   .phase-tag {
@@ -800,46 +901,54 @@
     white-space: nowrap;
   }
 
-  .charts-well {
-    display: flex;
-    gap: 16px;
-    padding-top: 2px;
-  }
-
-  .chart-box {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .chart-box canvas {
-    display: block;
-    width: 168px;
-    height: 48px;
-  }
-
-  .chart-head {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12px;
-    color: var(--ink-3);
-  }
-
-  .chart-max {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    font-weight: 500;
-    color: var(--ink-2);
-  }
-
-  /* Quiet Aim / Auto Capsule */
+  /* Quiet Aim / Auto Capsule + Optional AN/MPQ-65 PPI Radar Scope (Air Defense) */
   .bottom-aim-slot {
     flex: 0 1 auto;
     min-width: 0;
     display: flex;
-    justify-content: flex-end;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
     pointer-events: none;
+  }
+
+  .tactical-radar-widget {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: auto;
+    background-color: var(--surface-panel);
+  }
+
+  .radar-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+  }
+
+  .radar-title {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--ink-2);
+  }
+
+  .radar-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+
+  .tactical-radar-canvas {
+    display: block;
+    width: 156px;
+    height: 156px;
+    border-radius: 50%;
   }
 
   .floating-fire-bar {
@@ -936,12 +1045,14 @@
       color: var(--ink-1);
     }
 
-    .wh-btn:hover {
+    .wh-btn:hover,
+    .pill-btn:hover {
       color: var(--ink-1);
       background-color: var(--surface-hover);
     }
 
-    .wh-btn.active:hover {
+    .wh-btn.active:hover,
+    .pill-btn.active:hover {
       background-color: var(--surface-active-hover);
       color: var(--ink-1);
     }
@@ -978,6 +1089,7 @@
   .icon-btn:focus-visible,
   .text-btn:focus-visible,
   .wh-btn:focus-visible,
+  .pill-btn:focus-visible,
   .fire-toggle:focus-visible {
     background-color: var(--surface-active);
     color: var(--ink-1);
@@ -988,6 +1100,7 @@
   .icon-btn.active:focus-visible,
   .icon-btn.secondary-action:focus-visible,
   .wh-btn.active:focus-visible,
+  .pill-btn.active:focus-visible,
   .fire-toggle.active:focus-visible,
   .fire-toggle.auto-toggle.active:focus-visible {
     background-color: var(--surface-active-hover);
@@ -1520,7 +1633,7 @@
       bottom: max(10px, env(safe-area-inset-bottom));
       margin-inline: auto;
       width: fit-content;
-      max-width: min(340px, calc(100vw - 24px));
+      max-width: min(358px, calc(100vw - 20px));
       height: 52px;
       flex-direction: row;
       align-items: center;
@@ -1568,8 +1681,8 @@
       gap: 6px;
       height: 42px;
       min-height: 42px;
-      min-width: 102px;
-      padding: 0 12px;
+      min-width: 90px;
+      padding: 0 10px;
       border-radius: 999px;
       background-color: var(--surface-subtle);
       color: var(--ink-1);
@@ -1726,9 +1839,15 @@
       font-size: 13px;
     }
 
-    .wh-btn {
+    .wh-btn,
+    .pill-btn {
       min-height: 38px;
       font-size: 12.5px;
+    }
+
+    .threat-pills .pill-btn {
+      font-size: 12px;
+      letter-spacing: -0.02em;
     }
 
     .toggle-ui {
@@ -1925,6 +2044,7 @@
   body.hud-hidden .floating-inspector,
   body.hud-hidden .bottom-dock,
   body.hud-hidden .floating-telemetry,
+  body.hud-hidden .tactical-radar-widget,
   body.hud-hidden .floating-fire-bar,
   body.hud-hidden .mobile-live-hud {
     opacity: 0;

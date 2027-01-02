@@ -1078,6 +1078,167 @@ int main()
                     tIgn, vyAfterEject, apexY - kStart.y, apexAge, apexY - yIgn, vyBefore, vyAfter, ayBefore, ayAfter);
     }
 
+    // Oreshnik 6-warhead post-apogee MIRV dispersal + Newtonian steep plunge parity (mirv.hpp)
+    {
+        const bm::Vec3 mStart{0.f, 8.4f, 0.f};
+        const bm::Vec3 mTarget{0.f, 0.f, 3600.f};
+        bm::FlightVariation mVar{};
+        mVar.approachSeed = 0x77aa3311u;
+        const float busDur = bm::duration(bm::Type::Oreshnik, mStart, mTarget, mVar);
+        const auto salvo = bm::buildOreshnikMirvSalvo(mStart, mTarget, busDur, mVar, 0x13579bdfu);
+        const auto salvoCopy = storm::ship::phonk::missile::mirv::buildOreshnikMirvSalvo(
+            mStart, mTarget, busDur, mVar, 0x13579bdfu, 6u);
+        const auto salvoDiff = bm::mirv::buildOreshnikMirvSalvo(
+            mStart, mTarget, busDur, mVar, 0x2468ace0u, 6u);
+
+        assert(salvo.size() == 6u && salvoCopy.size() == 6u && salvoDiff.size() == 6u);
+
+        const bm::Vec3 expectedSplit = bm::position(
+            bm::Type::Oreshnik, mStart, mTarget, bm::mirv::kDefaultSplitFraction, busDur, mVar);
+        float minStagger = 1e9f, maxStagger = -1e9f;
+        float minOff = 1e9f, maxOff = 0.f;
+        for (std::size_t i = 0u; i < salvo.size(); ++i) {
+            const auto &rv = salvo[i];
+            const auto &rvCopy = salvoCopy[i];
+            assert(rv.index == uint32_t(i));
+            // Exact determinism across identical seeds
+            assert(bm::magnitude(rv.targetPos - rvCopy.targetPos) < 1e-5f);
+            assert(std::abs(rv.impactTimeSec - rvCopy.impactTimeSec) < 1e-5f);
+            // Distinct seed produces distinct dispersal target
+            assert(bm::magnitude(rv.targetPos - salvoDiff[i].targetPos) > 1.0f);
+
+            // Exact post-apogee separation position & boundary continuity
+            assert(std::abs(rv.splitTimeSec - bm::mirv::kDefaultSplitFraction * busDur) < 1e-4f);
+            assert(bm::magnitude(rv.splitPos - expectedSplit) < 1e-3f);
+            assert(bm::magnitude(rv.positionAt(rv.splitTimeSec) - rv.splitPos) < 1e-3f);
+            assert(bm::magnitude(rv.positionAt(rv.impactTimeSec) - rv.targetPos) < 1e-3f);
+            assert(bm::magnitude(bm::sampleMirvWarheadPosition(rv, rv.impactTimeSec) - rv.targetPos) < 1e-3f);
+
+            // Steep hypersonic Newtonian terminal plunge
+            assert(rv.impactVel.y < -500.f);
+            assert(rv.impactSpeedMps > 900.f);
+            assert(rv.plungeAngleRad > 0.60f && rv.plungeAngleRad < 1.57f);
+            assert(rv.effectiveGravity >= 9.81f);
+            assert(isFinite(rv.separationImpulse));
+
+            // Analytical velocity matches central finite difference of positionAt() along plunge
+            const float tMid = rv.splitTimeSec + 0.55f * rv.flightDurationSec;
+            constexpr float h = 0.002f;
+            const bm::Vec3 fdVel = (rv.positionAt(tMid + h) - rv.positionAt(tMid - h)) * (1.f / (2.f * h));
+            const bm::Vec3 anVel = bm::sampleMirvWarheadVelocity(rv, tMid);
+            assert(bm::magnitude(fdVel - anVel) < 0.5f);
+
+            // Footprint dispersion & cascading stagger span (~0.75 s, ~180-340 m diameter)
+            const float radialOff = std::hypot(rv.targetPos.x - mTarget.x, rv.targetPos.z - mTarget.z);
+            minOff = std::min(minOff, radialOff);
+            maxOff = std::max(maxOff, radialOff);
+            minStagger = std::min(minStagger, rv.staggerDelaySec);
+            maxStagger = std::max(maxStagger, rv.staggerDelaySec);
+            for (std::size_t j = i + 1u; j < salvo.size(); ++j) {
+                assert(bm::magnitude(rv.targetPos - salvo[j].targetPos) > 40.f);
+            }
+        }
+        assert(minOff >= 60.f && maxOff <= 170.f);
+        assert(minStagger <= 0.01f && maxStagger >= 0.70f && maxStagger <= 0.76f);
+        std::printf("  Oreshnik 6-RV MIRV -> split=%.2fs alt=%.0fm footprintR=[%.0f..%.0f]m stagger=%.2fs vImp0=%.0fm/s angle0=%.1fdeg\n",
+                    double(salvo[0].splitTimeSec), double(salvo[0].splitPos.y),
+                    double(minOff), double(maxOff), double(maxStagger - minStagger),
+                    double(salvo[0].impactSpeedMps), double(salvo[0].plungeAngleRad * 57.2957795f));
+
+        // Edge-case & NaN/Inf safety for MIRV salvo builder
+        const float nanF = std::numeric_limits<float>::quiet_NaN();
+        const float infF = std::numeric_limits<float>::infinity();
+        assert(bm::buildOreshnikMirvSalvo(mStart, mTarget, busDur, mVar, 1u, 0u).empty());
+        assert(bm::buildOreshnikMirvSalvo({nanF, 0.f, 0.f}, mTarget, busDur, mVar, 1u, 6u).empty());
+        assert(bm::buildOreshnikMirvSalvo(mStart, {0.f, infF, 0.f}, busDur, mVar, 1u, 6u).empty());
+        const auto clampedSalvo = bm::buildOreshnikMirvSalvo(mStart, mTarget, nanF, mVar, 9u, 32u);
+        assert(clampedSalvo.size() == bm::mirv::kMaxMirvCount);
+        assert(isFinite(clampedSalvo[0].positionAt(nanF)));
+        assert(isFinite(clampedSalvo[0].velocityAt(infF)));
+    }
+
+    // 30 mm CIWS 3D ballistic lead solver (exact quartic gravity intercept + NaN/Inf safety)
+    {
+        const bm::Vec3 gunPos{0.f, 14.f, 0.f};
+
+        // 1) Incoming diving leaker with lateral crossing velocity at 800 m
+        const bm::Vec3 leakerPos{180.f, 260.f, 740.f};
+        const bm::Vec3 leakerVel{-140.f, -190.f, -520.f};
+        const auto lead1 = bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, 1080.f, 9.81f);
+        assert(lead1.valid && lead1.interceptTimeSec > 0.2f && lead1.interceptTimeSec < 1.5f);
+        assert(std::abs(bm::magnitude(lead1.aimDirection) - 1.f) < 1e-5f);
+        {
+            const float t = lead1.interceptTimeSec;
+            const bm::Vec3 bulletAtT = gunPos + lead1.aimDirection * (1080.f * t) + bm::Vec3{0.f, -0.5f * 9.81f * t * t, 0.f};
+            const bm::Vec3 targetAtT = leakerPos + leakerVel * t;
+            assert(bm::magnitude(bulletAtT - targetAtT) < 0.05f);
+            assert(bm::magnitude(lead1.predictedImpactPoint - targetAtT) < 0.05f);
+            assert(std::abs(lead1.dropCompensationM - 0.5f * 9.81f * t * t) < 1e-3f);
+            // Aim direction must point above line-of-sight to predicted impact to compensate for gravity
+            const bm::Vec3 losUnit = (lead1.predictedImpactPoint - gunPos) * (1.f / bm::magnitude(lead1.predictedImpactPoint - gunPos));
+            assert(lead1.aimDirection.y > losUnit.y);
+        }
+
+        // 2) Pure lateral crossing target at 650 m & 420 m/s
+        const bm::Vec3 crossPos{0.f, 80.f, 650.f};
+        const bm::Vec3 crossVel{420.f, 0.f, 0.f};
+        const auto leadCross = bm::solveCiwsBallisticLead(gunPos, crossPos, crossVel, 1080.f, 9.81f);
+        assert(leadCross.valid && leadCross.aimDirection.x > 0.25f);
+        {
+            const float t = leadCross.interceptTimeSec;
+            const bm::Vec3 bulletAtT = gunPos + leadCross.aimDirection * (1080.f * t) + bm::Vec3{0.f, -0.5f * 9.81f * t * t, 0.f};
+            const bm::Vec3 targetAtT = crossPos + crossVel * t;
+            assert(bm::magnitude(bulletAtT - targetAtT) < 0.05f);
+        }
+
+        // 3) Receding subsonic target (catchable) vs receding supersonic target faster than muzzle speed (uncatchable)
+        const auto leadCatch = bm::solveCiwsBallisticLead(gunPos, {0.f, 60.f, 400.f}, {0.f, 0.f, 400.f}, 1080.f, 9.81f);
+        assert(leadCatch.valid && leadCatch.interceptTimeSec > 0.45f);
+        {
+            const float t = leadCatch.interceptTimeSec;
+            const bm::Vec3 bulletAtT = gunPos + leadCatch.aimDirection * (1080.f * t) + bm::Vec3{0.f, -0.5f * 9.81f * t * t, 0.f};
+            const bm::Vec3 targetAtT = bm::Vec3{0.f, 60.f, 400.f} + bm::Vec3{0.f, 0.f, 400.f} * t;
+            assert(bm::magnitude(bulletAtT - targetAtT) < 0.05f);
+        }
+        const auto leadEscape = bm::solveCiwsBallisticLead(gunPos, {0.f, 60.f, 400.f}, {0.f, 0.f, 1400.f}, 1080.f, 9.81f);
+        assert(!leadEscape.valid && isFinite(leadEscape.aimDirection) && isFinite(leadEscape.predictedImpactPoint));
+
+        // 4) Zero-gravity exact quadratic path + point-blank zero-range
+        const auto leadZeroG = bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, 1080.f, 0.f);
+        assert(leadZeroG.valid && leadZeroG.dropCompensationM == 0.f);
+        {
+            const float t = leadZeroG.interceptTimeSec;
+            const bm::Vec3 bulletAtT = gunPos + leadZeroG.aimDirection * (1080.f * t);
+            const bm::Vec3 targetAtT = leakerPos + leakerVel * t;
+            assert(bm::magnitude(bulletAtT - targetAtT) < 0.05f);
+        }
+        const auto leadZeroRange = bm::solveCiwsBallisticLead(gunPos, gunPos, leakerVel, 1080.f, 9.81f);
+        assert(leadZeroRange.valid && leadZeroRange.interceptTimeSec == 0.f && isFinite(leadZeroRange.aimDirection));
+
+        // 5) NaN/Inf/invalid-parameter safety firewall
+        const float nanF = std::numeric_limits<float>::quiet_NaN();
+        const float infF = std::numeric_limits<float>::infinity();
+        const bm::CiwsLeadSolution badCases[] = {
+            bm::solveCiwsBallisticLead({nanF, 0.f, 0.f}, leakerPos, leakerVel),
+            bm::solveCiwsBallisticLead(gunPos, {0.f, infF, 0.f}, leakerVel),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, {0.f, 0.f, nanF}),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, 0.f, 9.81f),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, -500.f, 9.81f),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, nanF, 9.81f),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, 1080.f, -9.81f),
+            bm::solveCiwsBallisticLead(gunPos, leakerPos, leakerVel, 1080.f, infF),
+        };
+        for (const auto &bc : badCases) {
+            assert(!bc.valid);
+            assert(std::isfinite(bc.interceptTimeSec) && std::isfinite(bc.leadDistanceM));
+            assert(std::isfinite(bc.dropCompensationM) && std::isfinite(bc.slantRangeM));
+            assert(isFinite(bc.aimDirection) && isFinite(bc.predictedImpactPoint));
+        }
+        std::printf("  CIWS 30mm Ballistic Lead -> leaker t=%.3fs lead=%.1fm drop=%.2fm | cross t=%.3fs\n",
+                    double(lead1.interceptTimeSec), double(lead1.leadDistanceM),
+                    double(lead1.dropCompensationM), double(leadCross.interceptTimeSec));
+    }
+
     std::printf("All apogee tests passed.\n");
     return 0;
 }

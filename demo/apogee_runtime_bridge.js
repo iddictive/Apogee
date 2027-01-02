@@ -6,15 +6,15 @@
 // (NEVER imports app.js or Shockwave). Zero unseeded Math.random(); zero runtime allocations.
 
 import * as THREE from 'three';
-import * as missileMath from './missile_math.js?v=27';
-import { createHighCraftMissile } from './airframe_models.js?v=26';
+import * as missileMath from './missile_math.js?v=28';
+import { createHighCraftMissile } from './airframe_models.js?v=28';
 import {
   createVolumetricPlumePool,
   createReentryPlasmaPool,
-} from './plume_reentry_shaders.js?v=26';
-import { createContrailSystem } from './contrail_smoke_system.js?v=26';
+} from './plume_reentry_shaders.js?v=28';
+import { createContrailSystem } from './contrail_smoke_system.js?v=28';
 
-export const APOGEE_BRIDGE_VERSION = '26.1';
+export const APOGEE_BRIDGE_VERSION = '28.0';
 export const APOGEE_BRIDGE_REPO = 'iddictive/Apogee';
 
 export const { Type, WarheadKind, TYPE_META } = missileMath;

@@ -1,5 +1,5 @@
 // Pooled WebGL2 3D Raymarched Flight VFX Volumes (GLSL 300 es, Half-Res Scissored volRT)
-//   1. createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16)
+//   1. createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 32)
 //      - Sea-level crisp standing oblique-shock Mach X-diamonds (>= 4 resolved peaks)
 //      - Smooth ISA altitude under-expansion exp(-alt / 8500) -> >= 2.2x stratospheric bell bloom at 6.5 km+
 //      - Propellant spectral palettes (solid booster orange-gold, scramjet/cruise blue-violet, PAC-3 ACM squibs)
@@ -15,7 +15,7 @@
 // Zero unseeded Math.random(); zero runtime shader compile stalls via warmUp(renderer, camera).
 
 import * as THREE from 'three';
-import { buildBlueNoise64Texture } from './vfx_post.js?v=26';
+import { buildBlueNoise64Texture } from './vfx_post.js?v=28';
 
 // ============================================================================
 // Deterministic Fallback 3D Noise (only used if caller omits shared 64^3 noise3D)
@@ -1358,7 +1358,7 @@ function configureCommonRenderUniforms(mat, camera, depthTex, volRT) {
 // ============================================================================
 // Factory 1: Pooled Raymarched Volumetric Exhaust Plumes (+ PAC-3 ACM Squibs)
 // ============================================================================
-export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 16) {
+export function createVolumetricPlumePool(noise3D, blueNoiseTex, maxPlumes = 32) {
   const n3d = noise3D || getFallbackNoise3D();
   const bn = blueNoiseTex || buildBlueNoise64Texture();
   const boxGeo = createUnitVolumeBoxGeometry();
