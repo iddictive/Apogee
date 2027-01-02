@@ -43,7 +43,7 @@ import {
   sub,
   mag,
   hash01,
-} from './missile_math.js?v=26';
+} from './missile_math.js?v=27';
 import {
   COASTAL_BATTERY_SITE,
   patriotVisualSpec,
@@ -88,7 +88,7 @@ import {
   createContrailSystem,
   createEventPuffPool,
 } from './contrail_smoke_system.js?v=26';
-import { loadShockwaveBridge } from './cross_repo_loader.js?v=26';
+import { loadShockwaveBridge } from './cross_repo_loader.js?v=27';
 import { createImpactVfxSystem } from './impact_vfx_system.js?v=26';
 import { createDebrisSparksSystem } from './debris_sparks_system.js?v=26';
 import { createApogeeHud } from './hud.js?v=26';
@@ -823,7 +823,7 @@ const contrailSystem = createContrailSystem(noise3D, 28);
 const eventPuffPool = createEventPuffPool(noise3D, 64);
 
 // Load live Shockwave pure-leaf runtime bridge BEFORE GPU warm-up & rAF start (zero first-impact stall!)
-const crossBridgeResult = await loadShockwaveBridge({ version: '21', timeoutMs: 2600 });
+const crossBridgeResult = await loadShockwaveBridge({ version: '22', timeoutMs: 2600 });
 const shockwaveBridge = crossBridgeResult.linked ? crossBridgeResult.bridge : null;
 const isShockwaveLinked = Boolean(
   crossBridgeResult.linked &&

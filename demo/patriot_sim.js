@@ -20,7 +20,7 @@ import {
   oreshnikStageSeparationAge,
   salvoLaunchOffset,
   settingScale,
-} from './missile_math.js?v=26';
+} from './missile_math.js?v=27';
 
 // --- PAC-3 Visual Geometry Spec (1:1 include/apogee/patriot_visual.hpp: 100 tris) ---
 

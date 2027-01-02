@@ -145,11 +145,12 @@ int main()
                         double(bRange), double(bDur), double(apoFrac), double(maxY),
                         double(spdMeco), double(spdApo), double(spdApo / std::max(1.f, spdMeco)),
                         double(vhApo / std::max(1.f, vhMeco)), double(spdImp), double(minAtanG));
-            assert(apoFrac >= 0.54f && apoFrac <= 0.63f);
-            assert(vhApo >= 0.72f * vhMeco);
-            assert(spdApo >= 0.70f * spdMeco && spdApo <= 0.92f * spdMeco);
-            assert(minAtanG >= -28.0f);
-            assert(spdImp > spdApo * 1.30f);
+            assert(apoFrac >= 0.56f && apoFrac <= 0.66f);
+            assert(maxY >= 0.58f * bRange);
+            assert(vhApo >= 0.90f * vhMeco);
+            assert(spdApo >= 0.45f * spdMeco && spdApo <= 0.65f * spdMeco);
+            assert(minAtanG >= -58.0f);
+            assert(spdImp > spdApo * 2.20f);
         }
     }
 

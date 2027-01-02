@@ -9,7 +9,7 @@
 // crisp < 1.5 deg sun disc (never a bloom beachball).
 
 import * as THREE from 'three';
-import { clamp } from './missile_math.js?v=26';
+import { clamp } from './missile_math.js?v=27';
 export {
   createPatriotBatterySite,
   createNavalTargetVessel,

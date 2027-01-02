@@ -13,7 +13,7 @@ import {
   tailTip,
   clamp,
   hash01,
-} from './missile_math.js?v=26';
+} from './missile_math.js?v=27';
 
 const SPEED_OF_SOUND_MPS = 343.0;
 const MIN_BEAT_HOLD_SEC = 1.5;

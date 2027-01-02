@@ -10,7 +10,7 @@
 //   forward-fanned for shallow sea-skim impacts) + live ocean ring-wave & flash-light impulses
 
 import * as THREE from 'three';
-import { WarheadKind, nuclearYieldForTier } from './missile_math.js?v=26';
+import { WarheadKind, nuclearYieldForTier } from './missile_math.js?v=27';
 
 const MAX_ACTIVE_BLASTS = 8;
 const MAX_ACTIVE_SHOCKS = 8;

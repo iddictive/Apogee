@@ -6,7 +6,7 @@
 // (NEVER imports app.js or Shockwave). Zero unseeded Math.random(); zero runtime allocations.
 
 import * as THREE from 'three';
-import * as missileMath from './missile_math.js?v=26';
+import * as missileMath from './missile_math.js?v=27';
 import { createHighCraftMissile } from './airframe_models.js?v=26';
 import {
   createVolumetricPlumePool,

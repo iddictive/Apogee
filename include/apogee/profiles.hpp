@@ -510,8 +510,8 @@ struct OreshnikPlanarPoint { double z, y; };
     const double arcScl = std::isfinite(v.arcScale) ? std::clamp(double(v.arcScale), .3, 1.65) : 1.;
     const double arcFrac = (arcScl - .3) / 1.35;
 
-    // MECO flight-path angle (default arcScale=1.0 -> 36.6 deg, cos=0.803 -> spd_apogee / spd_meco ~ 0.80).
-    const double gamDeg = 33.5 + 6.5 * arcFrac;
+    // Lofted IRBM MECO flight-path angle (default arcScale=1.0 -> 60.0 deg -> towering ~0.64*R apogee while vh stays ~const).
+    const double gamDeg = 46.0 + 27.0 * arcFrac;
     const double gam = gamDeg * (pi / 180.);
     const double sinGam = std::sin(gam);
     const double tanGam = std::tan(gam);
@@ -529,9 +529,8 @@ struct OreshnikPlanarPoint { double z, y; };
     constexpr double cdY = .06;
     constexpr double tmFrac = .36;
     const double effR = std::max(80., safeR);
-    // Constant visual gravity g_eff targeting tangential gravity component -24.0 G right after MECO
-    // (strictly >= -28 G everywhere across R = 2200, 3200, 5000 m!).
-    const double gTarget = (24.0 * g0 / std::max(.1, sinGam)) * std::pow(spdScale, 1.2);
+    // Constant visual gravity g_eff targeting lofted IRBM flight time & hypersonic reentry while keeping vh smooth.
+    const double gTarget = (44.0 * g0 / std::max(.1, sinGam)) * std::pow(spdScale, 1.2);
 
     const auto buildForT = [&](double T) noexcept -> OreshnikBallisticPlan {
         OreshnikBallisticPlan st{};

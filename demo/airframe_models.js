@@ -11,7 +11,7 @@ import {
   bodyRadius,
   outerRadius,
   clamp,
-} from './missile_math.js?v=26';
+} from './missile_math.js?v=27';
 import { patriotVisualSpec } from './patriot_sim.js?v=26';
 
 // ============================================================================

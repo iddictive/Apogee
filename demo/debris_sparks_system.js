@@ -7,7 +7,7 @@
 // - 100% deterministic seeded PRNG (zero Math.random()), zero runtime shader stalls
 
 import * as THREE from 'three';
-import { WarheadKind } from './missile_math.js?v=26';
+import { WarheadKind } from './missile_math.js?v=27';
 
 export const MAX_SPARKS = 2048;
 export const MAX_CHUNKS = 128;

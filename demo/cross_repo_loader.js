@@ -37,7 +37,7 @@ function buildBridgeUrlFromBase(baseHref, version) {
  * @returns {Array<{ mode: string, url: string }>}
  */
 export function resolveShockwaveBridgeCandidates({
-  version = '21',
+  version = '22',
   baseUrl = import.meta.url,
   search = typeof window !== 'undefined' && window.location ? window.location.search : '',
 } = {}) {
@@ -145,7 +145,7 @@ function isValidShockwaveBridge(mod) {
  * @param {{ version?: string, timeoutMs?: number }} [opts]
  * @returns {Promise<{ linked: boolean, mode: string, sourceUrl: string|null, bridge: object|null, error?: string }>}
  */
-export async function loadShockwaveBridge({ version = '21', timeoutMs = 2600 } = {}) {
+export async function loadShockwaveBridge({ version = '22', timeoutMs = 2600 } = {}) {
   const candidates = resolveShockwaveBridgeCandidates({ version });
   let lastError = null;
 

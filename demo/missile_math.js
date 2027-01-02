@@ -1064,8 +1064,8 @@ function oreshnikBallisticPlan(startY, targetY, horizontal, v = defaultVariation
   const arcScl = Number.isFinite(v.arcScale) ? clamp(v.arcScale, 0.3, 1.65) : 1.0;
   const arcFrac = (arcScl - 0.3) / 1.35;
 
-  // MECO flight-path angle (default arcScale=1.0 -> 36.6 deg, cos=0.803 -> spd_apogee / spd_meco ~ 0.80).
-  const gamDeg = 33.5 + 6.5 * arcFrac;
+  // Lofted IRBM MECO flight-path angle (default arcScale=1.0 -> 60.0 deg -> towering ~0.64*R apogee while vh stays ~const).
+  const gamDeg = 46.0 + 27.0 * arcFrac;
   const gam = gamDeg * (Math.PI / 180);
   const sinGam = Math.sin(gam);
   const tanGam = Math.tan(gam);
@@ -1083,7 +1083,7 @@ function oreshnikBallisticPlan(startY, targetY, horizontal, v = defaultVariation
   const cdY = 0.06;
   const tmFrac = 0.36;
   const effR = Math.max(80, safeR);
-  const gTarget = ((24.0 * g0) / Math.max(0.1, sinGam)) * Math.pow(spdScale, 1.2);
+  const gTarget = ((44.0 * g0) / Math.max(0.1, sinGam)) * Math.pow(spdScale, 1.2);
 
   const buildForT = (T) => {
     const tm = tmFrac * T;
